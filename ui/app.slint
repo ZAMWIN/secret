@@ -1,7 +1,167 @@
-// Placeholder window; the four screens arrive in the next commit.
+// Four-screen walking skeleton: phone -> code -> password -> dialogs.
+import { Button, LineEdit, ListView } from "std-widgets.slint";
+
+export struct DialogItem {
+    title: string,
+    unread: int,
+    messages: [string],
+}
+
 export component AppWindow inherits Window {
     width: 900px;
     height: 600px;
     title: "tg-rs";
-    Text { text: "tg-rs"; }
+
+    // 0 = phone, 1 = code, 2 = password, 3 = dialogs.
+    in-out property <int> screen: 0;
+    in-out property <string> status: "";
+    in-out property <string> phone: "";
+    in-out property <string> code: "";
+    in-out property <string> password: "";
+    in-out property <[DialogItem]> dialogs: [];
+    in-out property <int> selected: -1;
+
+    callback submit_phone(string);
+    callback submit_code(string);
+    callback submit_password(string);
+    callback back();
+    callback pick_dialog(int);
+
+    VerticalLayout {
+        spacing: 8px;
+        padding: 16px;
+
+        if root.screen == 0 : VerticalLayout {
+            spacing: 10px;
+            padding: 48px;
+            Text {
+                text: "Sign in";
+                font-size: 24px;
+                font-weight: 700;
+            }
+            Text { text: "Phone number (international format):"; }
+            LineEdit {
+                placeholder-text: "+79001234567";
+                text: root.phone;
+                edited(text) => { root.phone = text; }
+                accepted(text) => { root.submit_phone(text); }
+            }
+            HorizontalLayout {
+                Button {
+                    text: "Continue";
+                    clicked => { root.submit_phone(root.phone); }
+                }
+            }
+        }
+
+        if root.screen == 1 : VerticalLayout {
+            spacing: 10px;
+            padding: 48px;
+            Text {
+                text: "Enter the code";
+                font-size: 24px;
+                font-weight: 700;
+            }
+            LineEdit {
+                placeholder-text: "00000";
+                text: root.code;
+                edited(text) => { root.code = text; }
+                accepted(text) => { root.submit_code(text); }
+            }
+            HorizontalLayout {
+                Button {
+                    text: "Continue";
+                    clicked => { root.submit_code(root.code); }
+                }
+                Button {
+                    text: "Back";
+                    clicked => { root.back(); }
+                }
+            }
+        }
+
+        if root.screen == 2 : VerticalLayout {
+            spacing: 10px;
+            padding: 48px;
+            Text {
+                text: "2FA password";
+                font-size: 24px;
+                font-weight: 700;
+            }
+            LineEdit {
+                input-type: InputType.password;
+                placeholder-text: "Password";
+                text: root.password;
+                edited(text) => { root.password = text; }
+                accepted(text) => { root.submit_password(text); }
+            }
+            HorizontalLayout {
+                Button {
+                    text: "Continue";
+                    clicked => { root.submit_password(root.password); }
+                }
+                Button {
+                    text: "Back";
+                    clicked => { root.back(); }
+                }
+            }
+        }
+
+        if root.screen == 3 : HorizontalLayout {
+            spacing: 8px;
+            VerticalLayout {
+                width: 300px;
+                spacing: 6px;
+                Text {
+                    text: "Dialogs";
+                    font-size: 18px;
+                    font-weight: 700;
+                }
+                ListView {
+                    for d[idx] in root.dialogs : Rectangle {
+                        height: 44px;
+                        width: parent.width;
+                        Button {
+                            width: parent.width;
+                            height: parent.height;
+                            text: "\{d.title}   \{d.unread}";
+                            clicked => { root.pick_dialog(idx); }
+                        }
+                    }
+                }
+            }
+            VerticalLayout {
+                spacing: 8px;
+                if root.selected < 0 : Text {
+                    text: "Select a chat";
+                    color: #888888;
+                }
+                for d[idx] in root.dialogs : VerticalLayout {
+                    if idx == root.selected : VerticalLayout {
+                        spacing: 8px;
+                        Text {
+                            text: d.title;
+                            font-size: 18px;
+                            font-weight: 700;
+                        }
+                        for msg in d.messages : Text {
+                            text: msg;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+            }
+        }
+
+        Rectangle {
+            height: 32px;
+            background: #222222;
+            Text {
+                x: 8px;
+                y: 8px;
+                text: root.status;
+                color: #aaaaaa;
+            }
+        }
+    }
 }
