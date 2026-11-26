@@ -172,13 +172,13 @@ impl AuthSession {
 
         match self.client.sign_in(&token, code.trim()).await {
             Ok(_) => {
-                state.phase = Phase::Done;
+                state.phase = state.phase.after_code(false)?;
                 verify_session_file(&self.session_path)?;
                 Ok(AuthStep::LoggedIn)
             }
             Err(SignInError::PasswordRequired(password_token)) => {
                 state.password_token = Some(password_token);
-                state.phase = Phase::PasswordRequired;
+                state.phase = state.phase.after_code(true)?;
                 Ok(AuthStep::PasswordRequired)
             }
             Err(err) => {
@@ -199,7 +199,7 @@ impl AuthSession {
 
         match self.client.check_password(token, pass.trim()).await {
             Ok(_) => {
-                state.phase = Phase::Done;
+                state.phase = state.phase.after_password()?;
                 verify_session_file(&self.session_path)?;
                 Ok(AuthStep::LoggedIn)
             }

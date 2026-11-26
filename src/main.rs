@@ -34,13 +34,16 @@ async fn main() -> ExitCode {
     }
 
     // Credentials come from the environment only. Never hardcode or log them.
-    if let Err(err) = load_config() {
-        tracing::error!(error = %err, "configuration error");
-        return ExitCode::FAILURE;
-    }
+    let (api_id, api_hash) = match load_config() {
+        Ok(config) => config,
+        Err(err) => {
+            tracing::error!(error = %err, "configuration error");
+            return ExitCode::FAILURE;
+        }
+    };
 
     tracing::info!("tg-rs starting");
-    match app::run().await {
+    match app::run(api_id, &api_hash).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             tracing::error!(error = %e, "fatal");
@@ -63,15 +66,7 @@ async fn start_proxy_bridge() -> anyhow::Result<()> {
 
 /// Handle `--login`: credentials from env, phone from `--phone` or stdin.
 async fn run_login() -> anyhow::Result<()> {
-    let api_id = std::env::var("TG_API_ID")
-        .map_err(|_| anyhow::anyhow!("TG_API_ID is missing; copy .env.example to .env"))?
-        .parse::<i32>()
-        .map_err(|_| anyhow::anyhow!("TG_API_ID must be an integer"))?;
-    let api_hash = std::env::var("TG_API_HASH")
-        .map_err(|_| anyhow::anyhow!("TG_API_HASH is missing; copy .env.example to .env"))?;
-    if api_hash.is_empty() {
-        anyhow::bail!("TG_API_HASH is empty");
-    }
+    let (api_id, api_hash) = load_config()?;
 
     let args: Vec<String> = std::env::args().collect();
     let phone = match args.iter().position(|arg| arg == "--phone") {
@@ -97,19 +92,17 @@ async fn run_login() -> anyhow::Result<()> {
 }
 
 /// Read and validate credentials without printing any of their values.
-fn load_config() -> anyhow::Result<()> {
+fn load_config() -> anyhow::Result<(i32, String)> {
     let api_id = std::env::var("TG_API_ID")
-        .map_err(|_| anyhow::anyhow!("TG_API_ID is missing; copy .env.example to .env"))?;
-    let api_hash = std::env::var("TG_API_HASH")
-        .map_err(|_| anyhow::anyhow!("TG_API_HASH is missing; copy .env.example to .env"))?;
-
-    api_id
+        .map_err(|_| anyhow::anyhow!("TG_API_ID is missing; copy .env.example to .env"))?
         .parse::<i32>()
         .map_err(|_| anyhow::anyhow!("TG_API_ID must be an integer"))?;
+    let api_hash = std::env::var("TG_API_HASH")
+        .map_err(|_| anyhow::anyhow!("TG_API_HASH is missing; copy .env.example to .env"))?;
     if api_hash.is_empty() {
         anyhow::bail!("TG_API_HASH is empty");
     }
-    Ok(())
+    Ok((api_id, api_hash))
 }
 
 #[cfg(test)]
