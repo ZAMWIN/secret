@@ -5,6 +5,7 @@ use std::process::ExitCode;
 
 mod app;
 mod error;
+mod proxy_bridge;
 mod tg;
 mod ui;
 
@@ -17,6 +18,10 @@ async fn main() -> ExitCode {
                 .unwrap_or_else(|_| "info,tg_rs=debug".into()),
         )
         .init();
+
+    if let Err(err) = start_proxy_bridge().await {
+        tracing::warn!(error = %err, "proxy bridge not started; using direct connection");
+    }
 
     if std::env::args().any(|arg| arg == "--login") {
         return match run_login().await {
@@ -42,6 +47,18 @@ async fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// Start the SOCKS5-to-MTProto bridge in the background when a secret is set.
+async fn start_proxy_bridge() -> anyhow::Result<()> {
+    match proxy_bridge::from_env()? {
+        Some(config) => {
+            proxy_bridge::spawn(config).await?;
+            tracing::info!("proxy bridge ready (SOCKS5 -> MTProto)");
+        }
+        None => tracing::info!("TG_MT_PROXY_SECRET is unset; proxy bridge disabled"),
+    }
+    Ok(())
 }
 
 /// Handle `--login`: credentials from env, phone from `--phone` or stdin.

@@ -9,9 +9,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{bail, Context as _, Result};
-use grammers_client::sender::SenderPool;
+use grammers_client::sender::{ConnectionParams, SenderPool};
 use grammers_client::session::storages::SqliteSession;
 use grammers_client::{Client, SignInError};
+use grammers_mtproto::transport::{Intermediate, Tagged, Transport};
 
 /// Resolve the session file path.
 ///
@@ -58,6 +59,28 @@ pub(crate) fn verify_session_file(path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Build grammers connection parameters from the environment.
+///
+/// `TG_PROXY_URL` (when set) routes every datacenter through the local SOCKS5
+/// bridge. The transport is forced to `intermediate`: the obfuscated2 init in
+/// the bridge already carries its tag, so the data stream must not repeat it.
+pub(crate) fn connection_params() -> ConnectionParams {
+    let mut params = ConnectionParams::default();
+    params.proxy_url = normalize_proxy_url(std::env::var("TG_PROXY_URL").ok());
+    params.transport = Box::new(|| {
+        let mut transport = Intermediate::new();
+        let _ = transport.init_tag();
+        Box::new(transport) as Box<dyn Transport + Send>
+    });
+    params
+}
+
+/// Ignore empty or whitespace-only proxy URLs rather than failing at connect.
+fn normalize_proxy_url(raw: Option<String>) -> Option<String> {
+    raw.map(|url| url.trim().to_owned())
+        .filter(|url| !url.is_empty())
+}
+
 /// Perform a full login against Telegram, persisting the auth key in SQLite.
 ///
 /// `code_provider` and `password_provider` are called only when the flow needs
@@ -79,7 +102,8 @@ pub async fn login(
             .await
             .context("open sqlite session")?,
     );
-    let SenderPool { runner, handle, .. } = SenderPool::new(Arc::clone(&session), api_id);
+    let SenderPool { runner, handle, .. } =
+        SenderPool::with_configuration(Arc::clone(&session), api_id, connection_params());
     let client = Client::new(handle);
     let runner_task = tokio::spawn(runner.run());
 
@@ -147,12 +171,22 @@ pub async fn login_interactive(
 
 #[cfg(test)]
 mod tests {
-    use super::resolve_session_path;
+    use super::{normalize_proxy_url, resolve_session_path};
     use std::path::Path;
 
     #[test]
     fn default_path_uses_data_dir() {
         let path = resolve_session_path(None, Path::new("/data"));
         assert_eq!(path, Path::new("/data/tg-rs/session.sqlite"));
+    }
+
+    #[test]
+    fn empty_proxy_url_is_ignored() {
+        assert_eq!(normalize_proxy_url(None), None);
+        assert_eq!(normalize_proxy_url(Some("  ".into())), None);
+        assert_eq!(
+            normalize_proxy_url(Some(" socks5://127.0.0.1:1081 ".into())),
+            Some("socks5://127.0.0.1:1081".into())
+        );
     }
 }
