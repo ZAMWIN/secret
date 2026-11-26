@@ -38,7 +38,10 @@ Goal: fast, low-memory, keyboard-first. Not a 1:1 clone of Telegram Desktop.
 - MTProto updates: track pts/qts/seq. On gap -> updates.getDifference.
 - FLOOD_WAIT must be handled with backoff; do not hammer the server.
 - 2FA password login uses SRP; use grammers helper, do not reimplement crypto.
-- Session must be persisted before first update loop starts.
+- Session must be persisted before first update loop starts. Use SqliteSession
+  (not MemorySession) with a 0600 file on Unix; it persists pts/qts/seq itself.
+- Use Client::stream_updates, not raw mpsc, for gap-safe updates. SqliteSession
+  persists pts/qts/seq automatically.
 
 ## Security invariants
 - .env files are blocked by envsitter-guard; never attempt to read them.
