@@ -1,5 +1,6 @@
 //! Binary entry point: environment setup, logging, and app dispatch.
 
+use std::io::{self, BufRead as _, Write as _};
 use std::process::ExitCode;
 
 mod app;
@@ -17,6 +18,16 @@ async fn main() -> ExitCode {
         )
         .init();
 
+    if std::env::args().any(|arg| arg == "--login") {
+        return match run_login().await {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                tracing::error!(error = %err, "login failed");
+                ExitCode::FAILURE
+            }
+        };
+    }
+
     // Credentials come from the environment only. Never hardcode or log them.
     if let Err(err) = load_config() {
         tracing::error!(error = %err, "configuration error");
@@ -31,6 +42,41 @@ async fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// Handle `--login`: credentials from env, phone from `--phone` or stdin.
+async fn run_login() -> anyhow::Result<()> {
+    let api_id = std::env::var("TG_API_ID")
+        .map_err(|_| anyhow::anyhow!("TG_API_ID is missing; copy .env.example to .env"))?
+        .parse::<i32>()
+        .map_err(|_| anyhow::anyhow!("TG_API_ID must be an integer"))?;
+    let api_hash = std::env::var("TG_API_HASH")
+        .map_err(|_| anyhow::anyhow!("TG_API_HASH is missing; copy .env.example to .env"))?;
+    if api_hash.is_empty() {
+        anyhow::bail!("TG_API_HASH is empty");
+    }
+
+    let args: Vec<String> = std::env::args().collect();
+    let phone = match args.iter().position(|arg| arg == "--phone") {
+        Some(index) => args
+            .get(index + 1)
+            .ok_or_else(|| anyhow::anyhow!("--phone requires a phone number"))?
+            .clone(),
+        None => {
+            print!("Phone number (international format): ");
+            io::stdout().flush()?;
+            let mut line = String::new();
+            io::stdin().lock().read_line(&mut line)?;
+            line.trim().to_owned()
+        }
+    };
+    if phone.is_empty() {
+        anyhow::bail!("phone number is empty");
+    }
+
+    let session_path = tg::auth::login_interactive(api_id, &api_hash, &phone).await?;
+    println!("session: {}", session_path.display());
+    Ok(())
 }
 
 /// Read and validate credentials without printing any of their values.
