@@ -49,7 +49,7 @@ pub(super) async fn load_history(
         return;
     };
 
-    match get_history(&client, &dialog.peer, HISTORY_LIMIT).await {
+    match get_history(&client, &dialog.peer, dialog.read_outbox_max_id, HISTORY_LIMIT).await {
         Ok(messages) => {
             let count = messages.len();
             let _ = events.send(AppEvent::Selected(index as i32));

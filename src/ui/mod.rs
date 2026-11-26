@@ -111,9 +111,22 @@ pub fn map_messages(items: &[MessageInfo]) -> ModelRc<ChatMessage> {
         .map(|message| ChatMessage {
             text: message.text.as_str().into(),
             is_outgoing: message.is_outgoing,
+            time: format_time(message.date).into(),
+            is_read: message.is_read,
         })
         .collect::<Vec<_>>();
     ModelRc::new(VecModel::from(rows))
+}
+
+/// Format a Unix timestamp as `HH:MM` using only std arithmetic.
+///
+/// The clock is UTC for now: a local-timezone database would need a new
+/// dependency, which the project deliberately avoids in v0.2.
+pub fn format_time(timestamp: i32) -> String {
+    let seconds = timestamp.rem_euclid(86_400);
+    let hours = seconds / 3_600;
+    let minutes = (seconds % 3_600) / 60;
+    format!("{hours:02}:{minutes:02}")
 }
 
 /// First title character, uppercased, as the fallback avatar letter.
@@ -131,7 +144,10 @@ mod tests {
     use grammers_client::session::types::{PeerAuth, PeerId, PeerRef};
     use slint::Model as _;
 
-    use super::{avatar, map_dialogs, map_messages, AppEvent, DialogInfo, MessageInfo, UserAction};
+    use super::{
+        avatar, format_time, map_dialogs, map_messages, AppEvent, DialogInfo, MessageInfo,
+        UserAction,
+    };
 
     fn dialog(title: &str, unread: i32, preview: &str) -> DialogInfo {
         DialogInfo {
@@ -142,6 +158,16 @@ mod tests {
                 id: PeerId::user(1).unwrap(),
                 auth: PeerAuth::default(),
             },
+            read_outbox_max_id: 0,
+        }
+    }
+
+    fn message(text: &str, outgoing: bool, date: i32, is_read: bool) -> MessageInfo {
+        MessageInfo {
+            text: text.into(),
+            is_outgoing: outgoing,
+            date,
+            is_read,
         }
     }
 
@@ -173,10 +199,7 @@ mod tests {
     fn history_replaces_messages_on_a_dialog_row() {
         let model = map_dialogs(&[dialog("alice", 0, "")]);
         let mut row = model.row_data(0).expect("first row");
-        row.messages = map_messages(&[MessageInfo {
-            text: "hello".into(),
-            is_outgoing: true,
-        }]);
+        row.messages = map_messages(&[message("hello", true, 0, false)]);
         model.set_row_data(0, row);
 
         let updated = model.row_data(0).expect("updated row");
@@ -189,21 +212,26 @@ mod tests {
     #[test]
     fn message_mapping_keeps_text_and_direction() {
         let model = map_messages(&[
-            MessageInfo {
-                text: "hi".into(),
-                is_outgoing: false,
-            },
-            MessageInfo {
-                text: "[Sticker]".into(),
-                is_outgoing: true,
-            },
+            message("hi", false, 0, true),
+            message("[Sticker]", true, 3_661, true),
         ]);
         assert_eq!(model.row_count(), 2);
         let first = model.row_data(0).unwrap();
         assert_eq!(first.text.as_str(), "hi");
         assert!(!first.is_outgoing);
+        assert_eq!(first.time.as_str(), "00:00");
         let second = model.row_data(1).unwrap();
         assert_eq!(second.text.as_str(), "[Sticker]");
         assert!(second.is_outgoing);
+        assert_eq!(second.time.as_str(), "01:01");
+        assert!(second.is_read);
+    }
+
+    #[test]
+    fn time_formatting_wraps_the_clock() {
+        assert_eq!(format_time(0), "00:00");
+        assert_eq!(format_time(3_661), "01:01");
+        assert_eq!(format_time(86_399), "23:59");
+        assert_eq!(format_time(-1), "23:59");
     }
 }

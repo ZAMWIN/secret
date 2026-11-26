@@ -20,6 +20,8 @@ pub struct DialogInfo {
     pub preview: String,
     /// Reference used to request this chat's message history.
     pub peer: PeerRef,
+    /// Highest outgoing message id already read by the peer (TL dialog field).
+    pub read_outbox_max_id: i32,
 }
 
 /// A single message as shown in the chat pane.
@@ -29,6 +31,10 @@ pub struct MessageInfo {
     pub text: String,
     /// `true` when the current user sent the message.
     pub is_outgoing: bool,
+    /// Unix timestamp of the message, taken from the TL `date` field.
+    pub date: i32,
+    /// Whether a read receipt exists (meaningful for outgoing messages only).
+    pub is_read: bool,
 }
 
 /// Fetch up to `limit` dialogs, most recently active first.
@@ -46,6 +52,7 @@ pub async fn list_dialogs(client: &Client, limit: usize) -> Result<Vec<DialogInf
                 .map(message_text)
                 .unwrap_or_default(),
             peer: dialog.peer_ref(),
+            read_outbox_max_id: read_outbox_max_id(&dialog.raw),
         });
     }
 
@@ -56,6 +63,7 @@ pub async fn list_dialogs(client: &Client, limit: usize) -> Result<Vec<DialogInf
 pub async fn get_history(
     client: &Client,
     peer: &PeerRef,
+    read_outbox_max_id: i32,
     limit: usize,
 ) -> Result<Vec<MessageInfo>> {
     let mut messages = client.iter_messages(*peer).limit(limit);
@@ -65,6 +73,8 @@ pub async fn get_history(
         result.push(MessageInfo {
             text: message_text(&message),
             is_outgoing: message.outgoing(),
+            date: date_timestamp(&message),
+            is_read: message_is_read(&message, read_outbox_max_id),
         });
     }
 
@@ -82,6 +92,36 @@ fn unread_count(raw: &tl::enums::Dialog) -> i32 {
         }
         tl::enums::Dialog::Community(_) => 0,
     }
+}
+
+/// Read-to marker for outgoing messages in this conversation.
+fn read_outbox_max_id(raw: &tl::enums::Dialog) -> i32 {
+    match raw {
+        tl::enums::Dialog::Dialog(dialog) => dialog.read_outbox_max_id,
+        tl::enums::Dialog::Folder(_) | tl::enums::Dialog::Community(_) => 0,
+    }
+}
+
+/// Unix timestamp from the raw message, without extra date dependencies.
+fn date_timestamp(message: &Message) -> i32 {
+    match &message.raw {
+        tl::enums::Message::Empty(_) => 0,
+        tl::enums::Message::Message(message) => message.date,
+        tl::enums::Message::Service(message) => message.date,
+    }
+}
+
+/// A sent message is read once the peer's read marker reaches its id.
+fn outgoing_is_read(id: i32, read_outbox_max_id: i32) -> bool {
+    id <= read_outbox_max_id
+}
+
+/// Incoming messages never show outgoing checkmarks, so they count as read.
+fn message_is_read(message: &Message, read_outbox_max_id: i32) -> bool {
+    if !message.outgoing() {
+        return true;
+    }
+    outgoing_is_read(message.id(), read_outbox_max_id)
 }
 
 /// Label used when a message has no text to display.
@@ -122,37 +162,20 @@ fn message_text(message: &Message) -> String {
 mod tests {
     use grammers_client::tl;
 
-    use super::{display_text, media_label, unread_count, MediaLabel};
+    use super::{
+        display_text, media_label, outgoing_is_read, read_outbox_max_id, unread_count, MediaLabel,
+    };
 
-    #[test]
-    fn text_wins_over_media_placeholder() {
-        assert_eq!(display_text("hello", MediaLabel::Sticker), "hello");
-        assert_eq!(display_text("caption", MediaLabel::Media), "caption");
-    }
-
-    #[test]
-    fn media_only_messages_get_placeholders() {
-        assert_eq!(display_text("", MediaLabel::Sticker), "[Sticker]");
-        assert_eq!(display_text("", MediaLabel::Media), "[Media]");
-        assert_eq!(display_text("", MediaLabel::None), "");
-    }
-
-    #[test]
-    fn absent_media_has_no_label() {
-        assert_eq!(media_label(None), MediaLabel::None);
-    }
-
-    #[test]
-    fn unread_count_comes_from_the_raw_dialog() {
-        let raw = tl::enums::Dialog::Dialog(tl::types::Dialog {
+    fn raw_dialog(unread: i32, read_outbox: i32) -> tl::enums::Dialog {
+        tl::enums::Dialog::Dialog(tl::types::Dialog {
             pinned: false,
             unread_mark: false,
             view_forum_as_messages: false,
             peer: tl::enums::Peer::User(tl::types::PeerUser { user_id: 1 }),
             top_message: 10,
             read_inbox_max_id: 8,
-            read_outbox_max_id: 10,
-            unread_count: 2,
+            read_outbox_max_id: read_outbox,
+            unread_count: unread,
             unread_mentions_count: 0,
             unread_reactions_count: 0,
             unread_poll_votes_count: 0,
@@ -175,7 +198,38 @@ mod tests {
             draft: None,
             folder_id: None,
             ttl_period: None,
-        });
+        })
+    }
+
+    #[test]
+    fn text_wins_over_media_placeholder() {
+        assert_eq!(display_text("hello", MediaLabel::Sticker), "hello");
+        assert_eq!(display_text("caption", MediaLabel::Media), "caption");
+    }
+
+    #[test]
+    fn media_only_messages_get_placeholders() {
+        assert_eq!(display_text("", MediaLabel::Sticker), "[Sticker]");
+        assert_eq!(display_text("", MediaLabel::Media), "[Media]");
+        assert_eq!(display_text("", MediaLabel::None), "");
+    }
+
+    #[test]
+    fn absent_media_has_no_label() {
+        assert_eq!(media_label(None), MediaLabel::None);
+    }
+
+    #[test]
+    fn dialog_counters_come_from_the_raw_dialog() {
+        let raw = raw_dialog(2, 9);
         assert_eq!(unread_count(&raw), 2);
+        assert_eq!(read_outbox_max_id(&raw), 9);
+    }
+
+    #[test]
+    fn outgoing_message_is_read_only_up_to_the_marker() {
+        assert!(outgoing_is_read(9, 9));
+        assert!(outgoing_is_read(7, 9));
+        assert!(!outgoing_is_read(10, 9));
     }
 }

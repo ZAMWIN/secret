@@ -6,6 +6,8 @@ import { Avatar, DarkInput, GhostButton, PrimaryButton } from "widgets.slint";
 export struct ChatMessage {
     text: string,
     is-outgoing: bool,
+    time: string,
+    is-read: bool,
 }
 
 export struct DialogItem {
