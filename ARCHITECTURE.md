@@ -26,3 +26,17 @@ Out of scope until the MVP works: media, stickers, calls, secret chats, folders.
 - Update gaps (pts/qts/seq): call `updates.getDifference`.
 - FLOOD_WAIT: exponential backoff, never hammer the server.
 - Credentials: environment only, never logged or committed.
+
+## References
+- Study notes: [docs/research/tdesktop-notes.md](docs/research/tdesktop-notes.md)
+  (Telegram Desktop + grammers, read-only reference clones under `reference/`).
+- Dialogs are sorted by last-message date with pinned chats as a separate
+  priority, following `dialogs/dialogs_entry.cpp`.
+- Sending uses an optimistic local message keyed by `random_id`, then replaces
+  the local id with the server id, as in `apiwrap.cpp` / `api_updates.cpp`.
+- History is paged upwards by `min_msg_id` with loaded-at-top/bottom flags,
+  following `history/history_widget.cpp`.
+- pts/qts/seq and `getDifference` come from grammers' `MessageBoxes`; we only
+  persist the session before the update loop and back off on failures.
+- 2FA uses grammers' SRP helper; no local crypto, no Qt/rpl patterns.
+
