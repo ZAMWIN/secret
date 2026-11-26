@@ -2,8 +2,11 @@
 //! `grammers` directly — only through the high-level `TgClient`.
 
 pub mod auth;
+pub mod auth_session;
 pub mod client;
 pub mod updates;
+
+pub use auth_session::{AuthSession, AuthStep};
 
 #[cfg(test)]
 mod tests {
