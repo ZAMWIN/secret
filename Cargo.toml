@@ -7,3 +7,24 @@ description = "Lightweight native Telegram client in Rust"
 license = "MIT OR Apache-2.0"
 
 [dependencies]
+grammers-client = "0.6"
+# grammers-session 0.6 was never published; 0.5.2 is the nearest available.
+grammers-session = "0.5.2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "signal"] }
+anyhow = "1"
+thiserror = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+dotenvy = "0.15"
+dirs = "5"
+# slint = "1"  # uncomment when the UI layer is implemented
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "test-util"] }
+
+[profile.dev]
+opt-level = 1
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
