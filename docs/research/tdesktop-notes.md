@@ -333,3 +333,43 @@ pts/qts/seq и gap'ов — `reference/grammers/grammers-session/src/message_box
    `reference/tdesktop/Telegram/SourceFiles/core/core_cloud_password.cpp`
    не используются, API id/hash приходят из
    `reference/tdesktop/Telegram/SourceFiles/intro/intro_phone.cpp`.
+
+## grammers verification (2026-11-26)
+
+- Clone: `https://github.com/Lonami/grammers` (origin fetch+push), commit
+  `fa7692e49f301f16dc671c2f305ac1a32cad1a8e`, date `2026-02-10 18:39:35 +0100`.
+  `git ls-remote --heads origin` вернул ветки без ошибки, а
+  `git ls-remote origin refs/heads/master` совпал с локальным HEAD. Клон жив,
+  131 файл `.rs`, пример `dialogs.rs` на месте — переклонирование не нужно.
+- Client::connect: у `Client` нет; низкоуровневые функции
+  `reference/grammers/grammers-mtsender/src/sender.rs:129` и
+  `reference/grammers/grammers-mtsender/src/sender.rs:587`. Конструктор —
+  `reference/grammers/grammers-client/src/client/net.rs:53` (`Client::new`),
+  `:58` (`Client::with_configuration`).
+- sign_in: `reference/grammers/grammers-client/src/client/auth.rs:339`
+  (`Client::sign_in`), ветка 2FA — `:356-358`, `check_password` — `:416`.
+- sign_in_password: нет ни одного совпадения по всем `.rs` (проверено
+  `Get-ChildItem -Recurse -Filter *.rs | Select-String "sign_in_password"`).
+- Session impl: `reference/grammers/grammers-session/src/session.rs:22`
+  (трейт `Session`), `reference/grammers/grammers-session/src/storages/sqlite.rs:33`
+  (`SqliteSession`), `reference/grammers/grammers-session/src/storages/memory.rs`
+  (`MemorySession`).
+- Update stream API: `reference/grammers/grammers-client/src/client/updates.rs:80`
+  (`UpdateStream`), `:94` (`next`), `:102` (`next_raw`), `:298`
+  (`Client::stream_updates`), `:276` (`sync_update_state`).
+  pts tracking: есть — `reference/grammers/grammers-session/src/message_box/mod.rs`
+  (`MessageBox::{Common,Secondary,Channel}`, `set_pts`, `State`); состояние
+  пишется в сессию через `Session::updates_state`
+  (`reference/grammers/grammers-session/src/session.rs:81`,
+  `reference/grammers/grammers-session/src/storages/sqlite.rs:367`,
+  `reference/grammers/grammers-session/src/storages/memory.rs:75`).
+- getDifference: вызывается граммерс автоматически — да, но только внутри
+  `UpdateStream`: `reference/grammers/grammers-client/src/client/updates.rs:139`
+  (`message_box.get_difference()`), `:154-156` (`client.invoke(&request)` →
+  `apply_difference`); запрос строится в
+  `reference/grammers/grammers-session/src/message_box/mod.rs:606-625`.
+  Если приложение читает сырой `mpsc::UnboundedReceiver<UpdatesLike>` напрямую,
+  gap-handling не работает; для recovery нужны пиры в кэше сессии
+  (`reference/grammers/grammers-client/src/client/updates.rs:289-294`).
+- Examples: `D:\tg_rust\reference\grammers\grammers-client\examples`
+  (dialogs.rs, downloader.rs, echo.rs, inline-pagination.rs, ping.rs, README.md).
