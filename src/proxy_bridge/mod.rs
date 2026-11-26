@@ -1,0 +1,105 @@
+//! Local SOCKS5-to-MTProto bridge.
+//!
+//! grammers-client speaks plain MTProto through a SOCKS5 proxy, while tools
+//! like tg-ws-proxy expose an MTProto (obfuscated2 / FakeTLS) listener with a
+//! `dd` secret. This module accepts SOCKS5 CONNECT on 127.0.0.1:1081, performs
+//! the obfuscated2 handshake against the local proxy, and pipes ciphertext in
+//! both directions. It is started automatically as a background tokio task.
+
+mod config;
+mod dc;
+mod obfuscated;
+mod socks5;
+
+#[cfg(test)]
+mod bridge_test;
+
+use std::sync::Arc;
+
+use anyhow::{Context as _, Result};
+use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::task::JoinHandle;
+
+pub use config::{from_env, Config};
+
+/// Default SOCKS5 listener consumed by `TG_PROXY_URL`.
+pub const DEFAULT_SOCKS_LISTEN: &str = "127.0.0.1:1081";
+/// Default address of the already-running MTProto proxy (tg-ws-proxy).
+pub const DEFAULT_UPSTREAM: &str = "127.0.0.1:1443";
+
+/// Bind the SOCKS5 listener and serve connections in the background.
+pub async fn spawn(config: Config) -> Result<JoinHandle<()>> {
+    let listener = TcpListener::bind(config.listen)
+        .await
+        .with_context(|| format!("bind SOCKS5 listener {}", config.listen))?;
+    Ok(spawn_on(listener, config))
+}
+
+/// Serve an already-bound listener. Useful for tests with an ephemeral port.
+pub(crate) fn spawn_on(listener: TcpListener, config: Config) -> JoinHandle<()> {
+    let config = Arc::new(config);
+
+    tokio::spawn(async move {
+        loop {
+            match listener.accept().await {
+                Ok((stream, _)) => {
+                    let config = Arc::clone(&config);
+                    tokio::spawn(async move {
+                        if let Err(err) = handle(stream, config).await {
+                            tracing::debug!(error = %err, "proxy bridge connection closed");
+                        }
+                    });
+                }
+                Err(err) => {
+                    tracing::warn!(error = %err, "SOCKS5 accept failed");
+                    break;
+                }
+            }
+        }
+    })
+}
+
+/// Serve one SOCKS5 connection: handshake upstream, then pipe both directions.
+async fn handle(stream: TcpStream, config: Arc<Config>) -> Result<()> {
+    let mut client = stream;
+    let request = socks5::accept(&mut client).await?;
+    let dc = dc::dc_id(request.destination.ip());
+
+    let mut upstream = TcpStream::connect(config.upstream)
+        .await
+        .with_context(|| format!("connect MTProxy {}", config.upstream))?;
+    let handshake = obfuscated::build(&config.secret, dc);
+    upstream.write_all(&handshake.init).await?;
+    let (up, down) = handshake.into_streams();
+
+    let (client_read, client_write) = client.into_split();
+    let (upstream_read, upstream_write) = upstream.into_split();
+    let mut to_proxy = tokio::spawn(pipe(client_read, upstream_write, up));
+    let mut to_client = tokio::spawn(pipe(upstream_read, client_write, down));
+
+    let outcome: std::io::Result<()> = tokio::select! {
+        result = &mut to_proxy => result.context("join client->proxy task")?,
+        result = &mut to_client => result.context("join proxy->client task")?,
+    };
+    to_proxy.abort();
+    to_client.abort();
+    outcome.context("bridge pipe")
+}
+
+/// Copy bytes from `reader` to `writer`, applying the stream cipher in place.
+async fn pipe<R, W>(mut reader: R, mut writer: W, mut cipher: obfuscated::CipherStream) -> std::io::Result<()>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    let mut buffer = vec![0u8; 16 * 1024];
+    loop {
+        let read = reader.read(&mut buffer).await?;
+        if read == 0 {
+            return Ok(());
+        }
+        cipher.apply(&mut buffer[..read]);
+        writer.write_all(&buffer[..read]).await?;
+    }
+}

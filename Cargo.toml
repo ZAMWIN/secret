@@ -9,9 +9,17 @@ license = "MIT OR Apache-2.0"
 [dependencies]
 # 0.12 is the first published line with the researched API (Client::new(SenderPoolFatHandle),
 # async SqliteSession::open, SignInError::PasswordRequired). 0.6/0.5.2 are an older API.
-grammers-client = "0.12"
+grammers-client = { version = "0.12", features = ["proxy"] }
 grammers-session = "0.12"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "signal"] }
+# Needed to force the Intermediate transport: the bridge advertises its tag in
+# the obfuscated2 init, so grammers must not send it again in the data stream.
+grammers-mtproto = "0.12"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "signal", "net", "io-util"] }
+# Checked RustCrypto primitives for the obfuscated2 (MTProxy dd secret) handshake.
+aes = "0.8"
+ctr = "0.9"
+sha2 = "0.10"
+rand = "0.8"
 anyhow = "1"
 thiserror = "1"
 tracing = "0.1"
