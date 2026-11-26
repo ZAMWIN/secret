@@ -14,7 +14,7 @@ grammers-session = "0.12"
 # Needed to force the Intermediate transport: the bridge advertises its tag in
 # the obfuscated2 init, so grammers must not send it again in the data stream.
 grammers-mtproto = "0.12"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "signal", "net", "io-util"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "signal", "net", "io-util", "time"] }
 # Checked RustCrypto primitives for the obfuscated2 (MTProxy dd secret) handshake.
 aes = "0.8"
 ctr = "0.9"
@@ -26,7 +26,10 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 dotenvy = "0.15"
 dirs = "5"
-# slint = "1"  # uncomment when the UI layer is implemented
+slint = "1"
+
+[build-dependencies]
+slint-build = "1"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "test-util"] }
