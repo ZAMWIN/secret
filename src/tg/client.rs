@@ -83,6 +83,15 @@ pub async fn get_history(
     Ok(result)
 }
 
+/// Send a plain-text message and wait for the server to accept it.
+pub async fn send_text(client: &Client, peer: &PeerRef, text: &str) -> Result<()> {
+    client
+        .send_message(*peer, text)
+        .await
+        .context("send message")
+        .map(drop)
+}
+
 /// Read the unread counter out of the raw dialog entry.
 fn unread_count(raw: &tl::enums::Dialog) -> i32 {
     match raw {

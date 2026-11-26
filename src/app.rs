@@ -28,6 +28,8 @@ pub struct AppState {
     session: Option<Arc<AuthSession>>,
     /// Dialog snapshot used to resolve a clicked row to its peer.
     dialogs: Vec<DialogInfo>,
+    /// Row currently open in the chat pane, if any.
+    selected: Option<usize>,
 }
 
 impl AppState {
@@ -49,6 +51,16 @@ impl AppState {
     /// Look up the dialog behind a clicked row.
     fn dialog(&self, index: usize) -> Option<&DialogInfo> {
         self.dialogs.get(index)
+    }
+
+    /// Remember which dialog is open so the composer can send to it.
+    fn set_selected(&mut self, index: usize) {
+        self.selected = Some(index);
+    }
+
+    /// Currently open dialog row.
+    fn selected(&self) -> Option<usize> {
+        self.selected
     }
 }
 
@@ -148,6 +160,10 @@ async fn drive_login(
             Ok(UserAction::PickDialog(index)) => {
                 requests::load_history(index, &state, &events).await;
             }
+            Ok(UserAction::SendText(text)) => {
+                let index = state.read().await.selected();
+                requests::send_text(index, &text, &state, &events).await;
+            }
             Err(mpsc::TryRecvError::Empty) => {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
@@ -198,6 +214,7 @@ mod tests {
         let state = AppState::default();
         assert!(state.session.is_none());
         assert!(state.dialogs.is_empty());
+        assert_eq!(state.selected(), None);
     }
 
     #[test]

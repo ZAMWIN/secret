@@ -25,6 +25,8 @@ pub enum AppEvent {
     },
     /// Select a dialog row by index (`-1` clears the selection).
     Selected(i32),
+    /// Clear the message composer after a send action was accepted.
+    ClearDraft,
 }
 
 /// Actions emitted by the UI towards the application layer.
@@ -40,6 +42,13 @@ pub enum UserAction {
     BackToPhone,
     /// The user picked a dialog row.
     PickDialog(usize),
+    /// The user submitted a message from the composer.
+    SendText(String),
+}
+
+/// Empty or whitespace-only drafts never become send actions.
+fn should_send(text: &str) -> bool {
+    !text.trim().is_empty()
 }
 
 /// Register window callbacks. Each handler does one non-blocking channel send.
@@ -64,8 +73,16 @@ pub fn attach_callbacks(window: &AppWindow, actions: std::sync::mpsc::Sender<Use
         let _ = tx.send(UserAction::BackToPhone);
     });
 
+    let tx = actions.clone();
     window.on_pick_dialog(move |index| {
-        let _ = actions.send(UserAction::PickDialog(index as usize));
+        let _ = tx.send(UserAction::PickDialog(index as usize));
+    });
+
+    let tx = actions.clone();
+    window.on_send_message(move |value| {
+        if should_send(&value) {
+            let _ = tx.send(UserAction::SendText(value.into()));
+        }
     });
 }
 
@@ -78,6 +95,7 @@ pub fn apply_event(window: &slint::Weak<AppWindow>, event: AppEvent) {
         AppEvent::Screen(index) => window.set_screen(index),
         AppEvent::Status(text) => window.set_status(text.into()),
         AppEvent::Selected(index) => window.set_selected(index),
+        AppEvent::ClearDraft => window.set_draft("".into()),
         AppEvent::Dialogs(items) => window.set_dialogs(map_dialogs(&items)),
         AppEvent::History { index, messages } => {
             let model = window.get_dialogs();
@@ -145,8 +163,8 @@ mod tests {
     use slint::Model as _;
 
     use super::{
-        avatar, format_time, map_dialogs, map_messages, AppEvent, DialogInfo, MessageInfo,
-        UserAction,
+        avatar, format_time, map_dialogs, map_messages, should_send, AppEvent, DialogInfo,
+        MessageInfo, UserAction,
     };
 
     fn dialog(title: &str, unread: i32, preview: &str) -> DialogInfo {
@@ -175,6 +193,16 @@ mod tests {
     fn event_and_action_types_are_compiled() {
         let _event = AppEvent::Status("ready".into());
         let _action = UserAction::PickDialog(0);
+        let _action = UserAction::SendText("hello".into());
+        let _event = AppEvent::ClearDraft;
+    }
+
+    #[test]
+    fn empty_drafts_do_not_create_send_actions() {
+        assert!(!should_send(""));
+        assert!(!should_send("   \n\t"));
+        assert!(should_send("hello"));
+        assert!(should_send("first line\nsecond line"));
     }
 
     #[test]

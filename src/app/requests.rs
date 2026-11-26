@@ -7,7 +7,7 @@ use std::sync::{mpsc, Arc};
 
 use tokio::sync::RwLock;
 
-use crate::tg::client::{get_history, list_dialogs};
+use crate::tg::client::{get_history, list_dialogs, send_text as tg_send_text};
 use crate::ui::AppEvent;
 
 use super::{status_error, AppState, DIALOG_LIMIT, HISTORY_LIMIT};
@@ -49,13 +49,59 @@ pub(super) async fn load_history(
         return;
     };
 
-    match get_history(&client, &dialog.peer, dialog.read_outbox_max_id, HISTORY_LIMIT).await {
+    match get_history(
+        &client,
+        &dialog.peer,
+        dialog.read_outbox_max_id,
+        HISTORY_LIMIT,
+    )
+    .await
+    {
         Ok(messages) => {
             let count = messages.len();
+            state.write().await.set_selected(index);
             let _ = events.send(AppEvent::Selected(index as i32));
             let _ = events.send(AppEvent::History { index, messages });
             let _ = events.send(AppEvent::Status(format!("Loaded {count} messages")));
         }
+        Err(err) => status_error(err, events),
+    }
+}
+
+/// Send the composer text to the open chat, then refresh its history.
+///
+/// The refresh is deliberately simple: an optimistic bubble keyed by
+/// `random_id` belongs to the next stage. Here the accepted server message
+/// simply reappears with the rest of the history.
+pub(super) async fn send_text(
+    index: Option<usize>,
+    text: &str,
+    state: &Arc<RwLock<AppState>>,
+    events: &mpsc::Sender<AppEvent>,
+) {
+    let _ = events.send(AppEvent::ClearDraft);
+
+    let Some(index) = index else {
+        status_error("select a chat before sending", events);
+        return;
+    };
+    let body = text.trim();
+    if body.is_empty() {
+        return;
+    }
+    let Some(dialog) = state.read().await.dialog(index).cloned() else {
+        status_error("selected chat is unavailable", events);
+        return;
+    };
+    let _ = events.send(AppEvent::Status("Sending...".into()));
+
+    let Some(client) = state.read().await.client() else {
+        status_error("no active Telegram session", events);
+        return;
+    };
+
+    match tg_send_text(&client, &dialog.peer, body).await {
+        Ok(()) => load_history(index, state, events).await,
         Err(err) => status_error(err, events),
     }
 }
