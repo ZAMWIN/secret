@@ -202,7 +202,14 @@ flood — `MTP::IsFloodError` + `.handleFloodErrors()`.
 
 Что grammers дает, что надо делать самим: см. раздел grammers ниже —
 pts/qts/seq и getDifference там уже реализованы в `MessageBoxes`;
-нам нужно только периодически сохранять состояние и не блокировать UI.
+~~нам нужно только периодически сохранять состояние и не блокировать UI.~~
+Подтверждено 2026-11-26: `MessageBoxes` ведет pts/qts/seq
+(`reference/grammers/grammers-session/src/message_box/mod.rs`), а
+`UpdateStream::next_raw()` сам вызывает `getDifference`
+(`reference/grammers/grammers-client/src/client/updates.rs:139,154-156`).
+Приложение обязано включить `Client::stream_updates`, сохранить пиры в сессию
+(`iter_dialogs`) и записать состояние через `sync_update_state`
+(`reference/grammers/grammers-client/src/client/updates.rs:276,289-294`).
 
 ## Sessions
 
@@ -237,9 +244,14 @@ loop'а; шифрование на уровне grammers отсутствует 
 `reference/grammers/grammers-client/examples/dialogs.rs`:
 `SqliteSession::open` → `SenderPool::new(session, api_id)` → `Client::new(handle)`
 → `tokio::spawn(runner.run())`.
-`Client::connect` / `sign_in_password` в этой версии **не нашел**, искал в
+~~`Client::connect` / `sign_in_password` в этой версии **не нашел**, искал в
 `reference/grammers/grammers-client/src/lib.rs`, `.../client/client.rs`,
-`.../client/net.rs`, `.../client/auth.rs`.
+`.../client/net.rs`, `.../client/auth.rs`.~~
+Проверено 2026-11-26: `Client::connect` действительно нет; `connect` есть только
+как низкоуровневая функция в `reference/grammers/grammers-mtsender/src/sender.rs:129`
+и `:587`. `sign_in_password` не найден ни в одном `.rs`; 2FA — это
+`Client::sign_in` → `SignInError::PasswordRequired` → `Client::check_password`
+(`reference/grammers/grammers-client/src/client/auth.rs:339,356-358,416`).
 
 Авторизация: `reference/grammers/grammers-client/src/client/auth.rs` —
 `Client::is_authorized`, `request_login_code`, `sign_in` (возвращает
@@ -256,6 +268,10 @@ loop'а; шифрование на уровне grammers отсутствует 
 лежит BLOB'ом в колонке `dc_option.auth_key` (таблицы видны в
 `sqlite.rs`), шифрования в `reference/grammers/grammers-session/` **не нашел**,
 искал в `session.rs`, `session_data.rs`, `storages/`, `types.rs`.
+Подтверждено 2026-11-26: совпадения `encrypt`/`decrypt` в
+`reference/grammers/grammers-session/src/message_box/adaptor.rs:474` и
+`reference/grammers/grammers-session/src/message_box/mod.rs:664` относятся к
+secret chats (`updateNewEncryptedMessage`), а не к защите файла сессии.
 Состояние обновлений — `UpdateState`/`UpdatesState` в
 `reference/grammers/grammers-session/src/types.rs`, запись/чтение —
 `reference/grammers/grammers-client/src/client/updates.rs`
@@ -274,6 +290,9 @@ pts/qts/seq и gap'ов — `reference/grammers/grammers-session/src/message_box
 реэкспорт — `reference/grammers/grammers-session/src/updates.rs`.
 Отдельного примера по pts/qts/seq в `examples/` **не нашел**, искал в
 `reference/grammers/grammers-client/examples/`; логика встроена в библиотеку.
+Подтверждено 2026-11-26: в `D:\tg_rust\reference\grammers\grammers-client\examples`
+лежат только dialogs.rs, downloader.rs, echo.rs, inline-pagination.rs, ping.rs,
+README.md; поиск `GetDifference|get_difference|pts|qts` по ним не дал совпадений.
 
 Диалоги и история из коробки: `reference/grammers/grammers-client/src/client/dialogs.rs`
 (`iter_dialogs`, `mark_as_read`), `reference/grammers/grammers-client/src/client/messages.rs`
@@ -283,8 +302,10 @@ pts/qts/seq и gap'ов — `reference/grammers/grammers-session/src/message_box
 логин + печать диалогов; `.../echo.rs` — бот, `stream_updates` с
 `catch_up: true` и ответы; `.../ping.rs` — минимальный пример запроса;
 `.../downloader.rs` — выгрузка сообщений и медиа; `.../inline-pagination.rs` —
-пагинация inline-кнопками. Папки `reference/grammers/examples/` **не нашел**,
-искал в корне клона.
+пагинация inline-кнопками. Папки `reference/grammers/examples/` ~~**не нашел**,
+искал в корне клона.~~ Подтверждено 2026-11-26: в корне её действительно нет;
+каталог примеров — `D:\tg_rust\reference\grammers\grammers-client\examples`
+(путь `lib/grammers-client/examples/` тоже отсутствует).
 
 ## Сопоставление tdesktop ↔ grammers
 
