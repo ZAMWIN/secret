@@ -1,0 +1,28 @@
+# Architecture
+
+## Layers
+1. Protocol layer (`src/tg/`) wraps grammers-client and exposes `TgClient`
+   with async methods: `login`, `list_dialogs`, `history`, `send_text`.
+2. State layer (`src/app.rs`) owns `AppState`, the `TgClient`, the dialog cache
+   and the current chat id. It mutates state from protocol events only.
+3. UI layer (`src/ui/`) uses Slint. It renders an `AppState` snapshot and emits
+   `UserAction` over a channel. No async and no network calls here.
+
+## Data flow
+- UI click -> `UserAction` -> mpsc -> `app::event_loop` -> `TgClient` call.
+- `TgClient` update -> mpsc -> `app::event_loop` -> mutate `AppState` -> UI refresh.
+- `AppState` is shared as `Arc<RwLock<_>>`; only `src/tg/` writes to it.
+
+## MVP scope (in order)
+1. Phone login + 2FA, session persisted before the update loop starts.
+2. Dialog list (read-only).
+3. Open chat, load last 50 messages, render text only.
+4. Send a plain-text message.
+5. Live new-message updates for the open chat.
+
+Out of scope until the MVP works: media, stickers, calls, secret chats, folders.
+
+## Risks and mitigations
+- Update gaps (pts/qts/seq): call `updates.getDifference`.
+- FLOOD_WAIT: exponential backoff, never hammer the server.
+- Credentials: environment only, never logged or committed.
