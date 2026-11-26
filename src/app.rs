@@ -9,7 +9,7 @@ use slint::{ComponentHandle as _, Timer, TimerMode};
 
 use crate::tg::auth::resolve_session_path;
 use crate::tg::{AuthSession, AuthStep};
-use crate::ui::{self, AppEvent, AppWindow, UserAction};
+use crate::ui::{self, AppEvent, AppWindow, DialogData, UserAction};
 
 /// Create the window, start the 50 ms polling timer, and drive login steps
 /// from a tokio task. The Slint event loop must stay on the main thread.
@@ -117,17 +117,47 @@ fn report(result: Result<AuthStep>, events: &mpsc::Sender<AppEvent>) {
     }
 }
 
-/// Switch to the dialog screen after login. Mock rows are added separately.
+/// Switch to the dialog screen and seed it with mock data.
 fn signed_in(events: &mpsc::Sender<AppEvent>) {
     let _ = events.send(AppEvent::Screen(3));
-    let _ = events.send(AppEvent::Dialogs(Vec::new()));
+    let _ = events.send(AppEvent::Dialogs(mock_dialogs()));
     let _ = events.send(AppEvent::Status("Signed in".into()));
+}
+
+/// Five mock conversations for the walking skeleton.
+fn mock_dialogs() -> Vec<DialogData> {
+    vec![
+        dialog("Saved Messages", 0, "Note to self"),
+        dialog("Alice", 2, "Coffee tomorrow?"),
+        dialog("Bob", 0, "Sent a photo"),
+        dialog("Rust Chat", 5, "What about async?"),
+        dialog("News", 1, "Daily digest"),
+    ]
+}
+
+/// Build one mock dialog with three message previews.
+fn dialog(title: &str, unread: i32, topic: &str) -> DialogData {
+    DialogData {
+        title: title.into(),
+        unread,
+        messages: vec![
+            format!("{topic} (1)"),
+            format!("{topic} (2)"),
+            format!("{topic} (3)"),
+        ],
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::mock_dialogs;
+
     #[test]
-    fn app_module_is_compiled() {
-        // The event loop itself requires a live window and is covered by build.
+    fn mock_data_has_five_dialogs_with_three_messages_each() {
+        let dialogs = mock_dialogs();
+        assert_eq!(dialogs.len(), 5);
+        assert_eq!(dialogs[0].title, "Saved Messages");
+        assert_eq!(dialogs[4].title, "News");
+        assert!(dialogs.iter().all(|d| d.messages.len() == 3));
     }
 }
