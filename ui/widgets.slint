@@ -1,0 +1,117 @@
+// Custom controls that replace the stock Slint widgets.
+import { TelegramTheme } from "theme.slint";
+
+export component PrimaryButton inherits Rectangle {
+    in property <string> label;
+    callback clicked;
+
+    height: 40px;
+    border-radius: 6px;
+    background: area.pressed ? #477ba9 : TelegramTheme.accent;
+
+    Text {
+        width: 100%;
+        height: 100%;
+        text: root.label;
+        color: TelegramTheme.text;
+        font-size: 14px;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    area := TouchArea {
+        width: 100%;
+        height: 100%;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component GhostButton inherits Rectangle {
+    in property <string> label;
+    callback clicked;
+
+    height: 40px;
+    border-radius: 6px;
+    background: area.has-hover ? TelegramTheme.hover : transparent;
+
+    Text {
+        width: 100%;
+        height: 100%;
+        text: root.label;
+        color: TelegramTheme.accent;
+        font-size: 14px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    area := TouchArea {
+        width: 100%;
+        height: 100%;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component DarkInput inherits Rectangle {
+    in-out property <string> value;
+    in property <string> placeholder;
+    in property <InputType> input-kind: InputType.text;
+    callback edited(string);
+    callback accepted(string);
+
+    height: 42px;
+    border-radius: 6px;
+    background: TelegramTheme.sidebar;
+    border-width: 1px;
+    border-color: TelegramTheme.divider;
+
+    // TextInput has no style background, so the field stays transparent and
+    // the surrounding Rectangle supplies the Telegram-dark surface.
+    TextInput {
+        x: 12px;
+        y: 8px;
+        width: parent.width - 24px;
+        height: parent.height - 16px;
+        text <=> root.value;
+        input-type: root.input-kind;
+        color: TelegramTheme.text;
+        font-size: 14px;
+        vertical-alignment: center;
+        edited => { root.edited(root.value); }
+        accepted => { root.accepted(root.value); }
+    }
+
+    Text {
+        x: 12px;
+        y: 8px;
+        width: parent.width - 24px;
+        height: parent.height - 16px;
+        text: root.placeholder;
+        color: TelegramTheme.secondary;
+        font-size: 14px;
+        vertical-alignment: center;
+        visible: root.value.is-empty;
+    }
+}
+
+export component Avatar inherits Rectangle {
+    in property <string> letter;
+    in property <color> fill: TelegramTheme.accent;
+
+    width: 42px;
+    height: 42px;
+    border-radius: self.width / 2;
+    background: root.fill;
+
+    Text {
+        width: 100%;
+        height: 100%;
+        text: root.letter;
+        color: TelegramTheme.text;
+        font-size: 18px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}

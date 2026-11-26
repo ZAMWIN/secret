@@ -1,5 +1,7 @@
-// Four-screen walking skeleton: phone -> code -> password -> dialogs.
-import { Button, LineEdit, ListView } from "std-widgets.slint";
+// Telegram Desktop Dark theme: colors, custom controls and four screens.
+import { ListView, Palette } from "std-widgets.slint";
+import { TelegramTheme } from "theme.slint";
+import { Avatar, DarkInput, GhostButton, PrimaryButton } from "widgets.slint";
 
 export struct DialogItem {
     title: string,
@@ -7,10 +9,56 @@ export struct DialogItem {
     messages: [string],
 }
 
+component AuthForm inherits Rectangle {
+    in property <string> heading;
+    in property <string> hint;
+    in property <string> placeholder;
+    in-out property <string> value;
+    in property <bool> secret: false;
+    in property <bool> show-back: false;
+    callback submit(string);
+    callback go-back;
+
+    width: 380px;
+    min-height: 260px;
+
+    VerticalLayout {
+        spacing: 12px;
+        Text {
+            text: root.heading;
+            color: TelegramTheme.text;
+            font-size: 24px;
+            font-weight: 700;
+        }
+        Text {
+            text: root.hint;
+            color: TelegramTheme.secondary;
+            font-size: 13px;
+        }
+        DarkInput {
+            value <=> root.value;
+            placeholder: root.placeholder;
+            input-kind: root.secret ? InputType.password : InputType.text;
+            accepted(text) => { root.submit(text); }
+        }
+        PrimaryButton {
+            label: "Continue";
+            clicked => { root.submit(root.value); }
+        }
+        if root.show-back : GhostButton {
+            label: "Back";
+            clicked => { root.go-back(); }
+        }
+    }
+}
+
 export component AppWindow inherits Window {
     width: 900px;
     height: 600px;
     title: "tg-rs";
+    background: TelegramTheme.bg;
+
+    init => { Palette.color-scheme = ColorScheme.dark; }
 
     // 0 = phone, 1 = code, 2 = password, 3 = dialogs.
     in-out property <int> screen: 0;
@@ -28,139 +76,151 @@ export component AppWindow inherits Window {
     callback pick_dialog(int);
 
     VerticalLayout {
-        spacing: 8px;
-        padding: 16px;
+        spacing: 0px;
 
-        if root.screen == 0 : VerticalLayout {
-            spacing: 10px;
-            padding: 48px;
-            Text {
-                text: "Sign in";
-                font-size: 24px;
-                font-weight: 700;
+        if root.screen != 3 : VerticalLayout {
+            alignment: center;
+            padding: 40px;
+            if root.screen == 0 : AuthForm {
+                heading: "Sign in to Telegram";
+                hint: "Enter your phone number in international format";
+                placeholder: "+79001234567";
+                value <=> root.phone;
+                submit(text) => { root.submit_phone(text); }
             }
-            Text { text: "Phone number (international format):"; }
-            LineEdit {
-                placeholder-text: "+79001234567";
-                text: root.phone;
-                edited(text) => { root.phone = text; }
-                accepted(text) => { root.submit_phone(text); }
+            if root.screen == 1 : AuthForm {
+                heading: "Enter the code";
+                hint: "We sent a confirmation code to your phone";
+                placeholder: "00000";
+                value <=> root.code;
+                show-back: true;
+                submit(text) => { root.submit_code(text); }
+                go-back => { root.back(); }
             }
-            HorizontalLayout {
-                Button {
-                    text: "Continue";
-                    clicked => { root.submit_phone(root.phone); }
-                }
-            }
-        }
-
-        if root.screen == 1 : VerticalLayout {
-            spacing: 10px;
-            padding: 48px;
-            Text {
-                text: "Enter the code";
-                font-size: 24px;
-                font-weight: 700;
-            }
-            LineEdit {
-                placeholder-text: "00000";
-                text: root.code;
-                edited(text) => { root.code = text; }
-                accepted(text) => { root.submit_code(text); }
-            }
-            HorizontalLayout {
-                Button {
-                    text: "Continue";
-                    clicked => { root.submit_code(root.code); }
-                }
-                Button {
-                    text: "Back";
-                    clicked => { root.back(); }
-                }
-            }
-        }
-
-        if root.screen == 2 : VerticalLayout {
-            spacing: 10px;
-            padding: 48px;
-            Text {
-                text: "2FA password";
-                font-size: 24px;
-                font-weight: 700;
-            }
-            LineEdit {
-                input-type: InputType.password;
-                placeholder-text: "Password";
-                text: root.password;
-                edited(text) => { root.password = text; }
-                accepted(text) => { root.submit_password(text); }
-            }
-            HorizontalLayout {
-                Button {
-                    text: "Continue";
-                    clicked => { root.submit_password(root.password); }
-                }
-                Button {
-                    text: "Back";
-                    clicked => { root.back(); }
-                }
+            if root.screen == 2 : AuthForm {
+                heading: "Two-factor password";
+                hint: "Your account is protected by an additional password";
+                placeholder: "Password";
+                value <=> root.password;
+                secret: true;
+                show-back: true;
+                submit(text) => { root.submit_password(text); }
+                go-back => { root.back(); }
             }
         }
 
         if root.screen == 3 : HorizontalLayout {
-            spacing: 8px;
-            VerticalLayout {
+            spacing: 0px;
+
+            Rectangle {
                 width: 300px;
-                spacing: 6px;
-                Text {
-                    text: "Dialogs";
-                    font-size: 18px;
-                    font-weight: 700;
-                }
-                ListView {
-                    for d[idx] in root.dialogs : Rectangle {
-                        height: 44px;
-                        width: parent.width;
-                        Button {
-                            width: parent.width;
-                            height: parent.height;
-                            text: "\{d.title}   \{d.unread}";
-                            clicked => { root.pick_dialog(idx); }
+                background: TelegramTheme.sidebar;
+                VerticalLayout {
+                    spacing: 0px;
+                    Rectangle {
+                        height: 56px;
+                        Text {
+                            x: 16px;
+                            y: 18px;
+                            text: "Chats";
+                            color: TelegramTheme.text;
+                            font-size: 18px;
+                            font-weight: 700;
+                        }
+                    }
+                    Rectangle { height: 1px; background: TelegramTheme.divider; }
+                    ListView {
+                        for d[idx] in root.dialogs : Rectangle {
+                            height: 64px;
+                            background: idx == root.selected ? TelegramTheme.outgoing :
+                                (area.has-hover ? TelegramTheme.hover : TelegramTheme.sidebar);
+                            HorizontalLayout {
+                                padding: 10px;
+                                spacing: 10px;
+                                Avatar { letter: "T"; }
+                                Text {
+                                    vertical-alignment: center;
+                                    text: d.title;
+                                    color: TelegramTheme.text;
+                                    font-size: 14px;
+                                    font-weight: 600;
+                                }
+                                if d.unread > 0 : Rectangle {
+                                    width: 24px;
+                                    height: 24px;
+                                    border-radius: 12px;
+                                    background: TelegramTheme.accent;
+                                    Text {
+                                        width: 100%;
+                                        height: 100%;
+                                        text: "\{d.unread}";
+                                        color: TelegramTheme.text;
+                                        font-size: 11px;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+                            area := TouchArea {
+                                width: 100%;
+                                height: 100%;
+                                mouse-cursor: pointer;
+                                clicked => { root.pick_dialog(idx); }
+                            }
                         }
                     }
                 }
             }
-            VerticalLayout {
-                spacing: 8px;
-                if root.selected < 0 : Text {
-                    text: "Select a chat";
-                    color: #888888;
-                }
-                for d[idx] in root.dialogs : VerticalLayout {
-                    if idx == root.selected : VerticalLayout {
-                        spacing: 8px;
+
+            Rectangle {
+                background: TelegramTheme.bg;
+                VerticalLayout {
+                    spacing: 0px;
+                    Rectangle {
+                        height: 56px;
+                        background: TelegramTheme.sidebar;
                         Text {
-                            text: d.title;
-                            font-size: 18px;
-                            font-weight: 700;
+                            x: 16px;
+                            y: 18px;
+                            text: "Telegram";
+                            color: TelegramTheme.text;
+                            font-size: 16px;
+                            font-weight: 600;
                         }
-                        for msg in d.messages : Text {
-                            text: msg;
-                            wrap: word-wrap;
+                    }
+                    Rectangle { height: 1px; background: TelegramTheme.divider; }
+                    ListView {
+                        for d[idx] in root.dialogs : VerticalLayout {
+                            if idx == root.selected : VerticalLayout {
+                                padding: 12px;
+                                spacing: 8px;
+                                for msg in d.messages : Text {
+                                    text: msg;
+                                    color: TelegramTheme.text;
+                                    font-size: 14px;
+                                }
+                            }
                         }
+                    }
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 12px;
+                        padding-bottom: 10px;
+                        DarkInput { placeholder: "Message"; }
                     }
                 }
             }
         }
 
         Rectangle {
-            height: 32px;
-            background: #222222;
+            height: 24px;
+            background: TelegramTheme.divider;
             Text {
-                x: 8px;
-                y: 8px;
+                x: 10px;
+                y: 5px;
                 text: root.status;
-                color: #aaaaaa;
+                color: TelegramTheme.secondary;
+                font-size: 11px;
             }
         }
     }
