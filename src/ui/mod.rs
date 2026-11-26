@@ -228,6 +228,29 @@ mod tests {
     }
 
     #[test]
+    fn slint_layout_wraps_text_and_renders_time_and_marks() {
+        let markup = include_str!("../../ui/app.slint");
+        assert!(markup.contains("wrap: word-wrap;"), "bubble text must wrap");
+        assert!(
+            markup.contains("min(msg-body.preferred-width"),
+            "bubble width must follow the text"
+        );
+        assert!(markup.contains("msg.time"), "timestamp must be rendered");
+        assert!(markup.contains("msg.is-read"), "read mark must be rendered");
+        assert!(
+            !markup.contains("height: 40px;"),
+            "fixed bubble height must be gone"
+        );
+
+        // 308 characters with no explicit newline: wrapping is entirely up to Slint.
+        let long = "long words ".repeat(28);
+        assert_eq!(long.len(), 308);
+        assert!(!long.contains('\n'));
+        let model = map_messages(&[message(&long, true, 3_661, true)]);
+        assert_eq!(model.row_data(0).expect("bubble").text.as_str(), long);
+    }
+
+    #[test]
     fn time_formatting_wraps_the_clock() {
         assert_eq!(format_time(0), "00:00");
         assert_eq!(format_time(3_661), "01:01");

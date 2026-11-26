@@ -77,12 +77,14 @@ export component AppWindow inherits Window {
     in-out property <string> password: "";
     in-out property <[DialogItem]> dialogs: [];
     in-out property <int> selected: -1;
+    in-out property <string> draft: "";
 
     callback submit_phone(string);
     callback submit_code(string);
     callback submit_password(string);
     callback back();
     callback pick_dialog(int);
+    callback send_message(string);
 
     VerticalLayout {
         spacing: 0px;
@@ -224,21 +226,38 @@ export component AppWindow inherits Window {
                                     spacing: 4px;
                                     Rectangle { horizontal-stretch: msg.is-outgoing ? 1 : 0; }
                                     Rectangle {
-                                        width: 62%;
-                                        height: 40px;
+                                        // Grow with the text, but never wider than 70% of the chat pane.
+                                        width: min(msg-body.preferred-width + 24px, parent.width * 0.7);
+                                        min-height: 36px;
                                         horizontal-stretch: 0;
                                         background: msg.is-outgoing ? TelegramTheme.outgoing : TelegramTheme.incoming;
                                         border-top-left-radius: 10px;
                                         border-top-right-radius: 10px;
                                         border-bottom-left-radius: msg.is-outgoing ? 0px : 10px;
                                         border-bottom-right-radius: msg.is-outgoing ? 10px : 0px;
-                                        Text {
-                                            x: 12px;
-                                            y: 9px;
-                                            width: parent.width - 24px;
-                                            text: msg.text;
-                                            color: TelegramTheme.text;
-                                            font-size: 14px;
+                                        VerticalLayout {
+                                            padding: 8px;
+                                            spacing: 4px;
+                                            msg-body := Text {
+                                                text: msg.text;
+                                                wrap: word-wrap;
+                                                color: TelegramTheme.text;
+                                                font-size: 14px;
+                                            }
+                                            HorizontalLayout {
+                                                spacing: 6px;
+                                                Rectangle { horizontal-stretch: 1; }
+                                                Text {
+                                                    text: msg.time;
+                                                    color: TelegramTheme.secondary;
+                                                    font-size: 10px;
+                                                }
+                                                if msg.is-outgoing : Text {
+                                                    text: msg.is-read ? "✓✓" : "✓";
+                                                    color: msg.is-read ? TelegramTheme.accent : TelegramTheme.secondary;
+                                                    font-size: 11px;
+                                                }
+                                            }
                                         }
                                     }
                                     Rectangle { horizontal-stretch: msg.is-outgoing ? 0 : 1; }
@@ -250,7 +269,18 @@ export component AppWindow inherits Window {
                         padding-left: 12px;
                         padding-right: 12px;
                         padding-bottom: 10px;
-                        DarkInput { placeholder: "Message"; }
+                        spacing: 8px;
+                        DarkInput {
+                            value <=> root.draft;
+                            placeholder: "Message";
+                            multiline: true;
+                            accepted(text) => { root.send_message(text); }
+                        }
+                        GhostButton {
+                            label: "Send";
+                            width: 72px;
+                            clicked => { root.send_message(root.draft); }
+                        }
                     }
                 }
             }

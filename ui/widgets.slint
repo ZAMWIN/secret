@@ -58,10 +58,11 @@ export component DarkInput inherits Rectangle {
     in-out property <string> value;
     in property <string> placeholder;
     in property <InputType> input-kind: InputType.text;
+    in property <bool> multiline: false;
     callback edited(string);
     callback accepted(string);
 
-    height: 42px;
+    height: root.multiline ? 64px : 42px;
     border-radius: 6px;
     background: TelegramTheme.sidebar;
     border-width: 1px;
@@ -76,6 +77,8 @@ export component DarkInput inherits Rectangle {
         height: parent.height - 16px;
         text <=> root.value;
         input-type: root.input-kind;
+        single-line: !root.multiline;
+        wrap: root.multiline ? word-wrap : no-wrap;
         color: TelegramTheme.text;
         font-size: 14px;
         vertical-alignment: center;
