@@ -7,7 +7,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use anyhow::{Context as _, Result};
+use anyhow::{bail, Context as _, Result};
 use grammers_client::sender::SenderPool;
 use grammers_client::session::storages::SqliteSession;
 use grammers_client::{Client, SignInError};
@@ -21,6 +21,40 @@ pub fn resolve_session_path(env_path: Option<&str>, data_dir: &Path) -> PathBuf 
         Some(path) if !path.is_empty() => PathBuf::from(path),
         _ => data_dir.join("tg-rs").join("session.sqlite"),
     }
+}
+
+/// Create the parent directory and pre-create the session file with 0600.
+///
+/// On Unix the file is created with `0600` *before* SQLite opens it, so the
+/// auth-key BLOB is not world-readable. On Windows protection is inherited
+/// from the `%LOCALAPPDATA%` ACL, so no explicit permission bits are set.
+pub(crate) fn prepare_session_file(path: &Path) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("create session directory {}", parent.display()))?;
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .mode(0o600)
+            .open(path)
+            .with_context(|| format!("create session file {}", path.display()))?;
+    }
+
+    Ok(())
+}
+
+/// Verify the session was really persisted: file exists and is non-empty.
+pub(crate) fn verify_session_file(path: &Path) -> Result<()> {
+    let meta = std::fs::metadata(path).context("stat session file after login")?;
+    if meta.len() == 0 {
+        bail!("session file is empty after login");
+    }
+    Ok(())
 }
 
 /// Perform a full login against Telegram, persisting the auth key in SQLite.
@@ -37,10 +71,7 @@ pub async fn login(
     code_provider: impl Fn() -> Result<String> + Send + Sync,
     password_provider: impl Fn() -> Result<String> + Send + Sync,
 ) -> Result<()> {
-    if let Some(parent) = session_path.parent() {
-        std::fs::create_dir_all(parent)
-            .with_context(|| format!("create session directory {}", parent.display()))?;
-    }
+    prepare_session_file(session_path)?;
 
     let session = Arc::new(
         SqliteSession::open(session_path)
@@ -70,7 +101,7 @@ pub async fn login(
     }
 
     runner_task.abort();
-    Ok(())
+    verify_session_file(session_path)
 }
 
 #[cfg(test)]
