@@ -1,0 +1,16 @@
+title = "tg-rs secret rules"
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "tg-api-hash"
+description = "Telegram API hash must never be committed"
+regex = '''(?i)\bTG_API_HASH\s*=\s*["']?[0-9a-f]{32}["']?'''
+tags = ["key", "telegram"]
+
+[[rules]]
+id = "tg-api-id"
+description = "Telegram API id must never be committed"
+regex = '''(?i)\bTG_API_ID\s*=\s*["']?[0-9]{6,}["']?'''
+tags = ["key", "telegram"]
