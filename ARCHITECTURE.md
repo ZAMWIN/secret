@@ -36,7 +36,11 @@ Out of scope until the MVP works: media, stickers, calls, secret chats, folders.
   the local id with the server id, as in `apiwrap.cpp` / `api_updates.cpp`.
 - History is paged upwards by `min_msg_id` with loaded-at-top/bottom flags,
   following `history/history_widget.cpp`.
-- pts/qts/seq and `getDifference` come from grammers' `MessageBoxes`; we only
-  persist the session before the update loop and back off on failures.
+- grammers exposes `Client::stream_updates`; its `UpdateStream` tracks pts/qts/seq
+  and does auto-call `updates.getDifference` on gaps internally
+  (`grammers-client/src/client/updates.rs:139,154-156`). We must persist the
+  session and peers before starting it, and consume the stream rather than the
+  raw update channel. Reference: docs/research/tdesktop-notes.md, section
+  'grammers verification (2026-11-26)'.
 - 2FA uses grammers' SRP helper; no local crypto, no Qt/rpl patterns.
 
