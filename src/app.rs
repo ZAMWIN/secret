@@ -1,15 +1,33 @@
 //! Application layer: owns the UI event loop and drives login steps in tokio.
 //! The UI never calls grammers; it only exchanges channel messages.
 
-use std::sync::mpsc;
+use std::sync::{mpsc, Arc};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
 use slint::{ComponentHandle as _, Timer, TimerMode};
+use tokio::sync::RwLock;
 
 use crate::tg::auth::resolve_session_path;
 use crate::tg::{AuthSession, AuthStep};
 use crate::ui::{self, AppEvent, AppWindow, ChatData, DialogData, UserAction};
+
+/// State that lives for the whole time the application is running.
+///
+/// Only the tokio worker writes to it; the Slint thread receives snapshots via
+/// [`AppEvent`]. Keeping the [`AuthSession`] here means the authorized client
+/// and its network runner are never dropped after a successful login.
+#[derive(Default)]
+pub struct AppState {
+    session: Option<Arc<AuthSession>>,
+}
+
+impl AppState {
+    /// Keep an authorized (or in-progress) session alive for later requests.
+    fn remember(&mut self, session: Arc<AuthSession>) {
+        self.session = Some(session);
+    }
+}
 
 /// Create the window, start the 50 ms polling timer, and drive login steps
 /// from a tokio task. The Slint event loop must stay on the main thread.
@@ -36,9 +54,13 @@ pub async fn run(api_id: i32, api_hash: &str) -> Result<()> {
         std::env::var("TG_SESSION_PATH").ok().as_deref(),
         &dirs::data_dir().context("no data dir")?,
     );
+    let state = Arc::new(RwLock::new(AppState::default()));
     let api_hash = api_hash.to_owned();
+    let worker_state = Arc::clone(&state);
     let worker = tokio::spawn(async move {
-        if let Err(err) = drive_login(api_id, &api_hash, &session_path, action_rx, event_tx).await {
+        if let Err(err) =
+            drive_login(api_id, &api_hash, &session_path, action_rx, event_tx, worker_state).await
+        {
             tracing::error!(error = %err, "gui login task failed");
         }
     });
@@ -55,11 +77,24 @@ async fn drive_login(
     session_path: &std::path::Path,
     actions: mpsc::Receiver<UserAction>,
     events: mpsc::Sender<AppEvent>,
+    state: Arc<RwLock<AppState>>,
 ) -> Result<()> {
-    let _ = events.send(AppEvent::Status("Connecting to Telegram...".into()));
+    let status = if session_path.is_file() {
+        "Restoring session..."
+    } else {
+        "Connecting to Telegram..."
+    };
+    let _ = events.send(AppEvent::Status(status.into()));
     let auth = AuthSession::connect(api_id, api_hash, session_path).await?;
+    let step = auth.current_step().await;
 
-    match auth.current_step().await {
+    // Never drop the session after this point: it owns the network runner and
+    // the auth key that every later request reuses. The worker keeps its own
+    // Arc so the login steps can still drive the same session.
+    let auth = Arc::new(auth);
+    state.write().await.remember(Arc::clone(&auth));
+
+    match step {
         Some(AuthStep::LoggedIn) => signed_in(&events),
         _ => {
             let _ = events.send(AppEvent::Status("Enter your phone number".into()));
@@ -163,7 +198,13 @@ fn dialog(title: &str, unread: i32, topic: &str) -> DialogData {
 
 #[cfg(test)]
 mod tests {
-    use super::mock_dialogs;
+    use super::{mock_dialogs, AppState};
+
+    #[test]
+    fn state_starts_without_session() {
+        let state = AppState::default();
+        assert!(state.session.is_none());
+    }
 
     #[test]
     fn mock_data_has_both_message_directions() {

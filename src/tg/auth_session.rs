@@ -142,6 +142,15 @@ impl AuthSession {
         self.state.lock().await.phase.public()
     }
 
+    /// Clone the authorized client for protocol requests.
+    ///
+    /// The runner and the session are owned by `self`; callers may use the
+    /// returned handle for the whole lifetime of the application without ever
+    /// dropping the session (which would abort the network runner).
+    pub fn client(&self) -> Client {
+        self.client.clone()
+    }
+
     /// Request a login code for `phone`. Never logs the phone number.
     pub async fn submit_phone(&self, phone: &str) -> Result<AuthStep> {
         let phone = phone.trim();
