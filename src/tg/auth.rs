@@ -4,6 +4,7 @@
 //! stream is deliberately NOT started here. The session file is the hand-off
 //! point for a later `Client::stream_updates` consumer.
 
+use std::io::{self, BufRead as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -102,6 +103,46 @@ pub async fn login(
 
     runner_task.abort();
     verify_session_file(session_path)
+}
+
+/// Interactive wrapper: read code/password from stdin and log in.
+///
+/// Returns the path of the persisted session so the next stage can reopen it.
+pub async fn login_interactive(
+    api_id: i32,
+    api_hash: &str,
+    phone: &str,
+) -> Result<PathBuf> {
+    let session_path = resolve_session_path(
+        std::env::var("TG_SESSION_PATH").ok().as_deref(),
+        &dirs::data_dir().expect("no data dir"),
+    );
+
+    let code_provider = || {
+        print!("Code: ");
+        io::stdout().flush()?;
+        let mut line = String::new();
+        io::stdin().lock().read_line(&mut line)?;
+        Ok(line)
+    };
+    let password_provider = || {
+        print!("2FA password: ");
+        io::stdout().flush()?;
+        let mut line = String::new();
+        io::stdin().lock().read_line(&mut line)?;
+        Ok(line)
+    };
+
+    login(
+        api_id,
+        api_hash,
+        phone,
+        &session_path,
+        code_provider,
+        password_provider,
+    )
+    .await?;
+    Ok(session_path)
 }
 
 #[cfg(test)]
