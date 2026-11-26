@@ -1,12 +1,19 @@
-// Telegram Desktop Dark theme: colors, custom controls and four screens.
+// Telegram Desktop Dark walking skeleton. Logic and callbacks stay unchanged.
 import { ListView, Palette } from "std-widgets.slint";
 import { TelegramTheme } from "theme.slint";
 import { Avatar, DarkInput, GhostButton, PrimaryButton } from "widgets.slint";
 
+export struct ChatMessage {
+    text: string,
+    is-outgoing: bool,
+}
+
 export struct DialogItem {
     title: string,
     unread: int,
-    messages: [string],
+    preview: string,
+    avatar: string,
+    messages: [ChatMessage],
 }
 
 component AuthForm inherits Rectangle {
@@ -137,13 +144,20 @@ export component AppWindow inherits Window {
                             HorizontalLayout {
                                 padding: 10px;
                                 spacing: 10px;
-                                Avatar { letter: "T"; }
-                                Text {
-                                    vertical-alignment: center;
-                                    text: d.title;
-                                    color: TelegramTheme.text;
-                                    font-size: 14px;
-                                    font-weight: 600;
+                                Avatar { letter: d.avatar; }
+                                VerticalLayout {
+                                    vertical-stretch: 1;
+                                    Text {
+                                        text: d.title;
+                                        color: TelegramTheme.text;
+                                        font-size: 14px;
+                                        font-weight: 600;
+                                    }
+                                    Text {
+                                        text: d.preview;
+                                        color: TelegramTheme.secondary;
+                                        font-size: 12px;
+                                    }
                                 }
                                 if d.unread > 0 : Rectangle {
                                     width: 24px;
@@ -179,13 +193,23 @@ export component AppWindow inherits Window {
                     Rectangle {
                         height: 56px;
                         background: TelegramTheme.sidebar;
-                        Text {
+                        if root.selected < 0 : Text {
                             x: 16px;
                             y: 18px;
                             text: "Telegram";
                             color: TelegramTheme.text;
                             font-size: 16px;
                             font-weight: 600;
+                        }
+                        for d[idx] in root.dialogs : Rectangle {
+                            if idx == root.selected : Text {
+                                x: 16px;
+                                y: 18px;
+                                text: d.title;
+                                color: TelegramTheme.text;
+                                font-size: 16px;
+                                font-weight: 600;
+                            }
                         }
                     }
                     Rectangle { height: 1px; background: TelegramTheme.divider; }
@@ -194,10 +218,28 @@ export component AppWindow inherits Window {
                             if idx == root.selected : VerticalLayout {
                                 padding: 12px;
                                 spacing: 8px;
-                                for msg in d.messages : Text {
-                                    text: msg;
-                                    color: TelegramTheme.text;
-                                    font-size: 14px;
+                                for msg in d.messages : HorizontalLayout {
+                                    spacing: 4px;
+                                    Rectangle { horizontal-stretch: msg.is-outgoing ? 1 : 0; }
+                                    Rectangle {
+                                        width: 62%;
+                                        height: 40px;
+                                        horizontal-stretch: 0;
+                                        background: msg.is-outgoing ? TelegramTheme.outgoing : TelegramTheme.incoming;
+                                        border-top-left-radius: 10px;
+                                        border-top-right-radius: 10px;
+                                        border-bottom-left-radius: msg.is-outgoing ? 0px : 10px;
+                                        border-bottom-right-radius: msg.is-outgoing ? 10px : 0px;
+                                        Text {
+                                            x: 12px;
+                                            y: 9px;
+                                            width: parent.width - 24px;
+                                            text: msg.text;
+                                            color: TelegramTheme.text;
+                                            font-size: 14px;
+                                        }
+                                    }
+                                    Rectangle { horizontal-stretch: msg.is-outgoing ? 0 : 1; }
                                 }
                             }
                         }

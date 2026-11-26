@@ -9,7 +9,7 @@ use slint::{ComponentHandle as _, Timer, TimerMode};
 
 use crate::tg::auth::resolve_session_path;
 use crate::tg::{AuthSession, AuthStep};
-use crate::ui::{self, AppEvent, AppWindow, DialogData, UserAction};
+use crate::ui::{self, AppEvent, AppWindow, ChatData, DialogData, UserAction};
 
 /// Create the window, start the 50 ms polling timer, and drive login steps
 /// from a tokio task. The Slint event loop must stay on the main thread.
@@ -135,15 +135,28 @@ fn mock_dialogs() -> Vec<DialogData> {
     ]
 }
 
-/// Build one mock dialog with three message previews.
+/// Build one mock dialog with alternating incoming/outgoing bubbles.
 fn dialog(title: &str, unread: i32, topic: &str) -> DialogData {
     DialogData {
         title: title.into(),
         unread,
         messages: vec![
-            format!("{topic} (1)"),
-            format!("{topic} (2)"),
-            format!("{topic} (3)"),
+            ChatData {
+                text: format!("{topic}?"),
+                is_outgoing: false,
+            },
+            ChatData {
+                text: format!("Sure, {topic}"),
+                is_outgoing: true,
+            },
+            ChatData {
+                text: "Got it, thanks!".into(),
+                is_outgoing: false,
+            },
+            ChatData {
+                text: format!("{topic} (4)"),
+                is_outgoing: true,
+            },
         ],
     }
 }
@@ -153,11 +166,17 @@ mod tests {
     use super::mock_dialogs;
 
     #[test]
-    fn mock_data_has_five_dialogs_with_three_messages_each() {
+    fn mock_data_has_both_message_directions() {
         let dialogs = mock_dialogs();
         assert_eq!(dialogs.len(), 5);
         assert_eq!(dialogs[0].title, "Saved Messages");
         assert_eq!(dialogs[4].title, "News");
-        assert!(dialogs.iter().all(|d| d.messages.len() == 3));
+        assert!(dialogs.iter().all(|d| d.messages.len() == 4));
+        assert!(dialogs
+            .iter()
+            .all(|d| d.messages.iter().any(|m| m.is_outgoing)));
+        assert!(dialogs
+            .iter()
+            .all(|d| d.messages.iter().any(|m| !m.is_outgoing)));
     }
 }
