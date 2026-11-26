@@ -1,9 +1,16 @@
 //! Phone login flow: request code, sign in, optional 2FA (SRP).
 //!
-//! The session file is the hand-off point for a later `Client::stream_updates`
-//! consumer; this module never starts the updates stream.
+//! The sender pool runner is required to drive network I/O, but the updates
+//! stream is deliberately NOT started here. The session file is the hand-off
+//! point for a later `Client::stream_updates` consumer.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use anyhow::{Context as _, Result};
+use grammers_client::sender::SenderPool;
+use grammers_client::session::storages::SqliteSession;
+use grammers_client::{Client, SignInError};
 
 /// Resolve the session file path.
 ///
@@ -14,6 +21,56 @@ pub fn resolve_session_path(env_path: Option<&str>, data_dir: &Path) -> PathBuf 
         Some(path) if !path.is_empty() => PathBuf::from(path),
         _ => data_dir.join("tg-rs").join("session.sqlite"),
     }
+}
+
+/// Perform a full login against Telegram, persisting the auth key in SQLite.
+///
+/// `code_provider` and `password_provider` are called only when the flow needs
+/// a code / 2FA password. Neither the code nor the password is ever logged.
+/// The updates stream is not started: callers must persist the session before
+/// starting `Client::stream_updates` in a later stage.
+pub async fn login(
+    api_id: i32,
+    api_hash: &str,
+    phone: &str,
+    session_path: &Path,
+    code_provider: impl Fn() -> Result<String> + Send + Sync,
+    password_provider: impl Fn() -> Result<String> + Send + Sync,
+) -> Result<()> {
+    if let Some(parent) = session_path.parent() {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("create session directory {}", parent.display()))?;
+    }
+
+    let session = Arc::new(
+        SqliteSession::open(session_path)
+            .await
+            .context("open sqlite session")?,
+    );
+    let SenderPool { runner, handle, .. } = SenderPool::new(Arc::clone(&session), api_id);
+    let client = Client::new(handle);
+    let runner_task = tokio::spawn(runner.run());
+
+    let token = client
+        .request_login_code(phone, api_hash)
+        .await
+        .context("request login code")?;
+    let code = code_provider().context("read login code")?;
+
+    match client.sign_in(&token, code.trim()).await {
+        Ok(_) => {}
+        Err(SignInError::PasswordRequired(password_token)) => {
+            let password = password_provider().context("read 2fa password")?;
+            client
+                .check_password(password_token, password.trim())
+                .await
+                .context("check 2fa password")?;
+        }
+        Err(err) => return Err(err).context("sign in"),
+    }
+
+    runner_task.abort();
+    Ok(())
 }
 
 #[cfg(test)]
