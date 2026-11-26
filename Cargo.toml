@@ -7,9 +7,10 @@ description = "Lightweight native Telegram client in Rust"
 license = "MIT OR Apache-2.0"
 
 [dependencies]
-grammers-client = "0.6"
-# grammers-session 0.6 was never published; 0.5.2 is the nearest available.
-grammers-session = "0.5.2"
+# 0.12 is the first published line with the researched API (Client::new(SenderPoolFatHandle),
+# async SqliteSession::open, SignInError::PasswordRequired). 0.6/0.5.2 are an older API.
+grammers-client = "0.12"
+grammers-session = "0.12"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "signal"] }
 anyhow = "1"
 thiserror = "1"
