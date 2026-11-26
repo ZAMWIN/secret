@@ -1,29 +1,11 @@
 //! UI layer. Slint renders a snapshot and emits actions; no async and no
 //! network calls happen here. Callbacks only push into a std mpsc channel.
 
-use slint::{ModelRc, VecModel};
+use slint::{Model as _, ModelRc, VecModel};
+
+use crate::tg::{DialogInfo, MessageInfo};
 
 slint::include_modules!();
-
-/// One message with its direction, used to pick the bubble style.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ChatData {
-    /// Message text.
-    pub text: String,
-    /// `true` for an outgoing (right-hand, blue) bubble.
-    pub is_outgoing: bool,
-}
-
-/// Plain dialog snapshot carried over the channel to the UI.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DialogData {
-    /// Chat title shown in the dialog list.
-    pub title: String,
-    /// Number of unread messages.
-    pub unread: i32,
-    /// Messages shown in the right-hand pane.
-    pub messages: Vec<ChatData>,
-}
 
 /// Events emitted by the application layer towards the UI.
 #[derive(Debug)]
@@ -32,8 +14,15 @@ pub enum AppEvent {
     Screen(i32),
     /// Replace the bottom status line.
     Status(String),
-    /// Replace the dialog list model.
-    Dialogs(Vec<DialogData>),
+    /// Replace the dialog list model with real conversations.
+    Dialogs(Vec<DialogInfo>),
+    /// Attach loaded message history to the dialog row at `index`.
+    History {
+        /// Row index in the dialog list.
+        index: usize,
+        /// Messages in chronological order.
+        messages: Vec<MessageInfo>,
+    },
     /// Select a dialog row by index (`-1` clears the selection).
     Selected(i32),
 }
@@ -89,84 +78,132 @@ pub fn apply_event(window: &slint::Weak<AppWindow>, event: AppEvent) {
         AppEvent::Screen(index) => window.set_screen(index),
         AppEvent::Status(text) => window.set_status(text.into()),
         AppEvent::Selected(index) => window.set_selected(index),
-        AppEvent::Dialogs(items) => window.set_dialogs(to_model(items)),
+        AppEvent::Dialogs(items) => window.set_dialogs(map_dialogs(&items)),
+        AppEvent::History { index, messages } => {
+            let model = window.get_dialogs();
+            if let Some(mut row) = model.row_data(index) {
+                row.messages = map_messages(&messages);
+                model.set_row_data(index, row);
+            }
+        }
     }
 }
 
-/// Convert plain dialog data into the generated Slint model type.
-fn to_model(items: Vec<DialogData>) -> ModelRc<DialogItem> {
+/// Map protocol dialogs into the Slint model used by the sidebar.
+pub fn map_dialogs(items: &[DialogInfo]) -> ModelRc<DialogItem> {
     let rows = items
-        .into_iter()
-        .map(|dialog| {
-            let preview = dialog
-                .messages
-                .last()
-                .map(|message| message.text.clone())
-                .unwrap_or_default();
-            let avatar = dialog
-                .title
-                .chars()
-                .next()
-                .unwrap_or('?')
-                .to_uppercase()
-                .to_string();
-
-            DialogItem {
-                title: dialog.title.into(),
-                unread: dialog.unread,
-                preview: preview.into(),
-                avatar: avatar.into(),
-                messages: ModelRc::new(VecModel::from(
-                    dialog
-                        .messages
-                        .into_iter()
-                        .map(|message| ChatMessage {
-                            text: message.text.into(),
-                            is_outgoing: message.is_outgoing,
-                        })
-                        .collect::<Vec<_>>(),
-                )),
-            }
+        .iter()
+        .map(|dialog| DialogItem {
+            title: dialog.title.as_str().into(),
+            unread: dialog.unread_count,
+            preview: dialog.preview.as_str().into(),
+            avatar: avatar(&dialog.title).into(),
+            messages: ModelRc::new(VecModel::from(Vec::<ChatMessage>::new())),
         })
         .collect::<Vec<_>>();
     ModelRc::new(VecModel::from(rows))
 }
 
+/// Map protocol messages into the Slint model used by the chat pane.
+pub fn map_messages(items: &[MessageInfo]) -> ModelRc<ChatMessage> {
+    let rows = items
+        .iter()
+        .map(|message| ChatMessage {
+            text: message.text.as_str().into(),
+            is_outgoing: message.is_outgoing,
+        })
+        .collect::<Vec<_>>();
+    ModelRc::new(VecModel::from(rows))
+}
+
+/// First title character, uppercased, as the fallback avatar letter.
+fn avatar(title: &str) -> String {
+    title
+        .chars()
+        .next()
+        .unwrap_or('?')
+        .to_uppercase()
+        .to_string()
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{to_model, AppEvent, ChatData, DialogData, UserAction};
+    use grammers_client::session::types::{PeerAuth, PeerId, PeerRef};
     use slint::Model as _;
 
+    use super::{avatar, map_dialogs, map_messages, AppEvent, DialogInfo, MessageInfo, UserAction};
+
+    fn dialog(title: &str, unread: i32, preview: &str) -> DialogInfo {
+        DialogInfo {
+            title: title.into(),
+            unread_count: unread,
+            preview: preview.into(),
+            peer: PeerRef {
+                id: PeerId::user(1).unwrap(),
+                auth: PeerAuth::default(),
+            },
+        }
+    }
+
     #[test]
-    fn event_types_are_compiled() {
+    fn event_and_action_types_are_compiled() {
         let _event = AppEvent::Status("ready".into());
         let _action = UserAction::PickDialog(0);
     }
 
     #[test]
-    fn dialog_model_keeps_fields_avatar_and_direction() {
-        let model = to_model(vec![DialogData {
-            title: "Alice".into(),
-            unread: 2,
-            messages: vec![
-                ChatData {
-                    text: "hi".into(),
-                    is_outgoing: false,
-                },
-                ChatData {
-                    text: "there".into(),
-                    is_outgoing: true,
-                },
-            ],
-        }]);
-
+    fn dialog_mapping_keeps_title_unread_preview_and_avatar() {
+        let model = map_dialogs(&[dialog("alice", 2, "hi there")]);
         let row = model.row_data(0).expect("first row");
-        assert_eq!(row.title.as_str(), "Alice");
+        assert_eq!(row.title.as_str(), "alice");
         assert_eq!(row.unread, 2);
+        assert_eq!(row.preview.as_str(), "hi there");
         assert_eq!(row.avatar.as_str(), "A");
-        assert_eq!(row.preview.as_str(), "there");
-        assert_eq!(row.messages.row_count(), 2);
-        assert!(!row.messages.row_data(0).unwrap().is_outgoing);
-        assert!(row.messages.row_data(1).unwrap().is_outgoing);
+        assert_eq!(row.messages.row_count(), 0);
+    }
+
+    #[test]
+    fn empty_title_gets_question_mark_avatar() {
+        assert_eq!(avatar(""), "?");
+        let row = map_dialogs(&[dialog("", 0, "")]).row_data(0).unwrap();
+        assert_eq!(row.avatar.as_str(), "?");
+    }
+
+    #[test]
+    fn history_replaces_messages_on_a_dialog_row() {
+        let model = map_dialogs(&[dialog("alice", 0, "")]);
+        let mut row = model.row_data(0).expect("first row");
+        row.messages = map_messages(&[MessageInfo {
+            text: "hello".into(),
+            is_outgoing: true,
+        }]);
+        model.set_row_data(0, row);
+
+        let updated = model.row_data(0).expect("updated row");
+        assert_eq!(updated.messages.row_count(), 1);
+        let message = updated.messages.row_data(0).expect("first message");
+        assert_eq!(message.text.as_str(), "hello");
+        assert!(message.is_outgoing);
+    }
+
+    #[test]
+    fn message_mapping_keeps_text_and_direction() {
+        let model = map_messages(&[
+            MessageInfo {
+                text: "hi".into(),
+                is_outgoing: false,
+            },
+            MessageInfo {
+                text: "[Sticker]".into(),
+                is_outgoing: true,
+            },
+        ]);
+        assert_eq!(model.row_count(), 2);
+        let first = model.row_data(0).unwrap();
+        assert_eq!(first.text.as_str(), "hi");
+        assert!(!first.is_outgoing);
+        let second = model.row_data(1).unwrap();
+        assert_eq!(second.text.as_str(), "[Sticker]");
+        assert!(second.is_outgoing);
     }
 }

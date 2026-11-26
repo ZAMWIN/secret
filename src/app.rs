@@ -8,9 +8,15 @@ use anyhow::{Context as _, Result};
 use slint::{ComponentHandle as _, Timer, TimerMode};
 use tokio::sync::RwLock;
 
+mod requests;
+
 use crate::tg::auth::resolve_session_path;
-use crate::tg::{AuthSession, AuthStep};
-use crate::ui::{self, AppEvent, AppWindow, ChatData, DialogData, UserAction};
+use crate::tg::{AuthSession, AuthStep, Client, DialogInfo};
+use crate::ui::{self, AppEvent, AppWindow, UserAction};
+
+/// How many conversations and messages to load per request.
+const DIALOG_LIMIT: usize = 50;
+const HISTORY_LIMIT: usize = 50;
 
 /// State that lives for the whole time the application is running.
 ///
@@ -20,12 +26,29 @@ use crate::ui::{self, AppEvent, AppWindow, ChatData, DialogData, UserAction};
 #[derive(Default)]
 pub struct AppState {
     session: Option<Arc<AuthSession>>,
+    /// Dialog snapshot used to resolve a clicked row to its peer.
+    dialogs: Vec<DialogInfo>,
 }
 
 impl AppState {
     /// Keep an authorized (or in-progress) session alive for later requests.
     fn remember(&mut self, session: Arc<AuthSession>) {
         self.session = Some(session);
+    }
+
+    /// Clone the client handle without holding the state lock across a request.
+    fn client(&self) -> Option<Client> {
+        self.session.as_ref().map(|session| session.client())
+    }
+
+    /// Replace the cached dialog snapshot after a successful fetch.
+    fn set_dialogs(&mut self, dialogs: Vec<DialogInfo>) {
+        self.dialogs = dialogs;
+    }
+
+    /// Look up the dialog behind a clicked row.
+    fn dialog(&self, index: usize) -> Option<&DialogInfo> {
+        self.dialogs.get(index)
     }
 }
 
@@ -40,15 +63,11 @@ pub async fn run(api_id: i32, api_hash: &str) -> Result<()> {
 
     let weak = window.as_weak();
     let timer = Timer::default();
-    timer.start(
-        TimerMode::Repeated,
-        Duration::from_millis(50),
-        move || {
-            while let Ok(event) = event_rx.try_recv() {
-                ui::apply_event(&weak, event);
-            }
-        },
-    );
+    timer.start(TimerMode::Repeated, Duration::from_millis(50), move || {
+        while let Ok(event) = event_rx.try_recv() {
+            ui::apply_event(&weak, event);
+        }
+    });
 
     let session_path = resolve_session_path(
         std::env::var("TG_SESSION_PATH").ok().as_deref(),
@@ -58,8 +77,15 @@ pub async fn run(api_id: i32, api_hash: &str) -> Result<()> {
     let api_hash = api_hash.to_owned();
     let worker_state = Arc::clone(&state);
     let worker = tokio::spawn(async move {
-        if let Err(err) =
-            drive_login(api_id, &api_hash, &session_path, action_rx, event_tx, worker_state).await
+        if let Err(err) = drive_login(
+            api_id,
+            &api_hash,
+            &session_path,
+            action_rx,
+            event_tx,
+            worker_state,
+        )
+        .await
         {
             tracing::error!(error = %err, "gui login task failed");
         }
@@ -70,7 +96,7 @@ pub async fn run(api_id: i32, api_hash: &str) -> Result<()> {
     Ok(())
 }
 
-/// Connect, then consume UI actions one at a time until the window closes.
+/// Connect, restore an existing session when possible, then consume UI actions.
 async fn drive_login(
     api_id: i32,
     api_hash: &str,
@@ -95,7 +121,7 @@ async fn drive_login(
     state.write().await.remember(Arc::clone(&auth));
 
     match step {
-        Some(AuthStep::LoggedIn) => signed_in(&events),
+        Some(AuthStep::LoggedIn) => requests::show_dialogs(&state, &events).await,
         _ => {
             let _ = events.send(AppEvent::Status("Enter your phone number".into()));
         }
@@ -105,22 +131,22 @@ async fn drive_login(
         match actions.try_recv() {
             Ok(UserAction::SubmitPhone(phone)) => {
                 let _ = events.send(AppEvent::Status("Requesting code...".into()));
-                report(auth.submit_phone(&phone).await, &events);
+                report(auth.submit_phone(&phone).await, &events, &state).await;
             }
             Ok(UserAction::SubmitCode(code)) => {
                 let _ = events.send(AppEvent::Status("Checking code...".into()));
-                report(auth.submit_code(&code).await, &events);
+                report(auth.submit_code(&code).await, &events, &state).await;
             }
             Ok(UserAction::SubmitPassword(password)) => {
                 let _ = events.send(AppEvent::Status("Checking password...".into()));
-                report(auth.submit_password(&password).await, &events);
+                report(auth.submit_password(&password).await, &events, &state).await;
             }
             Ok(UserAction::BackToPhone) => {
                 let _ = events.send(AppEvent::Screen(0));
                 let _ = events.send(AppEvent::Status("Enter your phone number".into()));
             }
             Ok(UserAction::PickDialog(index)) => {
-                let _ = events.send(AppEvent::Selected(index as i32));
+                requests::load_history(index, &state, &events).await;
             }
             Err(mpsc::TryRecvError::Empty) => {
                 tokio::time::sleep(Duration::from_millis(20)).await;
@@ -131,9 +157,13 @@ async fn drive_login(
     Ok(())
 }
 
-/// Push the next screen for a successful step, or a generic error status.
+/// Push the next screen for a successful step, or a non-fatal error status.
 /// Codes and passwords are never included in the status text.
-fn report(result: Result<AuthStep>, events: &mpsc::Sender<AppEvent>) {
+async fn report(
+    result: Result<AuthStep>,
+    events: &mpsc::Sender<AppEvent>,
+    state: &Arc<RwLock<AppState>>,
+) {
     match result {
         Ok(step) => match step {
             AuthStep::CodeRequired => {
@@ -144,80 +174,39 @@ fn report(result: Result<AuthStep>, events: &mpsc::Sender<AppEvent>) {
                 let _ = events.send(AppEvent::Screen(2));
                 let _ = events.send(AppEvent::Status("2FA password required".into()));
             }
-            AuthStep::LoggedIn => signed_in(events),
+            AuthStep::LoggedIn => requests::show_dialogs(state, events).await,
         },
-        Err(err) => {
-            let _ = events.send(AppEvent::Status(format!("Error: {err}")));
-        }
+        Err(err) => status_error(err, events),
     }
 }
 
-/// Switch to the dialog screen and seed it with mock data.
-fn signed_in(events: &mpsc::Sender<AppEvent>) {
-    let _ = events.send(AppEvent::Screen(3));
-    let _ = events.send(AppEvent::Dialogs(mock_dialogs()));
-    let _ = events.send(AppEvent::Status("Signed in".into()));
-}
-
-/// Five mock conversations for the walking skeleton.
-fn mock_dialogs() -> Vec<DialogData> {
-    vec![
-        dialog("Saved Messages", 0, "Note to self"),
-        dialog("Alice", 2, "Coffee tomorrow?"),
-        dialog("Bob", 0, "Sent a photo"),
-        dialog("Rust Chat", 5, "What about async?"),
-        dialog("News", 1, "Daily digest"),
-    ]
-}
-
-/// Build one mock dialog with alternating incoming/outgoing bubbles.
-fn dialog(title: &str, unread: i32, topic: &str) -> DialogData {
-    DialogData {
-        title: title.into(),
-        unread,
-        messages: vec![
-            ChatData {
-                text: format!("{topic}?"),
-                is_outgoing: false,
-            },
-            ChatData {
-                text: format!("Sure, {topic}"),
-                is_outgoing: true,
-            },
-            ChatData {
-                text: "Got it, thanks!".into(),
-                is_outgoing: false,
-            },
-            ChatData {
-                text: format!("{topic} (4)"),
-                is_outgoing: true,
-            },
-        ],
-    }
+/// Show a failure in the status bar without panicking or leaving the app.
+fn status_error(err: impl std::fmt::Display, events: &mpsc::Sender<AppEvent>) {
+    let message = err.to_string().replace(['\r', '\n'], " ");
+    let _ = events.send(AppEvent::Status(format!("Error: {message}")));
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{mock_dialogs, AppState};
+    use std::sync::mpsc;
+
+    use super::{status_error, AppState};
+    use crate::ui::AppEvent;
 
     #[test]
     fn state_starts_without_session() {
         let state = AppState::default();
         assert!(state.session.is_none());
+        assert!(state.dialogs.is_empty());
     }
 
     #[test]
-    fn mock_data_has_both_message_directions() {
-        let dialogs = mock_dialogs();
-        assert_eq!(dialogs.len(), 5);
-        assert_eq!(dialogs[0].title, "Saved Messages");
-        assert_eq!(dialogs[4].title, "News");
-        assert!(dialogs.iter().all(|d| d.messages.len() == 4));
-        assert!(dialogs
-            .iter()
-            .all(|d| d.messages.iter().any(|m| m.is_outgoing)));
-        assert!(dialogs
-            .iter()
-            .all(|d| d.messages.iter().any(|m| !m.is_outgoing)));
+    fn status_errors_stay_on_one_line() {
+        let (tx, rx) = mpsc::channel();
+        status_error("flood wait\ntry later", &tx);
+        match rx.recv().expect("status event") {
+            AppEvent::Status(text) => assert_eq!(text, "Error: flood wait try later"),
+            other => panic!("unexpected event: {other:?}"),
+        }
     }
 }
