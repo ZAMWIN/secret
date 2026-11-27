@@ -1,0 +1,217 @@
+//! Feed model updates and pixel-based scroll anchoring.
+
+use slint::{Model as _, ModelRc};
+
+use super::{map_messages, map_one_message, AppWindow, ChatMessage};
+use crate::tg::MessageInfo;
+
+/// Keep the previously visible content in place when rows are inserted above it.
+pub(super) fn prepend(window: &AppWindow, messages: &[MessageInfo]) {
+    if messages.is_empty() {
+        return;
+    }
+    let model = window.get_feed_messages();
+    let anchor_id = window.get_feed_laid_out_tail_id();
+    if window.get_feed_anchor_id() == 0 && anchor_id != 0 {
+        window.set_feed_follow_end(false);
+        window.set_feed_anchor_height(window.get_feed_laid_out_tail_height());
+        window.set_feed_anchor_scroll(window.get_feed_scroll());
+        window.set_feed_anchor_id(anchor_id);
+    }
+    prepend_rows(&model, map_messages(messages));
+}
+
+fn prepend_rows(model: &ModelRc<ChatMessage>, older: ModelRc<ChatMessage>) {
+    let Some(last) = last_row(&older) else {
+        return;
+    };
+    if let Some(mut first) = model.row_data(0) {
+        if first.day_key == last.day_key {
+            first.day = "".into();
+            model.set_row_data(0, first);
+        }
+    }
+    for (index, bubble) in older.iter().enumerate() {
+        let _ = model.insert_row(index, bubble);
+    }
+}
+
+fn last_row(model: &ModelRc<ChatMessage>) -> Option<ChatMessage> {
+    model
+        .row_count()
+        .checked_sub(1)
+        .and_then(|i| model.row_data(i))
+}
+
+/// Append a row, leaving Slint to follow the tail if the reader is there.
+pub(super) fn append(model: &ModelRc<ChatMessage>, message: &MessageInfo) {
+    let mut bubble = map_one_message(message);
+    if !last_row(model).is_some_and(|last| last.day_key == bubble.day_key) {
+        bubble.day = bubble.day_key.clone();
+    }
+    let _ = model.push_row(bubble);
+}
+
+/// Preserve existing markers when an optimistic bubble is confirmed or edited.
+pub(super) fn replace(model: &ModelRc<ChatMessage>, row: usize, message: &MessageInfo) {
+    if let Some(existing) = model.row_data(row) {
+        let mut bubble = map_one_message(message);
+        bubble.day = existing.day;
+        bubble.unread_before = existing.unread_before;
+        model.set_row_data(row, bubble);
+    }
+}
+
+/// Keep an unread or day marker if its bubble is removed.
+pub(super) fn remove(model: &ModelRc<ChatMessage>, row: usize) {
+    let Some(removed) = model.row_data(row) else {
+        return;
+    };
+    let _ = model.remove_row(row);
+    if let Some(mut next) = model.row_data(row) {
+        if removed.day_key == next.day_key && !removed.day.is_empty() {
+            next.day = removed.day;
+        }
+        next.unread_before |= removed.unread_before;
+        model.set_row_data(row, next);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{prepend_rows, ChatMessage, ModelRc};
+    use slint::{Model as _, VecModel};
+
+    #[test]
+    fn prepend_keeps_one_separator_and_preserves_unread_marker() {
+        let bubble = |id, unread_before| ChatMessage {
+            id,
+            day: "Today".into(),
+            day_key: "Today".into(),
+            unread_before,
+            ..Default::default()
+        };
+        let current = ModelRc::new(VecModel::from(vec![bubble(2, true)]));
+        let older = ModelRc::new(VecModel::from(vec![bubble(1, false)]));
+        prepend_rows(&current, older);
+        let first = current.row_data(0).expect("prepended row");
+        let second = current.row_data(1).expect("original row");
+        assert_eq!((first.id, second.id), (1, 2));
+        assert_eq!(first.day, "Today");
+        assert!(second.day.is_empty());
+        assert!(second.unread_before);
+    }
+
+    #[test]
+    fn measured_feed_anchors_a_prepend_and_only_follows_appends_at_the_bottom() {
+        use std::rc::Rc;
+
+        use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+        use slint::platform::{Platform, PlatformError, WindowAdapter, WindowEvent};
+        use slint::{ComponentHandle as _, LogicalPosition, PhysicalSize, Rgb8Pixel};
+
+        struct TestPlatform(Rc<MinimalSoftwareWindow>);
+        impl Platform for TestPlatform {
+            fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
+                Ok(self.0.clone())
+            }
+        }
+
+        let adapter = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(TestPlatform(adapter.clone())))
+            .expect("isolated Slint test platform");
+        let window = super::AppWindow::new().expect("Slint window");
+        window.show().expect("show test window");
+        window.window().set_size(PhysicalSize::new(820, 500));
+        window.set_screen(3);
+        window.set_selected(0);
+        let draw = || {
+            let size = window.window().size();
+            let mut pixels = vec![Rgb8Pixel::default(); (size.width * size.height) as usize];
+            window.window().request_redraw();
+            adapter.draw_if_needed(|renderer| {
+                renderer.render(&mut pixels, size.width as usize);
+            });
+            slint::platform::update_timers_and_animations();
+        };
+        let message = |id, text: &str| crate::tg::MessageInfo {
+            id,
+            text: text.into(),
+            rich_text: text.into(),
+            date: 1_700_000_000,
+            is_outgoing: false,
+            date_label: "10:00".into(),
+            random_id: 0,
+            sent_at_ms: 0,
+            is_read: true,
+            media: None,
+            media_path: None,
+        };
+        let messages: Vec<_> = (10..30).map(|id| message(id, "Recent message")).collect();
+        window.set_feed_follow_end(true);
+        window.set_feed_messages(super::map_messages(&messages));
+        draw();
+        let viewport = || window.get_feed_content_height() + window.get_feed_bottom_offset();
+        assert_eq!(window.get_feed_scroll(), window.get_feed_bottom_offset());
+        let short = viewport();
+        assert!(
+            short > 300.0,
+            "history should fill the chat pane: {short}px"
+        );
+        window.window().set_size(PhysicalSize::new(960, 680));
+        draw();
+        let tall = viewport();
+        assert!(
+            (tall - short - 180.0).abs() < 1.0,
+            "history should stretch: {short}px -> {tall}px"
+        );
+        window.window().set_size(PhysicalSize::new(820, 500));
+        draw();
+        let before = window.get_feed_content_height();
+        window.set_feed_chat("fixture-chat".into());
+        window.set_has_older(true);
+        window.on_feed_top_reached(|chat| assert_eq!(chat, "fixture-chat"));
+        window.set_feed_scroll(-84.0);
+        let scroll = |delta_y| {
+            window
+                .window()
+                .dispatch_event(WindowEvent::PointerScrolled {
+                    position: LogicalPosition::new(550.0, 150.0),
+                    delta_x: 0.0,
+                    delta_y,
+                });
+        };
+        scroll(60.0);
+        assert!(window.get_older_loading());
+        let initial_scroll = window.get_feed_scroll();
+        let long = "A longer message with wrapping. ".repeat(20);
+        super::prepend(&window, &[message(9, &long)]);
+        draw();
+        let delta = window.get_feed_content_height() - before;
+        assert!(delta > 0.0, "prepending must grow the laid-out feed");
+        let anchored = window.get_feed_scroll();
+        assert!(
+            (anchored - initial_scroll + delta).abs() < 1.0,
+            "anchor: {anchored}, original: {initial_scroll}, delta: {delta}"
+        );
+        let model = window.get_feed_messages();
+        super::append(&model, &message(30, "New while reading"));
+        super::prepend(&window, &[message(8, &long)]);
+        super::append(&model, &message(31, "Another live message"));
+        draw();
+        let anchor = window.get_feed_scroll();
+        assert!(
+            (anchor - anchored + delta).abs() < 1.0,
+            "live appends must not move the prepend anchor"
+        );
+        super::append(&model, &message(32, "New while reading"));
+        draw();
+        assert_eq!(window.get_feed_scroll(), anchor);
+        scroll(-window.get_feed_content_height());
+        assert_eq!(window.get_feed_scroll(), window.get_feed_bottom_offset());
+        super::append(&model, &message(33, "New while following"));
+        super::append(&model, &message(34, "Another message in the same frame"));
+        draw();
+        assert_eq!(window.get_feed_scroll(), window.get_feed_bottom_offset());
+    }
+}

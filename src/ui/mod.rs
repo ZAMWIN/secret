@@ -5,8 +5,11 @@ use std::path::{Path, PathBuf};
 
 use slint::{Model as _, ModelRc, VecModel};
 
+use crate::tg::client::chat_key;
 use crate::tg::{DialogInfo, FolderInfo, MediaKind, MessageInfo, SearchHit};
 use crate::utils::date_format;
+
+mod history;
 
 slint::include_modules!();
 
@@ -33,11 +36,24 @@ pub enum AppEvent {
         messages: Vec<MessageInfo>,
         /// Unread count used to draw the "Unread messages" marker.
         unread: i32,
+        /// Whether older pages can still be requested.
+        more: bool,
     },
     /// Select a dialog row by index (`-1` clears the selection).
     Selected(i32),
     /// Clear the message composer after a send action was accepted.
     ClearDraft,
+    /// Prepend an older page of history without moving the viewport.
+    OlderMessages {
+        /// Stable identity of the active chat.
+        chat: String,
+        /// Older messages in chronological order.
+        messages: Vec<MessageInfo>,
+        /// Whether the new cursor can advance again.
+        more: bool,
+    },
+    /// Release the scroll guard after an ignored or failed page request.
+    OlderPageFinished,
     /// Append one live message to the chat pane at `index`.
     AppendMessage {
         /// Row index in the dialog list.
@@ -184,7 +200,7 @@ pub enum UserAction {
     /// The user cancelled an active reply or edit banner.
     CancelComposerMode,
     /// The feed was scrolled to its bottom and the chat can be marked read.
-    MarkRead(i32),
+    MarkRead(String),
     /// The gear button was clicked.
     OpenSettings,
     /// Leave the settings screen.
@@ -205,6 +221,8 @@ pub enum UserAction {
     VimKey(String),
     /// The sidebar list was scrolled to its bottom.
     LoadMoreDialogs,
+    /// The chat feed was scrolled to its top.
+    LoadOlder(String),
 }
 
 /// Empty or whitespace-only drafts never become send actions.
@@ -299,8 +317,8 @@ pub fn attach_callbacks(
     });
 
     let tx = actions.clone();
-    window.on_feed_bottom_reached(move |index| {
-        let _ = tx.send(UserAction::MarkRead(index));
+    window.on_feed_bottom_reached(move |chat| {
+        let _ = tx.send(UserAction::MarkRead(chat.into()));
     });
 
     let tx = actions.clone();
@@ -352,21 +370,11 @@ pub fn attach_callbacks(
     window.on_dialogs_bottom_reached(move || {
         let _ = tx.send(UserAction::LoadMoreDialogs);
     });
-}
 
-/// Smoothly scroll the chat feed to its newest bubble.
-fn scroll_feed_to_bottom(window: &AppWindow) {
-    let dialogs = window.get_dialogs();
-    let selected = window.get_selected();
-    let rows = if selected >= 0 {
-        dialogs
-            .row_data(selected as usize)
-            .map_or(0, |dialog| dialog.messages.row_count())
-    } else {
-        0
-    };
-    window.set_scroll_rows(rows as i32);
-    window.set_scroll_request(window.get_scroll_request() + 1);
+    let tx = actions.clone();
+    window.on_feed_top_reached(move |chat| {
+        let _ = tx.send(UserAction::LoadOlder(chat.into()));
+    });
 }
 
 /// Apply one queued event to the window; called by the Slint polling timer.
@@ -377,9 +385,32 @@ pub fn apply_event(window: &slint::Weak<AppWindow>, event: AppEvent) {
     match event {
         AppEvent::Screen(index) => window.set_screen(index),
         AppEvent::Status(text) => window.set_status(text.into()),
-        AppEvent::Selected(index) => window.set_selected(index),
+        AppEvent::Selected(index) => {
+            window.set_selected(index);
+            if index < 0 {
+                window.set_feed_chat("".into());
+                window.set_feed_messages(ModelRc::default());
+                window.set_has_older(false);
+                window.set_older_loading(false);
+                window.set_feed_anchor_id(0);
+                window.set_feed_laid_out_tail_id(0);
+                window.set_feed_follow_end(false);
+                window.set_feed_scroll(0.0);
+            }
+        }
         AppEvent::ClearDraft => window.set_draft("".into()),
-        AppEvent::Dialogs(items) => window.set_dialogs(map_dialogs(&items)),
+        AppEvent::Dialogs(items) => {
+            let model = map_dialogs(&items);
+            if let Some((index, mut row)) = model
+                .iter()
+                .enumerate()
+                .find(|(_, row)| row.peer_key == window.get_feed_chat())
+            {
+                row.messages = window.get_feed_messages();
+                model.set_row_data(index, row);
+            }
+            window.set_dialogs(model);
+        }
         AppEvent::DialogsAppend(items) => {
             let model = window.get_dialogs();
             for item in &items {
@@ -441,17 +472,24 @@ pub fn apply_event(window: &slint::Weak<AppWindow>, event: AppEvent) {
             window.set_editing_id(0);
         }
         AppEvent::DeleteMessage { index, row } => {
-            let model = window.get_dialogs();
-            if let Some(dialog) = model.row_data(index) {
-                if dialog.messages.row_count() > row {
-                    let _ = dialog.messages.remove_row(row);
-                    model.set_row_data(index, dialog);
+            if let Some(dialog) = window.get_dialogs().row_data(index) {
+                if dialog.peer_key == window.get_feed_chat()
+                    && dialog.messages.row_data(row).map(|bubble| bubble.id)
+                        == Some(window.get_feed_anchor_id())
+                {
+                    window.set_feed_anchor_id(0);
                 }
+                history::remove(&dialog.messages, row);
+                window.set_feed_scroll(
+                    window
+                        .get_feed_scroll()
+                        .max(window.get_feed_bottom_offset()),
+                );
             }
         }
         AppEvent::UnreadCleared { index } => {
             let model = window.get_dialogs();
-            if let Some(dialog) = model.row_data(index) {
+            if let Some(mut dialog) = model.row_data(index) {
                 for row in 0..dialog.messages.row_count() {
                     if let Some(mut bubble) = dialog.messages.row_data(row) {
                         if bubble.unread_before {
@@ -460,6 +498,7 @@ pub fn apply_event(window: &slint::Weak<AppWindow>, event: AppEvent) {
                         }
                     }
                 }
+                dialog.unread = 0;
                 model.set_row_data(index, dialog);
             }
         }
@@ -483,13 +522,24 @@ pub fn apply_event(window: &slint::Weak<AppWindow>, event: AppEvent) {
                 }
             }
         }
+        AppEvent::OlderMessages {
+            chat,
+            messages,
+            more,
+        } => {
+            if window.get_feed_chat() == chat.as_str() {
+                history::prepend(&window, &messages);
+                window.set_has_older(more);
+                window.set_older_loading(false);
+            }
+        }
+        AppEvent::OlderPageFinished => window.set_older_loading(false),
         AppEvent::AppendMessage { index, message } => {
             let model = window.get_dialogs();
             if let Some(mut row) = model.row_data(index) {
-                let _ = row.messages.push_row(map_one_message(&message));
+                history::append(&row.messages, &message);
                 row.preview = message.text.as_str().into();
                 model.set_row_data(index, row);
-                scroll_feed_to_bottom(&window);
             }
         }
         AppEvent::ReplaceMessage {
@@ -499,8 +549,16 @@ pub fn apply_event(window: &slint::Weak<AppWindow>, event: AppEvent) {
         } => {
             let model = window.get_dialogs();
             if let Some(mut dialog) = model.row_data(index) {
-                if dialog.messages.row_data(row).is_some() {
-                    dialog.messages.set_row_data(row, map_one_message(&message));
+                if let Some(previous) = dialog.messages.row_data(row) {
+                    if dialog.peer_key == window.get_feed_chat() {
+                        if previous.id == window.get_feed_anchor_id() {
+                            window.set_feed_anchor_id(message.id);
+                        }
+                        if previous.id == window.get_feed_laid_out_tail_id() {
+                            window.set_feed_laid_out_tail_id(message.id);
+                        }
+                    }
+                    history::replace(&dialog.messages, row, &message);
                     dialog.preview = message.text.as_str().into();
                     model.set_row_data(index, dialog);
                 }
@@ -542,12 +600,21 @@ pub fn apply_event(window: &slint::Weak<AppWindow>, event: AppEvent) {
             index,
             messages,
             unread,
+            more,
         } => {
             let model = window.get_dialogs();
             if let Some(mut row) = model.row_data(index) {
-                row.messages = map_messages_with_unread(&messages, unread);
+                let messages = map_messages_with_unread(&messages, unread);
+                row.messages = messages.clone();
+                window.set_feed_chat(row.peer_key.clone());
+                window.set_feed_anchor_id(0);
+                window.set_feed_laid_out_tail_id(0);
+                window.set_feed_follow_end(true);
+                window.set_feed_messages(messages);
+                window.set_has_older(more);
+                window.set_older_loading(false);
                 model.set_row_data(index, row);
-                scroll_feed_to_bottom(&window);
+                window.set_feed_scroll(window.get_feed_bottom_offset());
             }
         }
     }
@@ -556,6 +623,7 @@ pub fn apply_event(window: &slint::Weak<AppWindow>, event: AppEvent) {
 /// Map one protocol dialog into a sidebar row.
 pub fn map_dialog(dialog: &DialogInfo) -> DialogItem {
     DialogItem {
+        peer_key: chat_key(dialog.peer.id).into(),
         title: dialog.title.as_str().into(),
         unread: dialog.unread_count,
         preview: dialog.preview.as_str().into(),
@@ -611,17 +679,16 @@ pub fn map_messages_with_unread(items: &[MessageInfo], unread: i32) -> ModelRc<C
             .len()
             .saturating_sub(usize::try_from(unread).unwrap_or(usize::MAX))
     });
-    let mut previous_day = String::new();
+    let mut previous_day = slint::SharedString::default();
     let rows = items
         .iter()
         .enumerate()
         .map(|(index, message)| {
             let mut bubble = map_one_message(message);
-            let day = date_format::format_day_separator(message.date);
-            if !day.is_empty() && day != previous_day {
-                bubble.day = day.clone().into();
+            if bubble.day_key != previous_day {
+                bubble.day = bubble.day_key.clone();
             }
-            previous_day = day;
+            previous_day = bubble.day_key.clone();
             bubble.unread_before = unread_from == Some(index);
             bubble
         })
@@ -647,6 +714,7 @@ pub fn map_one_message(message: &MessageInfo) -> ChatMessage {
         time: message.date_label.as_str().into(),
         is_read: message.is_read,
         day: "".into(),
+        day_key: date_format::format_day_separator(message.date).into(),
         unread_before: false,
     }
 }
@@ -872,7 +940,7 @@ mod tests {
         let _action = UserAction::PickSearchResult(0);
         let _action = UserAction::LocalSearch("hi".into());
         let _action = UserAction::ClearLocalSearch;
-        let _action = UserAction::MarkRead(0);
+        let _action = UserAction::MarkRead("1".into());
         let _action = UserAction::VimKey("j".into());
         let _event = AppEvent::VimCursor(1);
         let _event = AppEvent::FocusComposer;
@@ -1179,8 +1247,8 @@ mod tests {
             "stickers must render smaller than photos"
         );
         assert!(
-            markup.contains("min(msg.image.width * 1px, 300px)"),
-            "photos must be capped at 300px in the feed"
+            markup.contains("height: msg.is-sticker ? 120px : 200px;"),
+            "media geometry must stay stable while downloading"
         );
         assert!(
             markup.contains("root.open_lightbox(msg.id)"),
@@ -1333,8 +1401,8 @@ mod tests {
             "auto-scroll must be wired to the feed's viewport-y alias"
         );
         assert!(
-            markup.contains("ensure-row-visible(root.scroll-rows - 1, ScrollBehavior.smooth)"),
-            "new messages must scroll smoothly to the bottom"
+            markup.contains("feed-end.y - root.feed-spacing + root.feed-padding;"),
+            "history must expose measured row height for scroll anchoring"
         );
         assert!(
             markup.contains("msg.day != \"\""),

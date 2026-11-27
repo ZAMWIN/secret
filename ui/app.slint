@@ -1,5 +1,5 @@
-// Telegram Desktop Dark walking skeleton. Logic and callbacks stay unchanged.
-import { ListView, Palette } from "std-widgets.slint";
+// Main window, chat feed, and sign-in screens.
+import { ListView, Palette, ScrollView } from "std-widgets.slint";
 import { TelegramTheme } from "theme.slint";
 import { Avatar, DarkInput, GhostButton, PrimaryButton } from "widgets.slint";
 
@@ -15,6 +15,7 @@ export struct ChatMessage {
     time: string,
     is-read: bool,
     day: string,
+    day-key: string,
     unread-before: bool,
 }
 
@@ -30,6 +31,7 @@ export struct SearchResultItem {
 }
 
 export struct DialogItem {
+    peer-key: string,
     title: string,
     unread: int,
     preview: string,
@@ -159,11 +161,25 @@ export component AppWindow inherits Window {
     callback send_message(string, int, int);
     callback pick_folder(int);
 
-    // Two-way bound to the chat feed (Slint's deprecated viewport-y alias).
+    // The feed model belongs to the active chat, independently of sidebar order.
+    in-out property <string> feed-chat: "";
+    in-out property <[ChatMessage]> feed-messages: [];
     in-out property <length> feed-scroll: 0px;
-    // Incrementing the request triggers a smooth scroll inside the feed.
-    in-out property <int> scroll-request: 0;
-    in-out property <int> scroll-rows: 0;
+    out property <length> feed-content-height: root.feed-messages.length == 0 ? 0px : feed-end.y - root.feed-spacing + root.feed-padding;
+    out property <length> feed-bottom-offset: min(0px, feed.visible-height - root.feed-content-height);
+    in-out property <int> feed-laid-out-tail-id: 0;
+    out property <length> feed-laid-out-tail-height;
+    in-out property <bool> feed-follow-end: false;
+    in-out property <int> feed-anchor-id: 0;
+    in-out property <length> feed-anchor-height;
+    in-out property <length> feed-anchor-scroll;
+    property <length> feed-padding: 12px;
+    property <length> feed-spacing: 8px;
+    changed feed-bottom-offset => {
+        if root.feed-follow-end { root.feed-scroll = root.feed-bottom-offset; }
+    }
+    in-out property <bool> older-loading: false;
+    in-out property <bool> has-older: false;
     in-out property <string> global-query: "";
     in-out property <bool> search-active: false;
     in-out property <[SearchResultItem]> search-results: [];
@@ -178,7 +194,8 @@ export component AppWindow inherits Window {
     in-out property <int> unfocus-request: 0;
     callback vim_key(string);
     callback dialogs_bottom_reached();
-    callback feed_bottom_reached(int);
+    callback feed_top_reached(string);
+    callback feed_bottom_reached(string);
     callback open_settings();
     callback close_settings();
     callback log_out();
@@ -192,6 +209,13 @@ export component AppWindow inherits Window {
         if root.has-more-dialogs && !root.dialogs-loading {
             root.dialogs-loading = true;
             root.dialogs_bottom_reached();
+        }
+    }
+
+    function request-older-page() {
+        if root.has-older && !root.older-loading {
+            root.older-loading = true;
+            root.feed_top_reached(root.feed-chat);
         }
     }
 
@@ -211,7 +235,10 @@ export component AppWindow inherits Window {
         horizontal-stretch: 1;
         vertical-stretch: 1;
 
-        if root.screen != 3 : VerticalLayout {
+        Rectangle {
+        horizontal-stretch: 1;
+        vertical-stretch: 1;
+        if root.screen < 3 : VerticalLayout {
             horizontal-stretch: 1;
             vertical-stretch: 1;
             alignment: center;
@@ -244,7 +271,12 @@ export component AppWindow inherits Window {
             }
         }
 
-        if root.screen == 3 : HorizontalLayout {
+        HorizontalLayout {
+            visible: root.screen == 3;
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: parent.height;
             spacing: 0px;
             horizontal-stretch: 1;
             vertical-stretch: 1;
@@ -428,6 +460,10 @@ export component AppWindow inherits Window {
                 vertical-stretch: 1;
                 background: TelegramTheme.bg;
                 VerticalLayout {
+                    x: 0px;
+                    y: 0px;
+                    width: parent.width;
+                    height: parent.height;
                     spacing: 0px;
                     horizontal-stretch: 1;
                     vertical-stretch: 1;
@@ -480,30 +516,58 @@ export component AppWindow inherits Window {
                                 }
                             }
                         }
-                        if !root.chat-search-active : feed := ListView {
+                        feed := ScrollView {
+                            visible: !root.chat-search-active;
                             width: 100%;
                             height: 100%;
                             horizontal-stretch: 1;
                             vertical-stretch: 1;
+                            horizontal-scrollbar-policy: always-off;
+                            content-width: self.visible-width;
+                            content-height: max(self.visible-height, root.feed-content-height);
                             content-y <=> root.feed-scroll;
-                            in-out property <int> scroll-request: root.scroll-request;
-                            changed scroll-request => {
-                                if root.scroll-rows > 0 {
-                                    feed.ensure-row-visible(root.scroll-rows - 1, ScrollBehavior.smooth);
-                                }
-                            }
-                            animate content-y { duration: 180ms; easing: ease-out; }
                             scrolled() => {
-                                if feed.content-y <= feed.visible-height - feed.content-height + 8px {
-                                    root.feed_bottom_reached(root.selected);
+                                root.feed-anchor-id = 0;
+                                root.feed-follow-end = feed.content-y <= root.feed-bottom-offset + 8px;
+                                if root.has-older && !root.older-loading && feed.content-y >= -32px {
+                                    root.request-older-page();
+                                }
+                                if !root.feed-chat.is-empty && feed.content-y <= root.feed-bottom-offset + 8px {
+                                    root.feed_bottom_reached(root.feed-chat);
                                 }
                             }
-                        for d[idx] in root.dialogs : VerticalLayout {
-                            if idx == root.selected : VerticalLayout {
-                                padding: 12px;
-                                spacing: 8px;
-                                for msg in d.messages : VerticalLayout {
+                            feed-rows := VerticalLayout {
+                                y: 0px;
+                                width: feed.visible-width;
+                                height: self.preferred-height;
+                                padding-left: 12px;
+                                padding-right: 20px;
+                                padding-top: 12px;
+                                padding-bottom: root.feed-padding;
+                                spacing: root.feed-spacing;
+                                alignment: start;
+                                for msg[index] in root.feed-messages : VerticalLayout {
                                     spacing: 4px;
+                                    property <length> row-edge: self.y + self.height + root.feed-padding;
+                                    property <length> tail-edge: index == root.feed-messages.length - 1 ? self.row-edge : 0px;
+                                    function remember-tail() {
+                                        if self.tail-edge > 0px {
+                                            root.feed-laid-out-tail-id = msg.id;
+                                            root.feed-laid-out-tail-height = self.tail-edge;
+                                        }
+                                    }
+                                    init => { self.remember-tail(); }
+                                    changed tail-edge => { self.remember-tail(); }
+                                    // The previous last row moves with a prepend, but not with live appends.
+                                    property <length> anchor-height: msg.id != 0 && msg.id == root.feed-anchor-id
+                                        ? self.row-edge : 0px;
+                                    changed anchor-height => {
+                                        if msg.id != 0 && msg.id == root.feed-anchor-id && self.anchor-height > root.feed-anchor-height + 0.5px {
+                                            let bottom = min(root.feed-bottom-offset, feed.visible-height - self.anchor-height);
+                                            root.feed-scroll = clamp(root.feed-anchor-scroll - (self.anchor-height - root.feed-anchor-height), bottom, 0px);
+                                            root.feed-anchor-id = 0;
+                                        }
+                                    }
                                     if msg.day != "" : Text {
                                         text: msg.day;
                                         color: TelegramTheme.secondary;
@@ -558,26 +622,29 @@ export component AppWindow inherits Window {
                                         VerticalLayout {
                                             padding: 8px;
                                             spacing: 4px;
-                                            if msg.has-media && msg.image-failed : Text {
-                                                text: msg.is-sticker ? "[Sticker]" : "[Media]";
-                                                color: TelegramTheme.secondary;
-                                                font-size: 12px;
-                                            }
-                                            if msg.has-media && !msg.image-failed && msg.image.width <= 0 : Text {
-                                                text: "Loading...";
-                                                color: TelegramTheme.secondary;
-                                                font-size: 12px;
-                                            }
-                                            if msg.has-media && !msg.image-failed && msg.image.width > 0 : Image {
-                                                source: msg.image;
-                                                width: msg.is-sticker ? 120px : min(msg.image.width * 1px, 300px);
-                                                height: msg.is-sticker ? 120px : min(msg.image.height * 1px, 300px);
-                                                image-fit: contain;
-                                                TouchArea {
+                                            if msg.has-media : Rectangle {
+                                                // Reserve the same space before and after decoding.
+                                                height: msg.is-sticker ? 120px : 200px;
+                                                if msg.image-failed || msg.image.width <= 0 : Text {
                                                     width: 100%;
                                                     height: 100%;
-                                                    mouse-cursor: pointer;
-                                                    clicked => { root.open_lightbox(msg.id); }
+                                                    text: msg.image-failed ? (msg.is-sticker ? "[Sticker]" : "[Media]") : "Loading...";
+                                                    color: TelegramTheme.secondary;
+                                                    horizontal-alignment: center;
+                                                    vertical-alignment: center;
+                                                    font-size: 12px;
+                                                }
+                                                if !msg.image-failed && msg.image.width > 0 : Image {
+                                                    source: msg.image;
+                                                    width: 100%;
+                                                    height: 100%;
+                                                    image-fit: contain;
+                                                    TouchArea {
+                                                        width: 100%;
+                                                        height: 100%;
+                                                        mouse-cursor: pointer;
+                                                        clicked => { root.open_lightbox(msg.id); }
+                                                    }
                                                 }
                                             }
                                             msg-body := StyledText {
@@ -607,8 +674,15 @@ export component AppWindow inherits Window {
                                     Rectangle { horizontal-stretch: msg.is-outgoing ? 0 : 1; }
                                 }
                             }
+                                feed-end := Rectangle { height: 0px; }
                             }
                         }
+                        if root.has-older && !root.chat-search-active && root.feed-bottom-offset == 0px : GhostButton {
+                            x: parent.width - self.width - 8px;
+                            y: 4px;
+                            width: 180px;
+                            label: root.older-loading ? "Loading…" : "Load older messages";
+                            clicked => { root.request-older-page(); }
                         }
                     }
                     if root.reply-to-id > 0 || root.editing-id > 0 : Rectangle {
@@ -668,6 +742,7 @@ export component AppWindow inherits Window {
                     }
                 }
             }
+        }
         }
 
         Rectangle {

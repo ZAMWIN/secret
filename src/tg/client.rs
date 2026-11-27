@@ -16,6 +16,12 @@ use grammers_client::{tl, Client};
 use crate::tg::downloader::{self, MediaRef};
 use crate::utils::{date_format, text_parser};
 
+/// Stable UI key that preserves Telegram's full-width id and peer kind.
+pub fn chat_key(peer: PeerId) -> String {
+    peer.bot_api_dialog_id()
+        .map_or_else(|| "self".into(), |id| id.to_string())
+}
+
 /// A conversation as shown in the dialog list.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DialogInfo {
@@ -293,20 +299,27 @@ pub struct History {
 }
 
 /// Fetch up to `limit` messages from `peer`, oldest first.
+///
+/// When `offset_id` is set, only messages older than that id are returned;
+/// this is the cursor used to extend history upwards without refetching it.
 pub async fn get_history(
     client: &Client,
     peer: &PeerRef,
     read_outbox_max_id: i32,
     limit: usize,
+    offset_id: Option<i32>,
 ) -> Result<History> {
     let mut messages = client.iter_messages(*peer).limit(limit);
+    if let Some(id) = offset_id {
+        messages = messages.offset_id(id);
+    }
     let mut result = Vec::new();
     let mut downloads = Vec::new();
 
     while let Some(message) = messages.next().await.context("fetch history")? {
         let info = message_info(&message, read_outbox_max_id);
         if info.media.is_some() && info.media_path.is_none() {
-            downloads.push(message.clone());
+            downloads.push(message);
         }
         result.push(info);
     }

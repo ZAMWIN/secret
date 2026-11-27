@@ -11,8 +11,8 @@ use tokio::sync::{mpsc::UnboundedSender, RwLock};
 
 use crate::tg::actions;
 use crate::tg::client::{
-    get_history, get_profile, list_dialogs, list_folders, new_dialog_iter, optimistic_message,
-    send_text as tg_send_text,
+    chat_key, get_history, get_profile, list_dialogs, list_folders, new_dialog_iter,
+    optimistic_message, send_text as tg_send_text,
 };
 use crate::tg::local_index::LocalIndex;
 use crate::tg::search as tg_search;
@@ -26,7 +26,7 @@ use super::{
 };
 
 /// Start one background media download; completion returns to the worker.
-async fn queue_downloads(
+pub(super) async fn queue_downloads(
     state: &Arc<RwLock<AppState>>,
     client: &Client,
     peer: PeerId,
@@ -93,7 +93,11 @@ async fn download_message(
 }
 
 /// Index loaded messages in a blocking task, off the UI and tokio workers.
-async fn index_messages(state: &Arc<RwLock<AppState>>, peer: PeerId, messages: Vec<MessageInfo>) {
+pub(super) async fn index_messages(
+    state: &Arc<RwLock<AppState>>,
+    peer: PeerId,
+    messages: Vec<MessageInfo>,
+) {
     if messages.is_empty() {
         return;
     }
@@ -225,11 +229,7 @@ pub(super) async fn load_more_dialogs(
                 let _ = events.send(AppEvent::DialogsAppend(added));
             }
             let _ = events.send(AppEvent::DialogsPageFinished(!exhausted));
-            let suffix = if exhausted {
-                ""
-            } else {
-                " (scroll for more)"
-            };
+            let suffix = if exhausted { "" } else { " (scroll for more)" };
             let _ = events.send(AppEvent::Status(format!("Loaded {total} dialogs{suffix}")));
         }
         Err(err) => {
@@ -250,8 +250,6 @@ pub(super) async fn load_history(
     let Some(dialog) = state.read().await.dialog(index).cloned() else {
         return;
     };
-    // A previous chat's feed must never be appended to by the next load.
-    state.write().await.clear_messages();
     let _ = events.send(AppEvent::ChatSearchClear);
     let _ = events.send(AppEvent::Status("Loading history...".into()));
 
@@ -265,6 +263,7 @@ pub(super) async fn load_history(
         &dialog.peer,
         dialog.read_outbox_max_id,
         HISTORY_LIMIT,
+        None,
     )
     .await
     {
@@ -275,6 +274,7 @@ pub(super) async fn load_history(
                 let mut guard = state.write().await;
                 guard.media_tasks.abort_all();
                 guard.set_open(index, dialog.peer.id, history.messages.clone());
+                guard.history_exhausted = count < HISTORY_LIMIT;
             }
             let indexed = history.messages.clone();
             let _ = events.send(AppEvent::LightboxClose);
@@ -283,12 +283,16 @@ pub(super) async fn load_history(
                 index,
                 messages: history.messages,
                 unread: dialog.unread_count,
+                more: count == HISTORY_LIMIT,
             });
             queue_downloads(state, &client, dialog.peer.id, history.downloads, media).await;
             let _ = events.send(AppEvent::Status(format!("Loaded {count} messages")));
             index_messages(state, dialog.peer.id, indexed).await;
         }
-        Err(err) => status_error(err, events),
+        Err(err) => {
+            let _ = events.send(AppEvent::OlderPageFinished);
+            status_error(err, events);
+        }
     }
 }
 
@@ -411,16 +415,12 @@ pub(super) async fn send_text(
             let _ = events.send(AppEvent::ComposerModeClear);
         }
         Err(err) => {
-            let messages = {
-                let mut guard = state.write().await;
-                guard.remove_message(peer, random_id);
-                guard.messages().to_vec()
-            };
-            let _ = events.send(AppEvent::History {
-                index,
-                messages,
-                unread: 0,
-            });
+            let mut guard = state.write().await;
+            if let (Some(row), Some(index)) =
+                (guard.remove_message(peer, random_id), guard.selected())
+            {
+                let _ = events.send(AppEvent::DeleteMessage { index, row });
+            }
             status_error(err, events);
         }
     }
@@ -483,8 +483,7 @@ pub(super) async fn copy_message(
         .iter()
         .find(|message| message.id == msg_id && !message.text.is_empty())
         .map(|message| message.text.clone());
-    let Some(text) = text
-    else {
+    let Some(text) = text else {
         let _ = events.send(AppEvent::Status("Nothing to copy".into()));
         return;
     };
@@ -588,21 +587,19 @@ pub(super) async fn delete_message(
 
 /// Mark the open chat as read when its feed was scrolled to the bottom.
 pub(super) async fn mark_read(
-    index: i32,
+    chat: String,
     state: &Arc<RwLock<AppState>>,
     events: &UnboundedSender<AppEvent>,
 ) {
-    let index = match usize::try_from(index) {
-        Ok(index) => index,
-        Err(_) => return,
-    };
     let peer = {
         let guard = state.read().await;
-        guard
-            .dialog(index)
-            .map(|dialog| (dialog.peer, dialog.peer.id))
+        guard.selected().and_then(|index| {
+            let dialog = guard.dialog(index)?;
+            (chat_key(dialog.peer.id) == chat && dialog.unread_count > 0)
+                .then_some((index, dialog.peer))
+        })
     };
-    let Some((peer_ref, peer_id)) = peer else {
+    let Some((index, peer_ref)) = peer else {
         return;
     };
     let Some(client) = state.read().await.client() else {
@@ -610,7 +607,7 @@ pub(super) async fn mark_read(
     };
     match actions::mark_as_read(&client, &peer_ref).await {
         Ok(()) => {
-            state.write().await.clear_unread(peer_id);
+            state.write().await.clear_unread(peer_ref.id);
             let _ = events.send(AppEvent::UnreadCleared { index });
         }
         Err(err) => status_error(err, events),
@@ -805,19 +802,13 @@ pub(super) async fn select_folder(
     state: &Arc<RwLock<AppState>>,
     events: &UnboundedSender<AppEvent>,
 ) {
-    let (visible, selected, messages, unread, title) = {
+    let (visible, selected, title) = {
         let mut guard = state.write().await;
         guard.set_folder_id(folder);
         guard.resolve_visible_selected();
-        let unread = guard
-            .selected()
-            .and_then(|index| guard.dialog(index))
-            .map_or(0, |dialog| dialog.unread_count);
         (
             guard.visible_dialogs().cloned().collect(),
             guard.selected(),
-            guard.messages().to_vec(),
-            unread,
             guard.folder_title(),
         )
     };
@@ -827,16 +818,10 @@ pub(super) async fn select_folder(
     match selected {
         Some(index) => {
             let _ = events.send(AppEvent::Selected(index as i32));
-            if !messages.is_empty() {
-                let _ = events.send(AppEvent::History {
-                    index,
-                    messages,
-                    unread,
-                });
-            }
         }
         None => {
             let _ = events.send(AppEvent::Selected(-1));
+            let _ = events.send(AppEvent::LightboxClose);
             let mut guard = state.write().await;
             guard.media_tasks.abort_all();
             guard.close_chat();

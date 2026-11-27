@@ -1,6 +1,7 @@
 //! Application layer: owns the UI event loop and drives login steps in tokio.
 //! The UI never calls grammers; it only exchanges channel messages.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -10,6 +11,7 @@ use grammers_client::client::DialogIter;
 use slint::{ComponentHandle as _, Timer, TimerMode};
 use tokio::sync::{mpsc, RwLock};
 
+mod history;
 mod requests;
 
 use crate::tg::auth::resolve_session_path;
@@ -133,6 +135,8 @@ pub struct AppState {
     selected_peer: Option<PeerId>,
     /// Messages shown in the open chat, appended to by live updates.
     messages: Vec<MessageInfo>,
+    /// Whether older history has more pages to load.
+    history_exhausted: bool,
     /// Global search hits, indexed by the sidebar result row.
     search_results: Vec<SearchHit>,
     /// Query that produced [`Self::search_results`], used to debounce edits.
@@ -342,9 +346,24 @@ impl AppState {
         }
     }
 
-    /// Forget cached bubbles before loading a fresh history.
-    fn clear_messages(&mut self) {
-        self.trim_messages(CACHED_CHAT_TAIL);
+    /// Oldest accepted message id currently loaded; the `offset_id` cursor.
+    fn oldest_message_id(&self) -> Option<i32> {
+        self.messages
+            .iter()
+            .filter(|message| message.id > 0)
+            .map(|message| message.id)
+            .min()
+    }
+
+    /// Prepend an older page without dropping messages already on screen.
+    fn prepend_history(&mut self, mut older: Vec<MessageInfo>) -> Vec<MessageInfo> {
+        let Some(offset_id) = self.oldest_message_id() else {
+            return Vec::new();
+        };
+        let mut seen = HashSet::with_capacity(older.len());
+        older.retain(|message| message.id > 0 && message.id < offset_id && seen.insert(message.id));
+        self.messages.splice(..0, older.iter().cloned());
+        older
     }
 
     /// Replace the cached global search results.
@@ -393,6 +412,7 @@ impl AppState {
         self.selected = Some(index);
         self.selected_peer = Some(peer);
         self.messages = messages;
+        self.history_exhausted = false;
     }
 
     /// Apply one message to the cached dialogs without any network call.
@@ -490,12 +510,16 @@ impl AppState {
     }
 
     /// Drop an optimistic bubble the server refused to accept.
-    fn remove_message(&mut self, peer: PeerId, random_id: i64) {
+    fn remove_message(&mut self, peer: PeerId, random_id: i64) -> Option<usize> {
         if self.selected_peer != Some(peer) {
-            return;
+            return None;
         }
-        self.messages
-            .retain(|m| m.id > 0 || m.random_id != random_id);
+        let row = self
+            .messages
+            .iter()
+            .position(|m| m.id < 0 && m.random_id == random_id)?;
+        self.messages.remove(row);
+        Some(row)
     }
 
     /// Apply a successful edit to the cached bubble.
@@ -631,6 +655,7 @@ async fn drive_login(
     // Arc so the login steps can still drive the same session.
     let mut auth = Arc::new(auth);
     state.write().await.remember(Arc::clone(&auth));
+    let mut older_page = tokio::task::JoinSet::new();
 
     match step {
         Some(AuthStep::LoggedIn) => {
@@ -685,6 +710,7 @@ async fn drive_login(
                     let _ = events.send(AppEvent::Status("Enter your phone number".into()));
                 }
                 UserAction::PickDialog(index) => {
+                    older_page = tokio::task::JoinSet::new();
                     state.write().await.vim_cursor = index as i32;
                     let _ = events.send(AppEvent::VimCursor(index as i32));
                     let _ = events.send(AppEvent::SearchCleared);
@@ -713,8 +739,8 @@ async fn drive_login(
                 UserAction::CancelComposerMode => {
                     let _ = events.send(AppEvent::ComposerModeClear);
                 }
-                UserAction::MarkRead(index) => {
-                    requests::mark_read(index, &state, &events).await;
+                UserAction::MarkRead(chat) => {
+                    requests::mark_read(chat, &state, &events).await;
                 }
                 UserAction::OpenSettings => {
                     requests::show_settings(&state, &events).await;
@@ -723,6 +749,7 @@ async fn drive_login(
                     let _ = events.send(AppEvent::Screen(3));
                 }
                 UserAction::LogOut => {
+                    older_page.shutdown().await;
                     if let Some(handle) = state.write().await.updates_task.take() {
                         handle.abort();
                     }
@@ -755,6 +782,7 @@ async fn drive_login(
                     requests::search_global(&query, &state, &events).await;
                 }
                 UserAction::PickSearchResult(index) => {
+                    older_page = tokio::task::JoinSet::new();
                     requests::pick_search_result(index, &state, &events, &media_tx).await;
                 }
                 UserAction::LocalSearch(query) => {
@@ -765,6 +793,9 @@ async fn drive_login(
                 }
                 UserAction::LoadMoreDialogs => {
                     requests::load_more_dialogs(&state, &events).await;
+                }
+                UserAction::LoadOlder(chat) => {
+                    history::request(chat, &state, &events, &mut older_page).await;
                 }
                 UserAction::VimKey(key) => match key.as_str() {
                     "j" | "k" => {
@@ -778,6 +809,7 @@ async fn drive_login(
                         let _ = events.send(AppEvent::VimCursor(next));
                     }
                     "enter" => {
+                        older_page = tokio::task::JoinSet::new();
                         let index = state.read().await.vim_cursor;
                         requests::load_history(index as usize, &state, &events, &media_tx).await;
                     }
@@ -795,12 +827,25 @@ async fn drive_login(
                 },
                 UserAction::PickFolder(id) => {
                     requests::select_folder(id, &state, &events).await;
+                    if state.read().await.selected_peer.is_none() {
+                        older_page = tokio::task::JoinSet::new();
+                    }
                 }
                 UserAction::OpenLightbox(msg_id) => {
                     open_lightbox(msg_id, &state, &events);
                 }
                 UserAction::CloseLightbox => {
                     let _ = events.send(AppEvent::LightboxClose);
+                }
+            }
+        }
+        Some(page) = older_page.join_next() => {
+            match page {
+                Ok(page) => history::finish(page, &state, &events, &media_tx).await,
+                Err(error) if error.is_cancelled() => {}
+                Err(error) => {
+                    let _ = events.send(AppEvent::OlderPageFinished);
+                    status_error(error, &events);
                 }
             }
         }
@@ -1077,7 +1122,7 @@ mod tests {
             .map(|id| message_at(&format!("m{id}"), false, id, 0, 0))
             .collect::<Vec<_>>();
         state.set_open(0, PeerId::user(1).expect("valid peer"), messages);
-        state.clear_messages();
+        state.close_chat();
         assert_eq!(state.messages().len(), CACHED_CHAT_TAIL);
         assert_eq!(state.messages().first().expect("tail").text, "m70");
     }
@@ -1427,6 +1472,34 @@ mod tests {
             is_archived: false,
         });
         assert_eq!(state.dialogs.len(), 1);
+    }
+
+    #[test]
+    fn older_pages_prepend_without_duplicating_live_messages() {
+        let mut state = AppState::default();
+        let peer = PeerId::user(1).expect("valid peer");
+        state.set_open(
+            0,
+            peer,
+            vec![
+                message_at("oldest loaded", false, 20, 0, 0),
+                message_at("newest loaded", false, 30, 0, 0),
+                message_at("live", false, 31, 0, 0),
+            ],
+        );
+        assert_eq!(state.oldest_message_id(), Some(20));
+        let added = state.prepend_history(vec![
+            message_at("page two", false, 10, 0, 0),
+            message_at("duplicate", false, 10, 0, 0),
+            message_at("live", false, 31, 0, 0),
+            message_at("page one", false, 15, 0, 0),
+        ]);
+        assert_eq!(added.len(), 2);
+        assert_eq!(state.messages().len(), 5);
+        assert_eq!(state.messages()[0].text, "page two");
+        let ids: Vec<_> = state.messages().iter().map(|message| message.id).collect();
+        assert_eq!(ids, [10, 15, 20, 30, 31]);
+        assert_eq!(state.oldest_message_id(), Some(10));
     }
 
     #[test]
