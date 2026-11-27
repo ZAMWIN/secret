@@ -110,52 +110,38 @@ pub(super) async fn send_text(
     }
 }
 
-/// Append a live message to the open chat; refresh the sidebar for other chats.
+/// Apply a live message to the in-memory dialog cache and emit a UI delta.
+///
+/// There is deliberately no `list_dialogs()` here: one RPC per incoming
+/// message was the source of the request spam and the click latency.
 pub(super) async fn handle_live_message(
     peer: PeerId,
     message: MessageInfo,
     state: &Arc<RwLock<AppState>>,
     events: &mpsc::Sender<AppEvent>,
 ) {
-    let open_index = {
-        let guard = state.read().await;
-        guard
-            .selected()
-            .filter(|_| guard.selected_peer() == Some(peer))
+    let delta = {
+        let mut guard = state.write().await;
+        guard.apply_live_message(peer, &message)
     };
-
-    if let Some(index) = open_index {
-        state.write().await.push_message(message.clone());
-        let _ = events.send(AppEvent::AppendMessage { index, message });
-    } else {
-        refresh_dialogs(state, events).await;
-    }
-}
-
-/// Re-fetch dialogs without dropping the open chat's loaded message history.
-pub(super) async fn refresh_dialogs(
-    state: &Arc<RwLock<AppState>>,
-    events: &mpsc::Sender<AppEvent>,
-) {
-    let Some(client) = state.read().await.client() else {
+    let Some(delta) = delta else {
+        // Unknown peer: not in the cached dialog list yet. Wait for the next
+        // explicit dialog load rather than hammering the server.
         return;
     };
 
-    match list_dialogs(&client, DIALOG_LIMIT).await {
-        Ok(dialogs) => {
-            let (messages, index) = {
-                let mut guard = state.write().await;
-                guard.reselect(&dialogs);
-                (guard.messages().to_vec(), guard.selected())
-            };
-            let _ = events.send(AppEvent::Dialogs(dialogs));
-            if let Some(index) = index {
-                let _ = events.send(AppEvent::Selected(index as i32));
-                if !messages.is_empty() {
-                    let _ = events.send(AppEvent::History { index, messages });
-                }
-            }
-        }
-        Err(err) => status_error(err, events),
+    if delta.open_chat {
+        let _ = events.send(AppEvent::AppendMessage {
+            index: delta.from,
+            message,
+        });
+    }
+    let _ = events.send(AppEvent::DialogMoved {
+        from: delta.from,
+        preview: delta.preview,
+        unread: delta.unread,
+    });
+    if let Some(index) = delta.selected {
+        let _ = events.send(AppEvent::Selected(index as i32));
     }
 }

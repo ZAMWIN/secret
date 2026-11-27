@@ -34,6 +34,15 @@ pub enum AppEvent {
         /// Incoming or outgoing message from the update stream.
         message: MessageInfo,
     },
+    /// Move one existing sidebar row to the top, updating only its fields.
+    DialogMoved {
+        /// Previous index of the row.
+        from: usize,
+        /// New preview text.
+        preview: String,
+        /// New unread count.
+        unread: i32,
+    },
 }
 
 /// Actions emitted by the UI towards the application layer.
@@ -111,6 +120,25 @@ pub fn apply_event(window: &slint::Weak<AppWindow>, event: AppEvent) {
         AppEvent::Selected(index) => window.set_selected(index),
         AppEvent::ClearDraft => window.set_draft("".into()),
         AppEvent::Dialogs(items) => window.set_dialogs(map_dialogs(&items)),
+        AppEvent::DialogMoved {
+            from,
+            preview,
+            unread,
+        } => {
+            let model = window.get_dialogs();
+            if let Some(mut row) = model.row_data(from) {
+                row.preview = preview.into();
+                row.unread = unread;
+                if from > 0 {
+                    // Move just this row: the whole model (and the cached
+                    // bubbles of the open chat) stays intact.
+                    let _ = model.remove_row(from);
+                    let _ = model.insert_row(0, row);
+                } else {
+                    model.set_row_data(from, row);
+                }
+            }
+        }
         AppEvent::AppendMessage { index, message } => {
             let model = window.get_dialogs();
             if let Some(mut row) = model.row_data(index) {
@@ -225,6 +253,11 @@ mod tests {
             index: 0,
             message: message("live", false, 0, true),
         };
+        let _event = AppEvent::DialogMoved {
+            from: 1,
+            preview: "live".into(),
+            unread: 3,
+        };
     }
 
     #[test]
@@ -287,6 +320,29 @@ mod tests {
         assert!(!last.is_outgoing);
         assert_eq!(last.time.as_str(), "01:01");
         assert_eq!(updated.preview.as_str(), "from phone");
+    }
+
+    #[test]
+    fn dialog_move_updates_fields_without_rebuilding_bubbles() {
+        let model = map_dialogs(&[dialog("alice", 0, ""), dialog("bob", 0, "")]);
+        let mut row = model.row_data(1).expect("bob row");
+        row.messages = map_messages(&[message("kept history", false, 0, true)]);
+        model.set_row_data(1, row);
+
+        // Same operation as AppEvent::DialogMoved in apply_event.
+        let mut row = model.row_data(1).expect("bob row");
+        row.preview = "new preview".into();
+        row.unread = 4;
+        let _ = model.remove_row(1);
+        let _ = model.insert_row(0, row);
+
+        assert_eq!(model.row_count(), 2);
+        let top = model.row_data(0).expect("top row");
+        assert_eq!(top.title.as_str(), "bob");
+        assert_eq!(top.preview.as_str(), "new preview");
+        assert_eq!(top.unread, 4);
+        assert_eq!(top.messages.row_count(), 1);
+        assert_eq!(top.messages.row_data(0).unwrap().text.as_str(), "kept history");
     }
 
     #[test]

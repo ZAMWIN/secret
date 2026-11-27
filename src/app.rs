@@ -22,6 +22,21 @@ const HISTORY_LIMIT: usize = 50;
 /// Maximum live events processed per loop iteration (keeps clicks responsive).
 const LIVE_BATCH: usize = 64;
 
+/// Minimal UI delta produced by one live message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DialogDelta {
+    /// Sidebar index the changed dialog occupied before the move.
+    pub from: usize,
+    /// Preview of the last message after the update.
+    pub preview: String,
+    /// Unread counter after the update.
+    pub unread: i32,
+    /// `true` when the message belongs to the currently open chat.
+    pub open_chat: bool,
+    /// Selected row after the reordering, if a chat is open.
+    pub selected: Option<usize>,
+}
+
 /// State that lives for the whole time the application is running.
 ///
 /// Only the tokio worker writes to it; the Slint thread receives snapshots via
@@ -73,16 +88,6 @@ impl AppState {
         self.selected
     }
 
-    /// Peer of the currently open chat.
-    fn selected_peer(&self) -> Option<PeerId> {
-        self.selected_peer
-    }
-
-    /// Cached messages of the open chat.
-    fn messages(&self) -> &[MessageInfo] {
-        &self.messages
-    }
-
     /// Record the chat that was just opened and its loaded history.
     fn set_open(&mut self, index: usize, peer: PeerId, messages: Vec<MessageInfo>) {
         self.selected = Some(index);
@@ -90,16 +95,44 @@ impl AppState {
         self.messages = messages;
     }
 
-    /// Append one live message to the open chat's cache.
-    fn push_message(&mut self, message: MessageInfo) {
-        self.messages.push(message);
-    }
+    /// Apply one live message to the cached dialogs without any network call.
+    ///
+    /// The chat moves to the top, its preview/unread fields change locally and
+    /// the open chat's message cache gets the new bubble. Returns the minimal
+    /// delta the UI needs to apply incrementally.
+    fn apply_live_message(&mut self, peer: PeerId, message: &MessageInfo) -> Option<DialogDelta> {
+        let from = self.dialogs.iter().position(|d| d.peer.id == peer)?;
+        let open_chat = self.selected_peer == Some(peer);
 
-    /// Resolve the open chat again after a dialog-list refresh.
-    fn reselect(&mut self, dialogs: &[DialogInfo]) {
-        self.selected = self
-            .selected_peer
-            .and_then(|peer| dialogs.iter().position(|d| d.peer.id == peer));
+        let preview = message.text.clone();
+        let unread = if message.is_outgoing || open_chat {
+            self.dialogs[from].unread_count
+        } else {
+            self.dialogs[from].unread_count.saturating_add(1)
+        };
+        self.dialogs[from].preview = preview.clone();
+        self.dialogs[from].unread_count = unread;
+
+        if open_chat {
+            self.messages.push(message.clone());
+        }
+        if from > 0 {
+            let dialog = self.dialogs.remove(from);
+            self.dialogs.insert(0, dialog);
+        }
+        self.selected = self.selected_peer.and_then(|peer| {
+            self.dialogs
+                .iter()
+                .position(|dialog| dialog.peer.id == peer)
+        });
+
+        Some(DialogDelta {
+            from,
+            preview,
+            unread,
+            open_chat,
+            selected: self.selected,
+        })
     }
 
     /// Mark the live stream as started; returns `false` if already started.
@@ -394,8 +427,32 @@ fn status_error(err: impl std::fmt::Display, events: &mpsc::Sender<AppEvent>) {
 mod tests {
     use std::sync::mpsc;
 
-    use super::{status_error, AppState};
+    use grammers_client::session::types::{PeerAuth, PeerRef};
+
+    use super::{status_error, AppState, DialogInfo, MessageInfo, PeerId};
     use crate::ui::AppEvent;
+
+    fn dialog(id: i64, title: &str) -> DialogInfo {
+        DialogInfo {
+            title: title.into(),
+            unread_count: 0,
+            preview: String::new(),
+            peer: PeerRef {
+                id: PeerId::user(id).unwrap(),
+                auth: PeerAuth::default(),
+            },
+            read_outbox_max_id: 0,
+        }
+    }
+
+    fn message(text: &str, outgoing: bool) -> MessageInfo {
+        MessageInfo {
+            text: text.into(),
+            is_outgoing: outgoing,
+            date: 0,
+            is_read: false,
+        }
+    }
 
     #[test]
     fn state_starts_without_session() {
@@ -412,6 +469,63 @@ mod tests {
         let mut state = AppState::default();
         assert!(state.mark_updates_started());
         assert!(!state.mark_updates_started());
+    }
+
+    #[test]
+    fn live_incoming_message_updates_the_local_cache() {
+        let mut state = AppState::default();
+        state.set_dialogs(vec![dialog(1, "Alice"), dialog(2, "Bob")]);
+
+        let delta = state
+            .apply_live_message(PeerId::user(2).unwrap(), &message("from phone", false))
+            .expect("cached dialog");
+        assert_eq!(delta.from, 1);
+        assert!(!delta.open_chat);
+        assert_eq!(delta.unread, 1);
+        assert_eq!(delta.preview, "from phone");
+        assert_eq!(state.dialogs[0].title, "Bob");
+        assert_eq!(state.dialogs[0].unread_count, 1);
+        assert_eq!(state.dialogs[0].preview, "from phone");
+    }
+
+    #[test]
+    fn live_message_in_open_chat_does_not_increment_unread() {
+        let mut state = AppState::default();
+        state.set_dialogs(vec![dialog(1, "Alice"), dialog(2, "Bob")]);
+        let peer = PeerId::user(2).unwrap();
+        state.set_open(1, peer, vec![message("old", false)]);
+
+        let delta = state
+            .apply_live_message(peer, &message("new", false))
+            .expect("cached dialog");
+        assert!(delta.open_chat);
+        assert_eq!(delta.unread, 0);
+        assert_eq!(delta.selected, Some(0));
+        assert_eq!(state.messages.len(), 2);
+        assert_eq!(state.messages[1].text, "new");
+        assert_eq!(state.dialogs[0].title, "Bob");
+    }
+
+    #[test]
+    fn live_outgoing_message_keeps_unread_unchanged() {
+        let mut state = AppState::default();
+        state.set_dialogs(vec![dialog(1, "Alice")]);
+        let delta = state
+            .apply_live_message(PeerId::user(1).unwrap(), &message("sent", true))
+            .expect("cached dialog");
+        assert_eq!(delta.unread, 0);
+        assert_eq!(delta.preview, "sent");
+    }
+
+    #[test]
+    fn unknown_peer_does_not_touch_the_cache() {
+        let mut state = AppState::default();
+        state.set_dialogs(vec![dialog(1, "Alice")]);
+        assert!(state
+            .apply_live_message(PeerId::user(9).unwrap(), &message("hi", false))
+            .is_none());
+        assert_eq!(state.dialogs.len(), 1);
+        assert_eq!(state.dialogs[0].title, "Alice");
     }
 
     #[test]
