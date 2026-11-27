@@ -153,6 +153,12 @@ pub enum AppEvent {
     ChatSearch(Vec<MessageInfo>),
     /// Return the chat feed to the normal history.
     ChatSearchClear,
+    /// The destination picker for a specific message and its source chat.
+    ForwardTargets {
+        chat: String,
+        id: i32,
+        targets: Vec<(String, String)>,
+    },
     /// Move the Vim navigation cursor.
     VimCursor(i32),
     /// Focus the message composer after `i`.
@@ -170,6 +176,22 @@ pub enum AppEvent {
         /// New unread count.
         unread: i32,
     },
+}
+
+#[derive(Debug)]
+pub enum MessageCommand {
+    Copy,
+    Reply,
+    Edit,
+    Delete,
+    Forward,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum DialogCommand {
+    Read,
+    Archive(bool),
+    Pin(bool),
 }
 
 /// Actions emitted by the UI towards the application layer.
@@ -208,14 +230,23 @@ pub enum UserAction {
     CloseLightbox,
     /// The user clicked the attachment button.
     PickAttachment,
-    /// The user chose "Copy" in a message's context menu.
-    CopyMessage(i32),
-    /// The user chose "Reply" in a message's context menu.
-    ReplyMessage(i32),
-    /// The user chose "Delete" in a message's context menu.
-    DeleteMessage(i32),
-    /// The user chose "Edit" in a message's context menu.
-    EditMessage(i32),
+    /// A message menu command scoped to the chat shown when it was chosen.
+    MessageMenu {
+        chat: String,
+        id: i32,
+        command: MessageCommand,
+    },
+    /// Forward the given message after a destination is chosen.
+    ForwardMessage {
+        chat: String,
+        id: i32,
+        destination: String,
+    },
+    /// Mutate a dialog selected by stable key, independent of its row number.
+    DialogMenu {
+        chat: String,
+        command: DialogCommand,
+    },
     /// Load the latest editable outgoing message into an empty composer.
     EditLatest(String),
     /// Resend a failed pending message using its existing nonce.
@@ -344,18 +375,43 @@ pub fn attach_callbacks(
     });
 
     let tx = actions.clone();
-    window.on_message_action(move |action, msg_id| {
-        let action = match action.as_str() {
-            "copy" => UserAction::CopyMessage(msg_id),
-            "reply" => UserAction::ReplyMessage(msg_id),
-            "delete" => UserAction::DeleteMessage(msg_id),
-            "edit" => UserAction::EditMessage(msg_id),
-            other => {
-                tracing::warn!(action = other, "unknown message action");
-                return;
-            }
+    window.on_message_action(move |action, chat, id| {
+        let command = match action.as_str() {
+            "copy" => MessageCommand::Copy,
+            "reply" => MessageCommand::Reply,
+            "delete" => MessageCommand::Delete,
+            "edit" => MessageCommand::Edit,
+            "forward" => MessageCommand::Forward,
+            _ => return,
         };
-        let _ = tx.send(action);
+        let _ = tx.send(UserAction::MessageMenu {
+            chat: chat.into(),
+            id,
+            command,
+        });
+    });
+
+    let tx = actions.clone();
+    window.on_forward_message(move |chat, id, destination| {
+        let _ = tx.send(UserAction::ForwardMessage {
+            chat: chat.into(),
+            id,
+            destination: destination.into(),
+        });
+    });
+
+    let tx = actions.clone();
+    window.on_dialog_action(move |chat, action, value| {
+        let command = match action.as_str() {
+            "read" => DialogCommand::Read,
+            "archive" => DialogCommand::Archive(value),
+            "pin" => DialogCommand::Pin(value),
+            _ => return,
+        };
+        let _ = tx.send(UserAction::DialogMenu {
+            chat: chat.into(),
+            command,
+        });
     });
 
     let tx = actions.clone();
@@ -707,6 +763,19 @@ pub fn apply_event(window: &slint::Weak<AppWindow>, event: AppEvent) {
             window.set_chat_search_active(false);
             window.set_chat_query("".into());
         }
+        AppEvent::ForwardTargets { chat, id, targets } => {
+            if window.get_feed_chat() == chat.as_str() && window.get_screen() == 3 {
+                let rows: Vec<_> = targets
+                    .into_iter()
+                    .map(|(key, title)| ForwardTarget {
+                        key: key.into(),
+                        title: title.into(),
+                    })
+                    .collect();
+                window.set_forward_targets(ModelRc::new(VecModel::from(rows)));
+                window.invoke_show_forward_picker(chat.into(), id);
+            }
+        }
         AppEvent::VimCursor(index) => window.set_vim_cursor(index),
         AppEvent::FocusComposer => {
             window.set_focus_request(window.get_focus_request() + 1);
@@ -755,6 +824,7 @@ pub fn map_dialog(dialog: &DialogInfo) -> DialogItem {
         avatar: avatar(&dialog.title).into(),
         photo: avatar_image(dialog.photo.as_deref()),
         is_pinned: dialog.is_pinned,
+        is_archived: dialog.is_archived,
         messages: ModelRc::new(VecModel::from(Vec::<ChatMessage>::new())),
     }
 }
@@ -1040,10 +1110,11 @@ mod tests {
         let _action = UserAction::OpenLightbox(42);
         let _action = UserAction::CloseLightbox;
         let _action = UserAction::PickAttachment;
-        let _action = UserAction::CopyMessage(42);
-        let _action = UserAction::ReplyMessage(42);
-        let _action = UserAction::DeleteMessage(42);
-        let _action = UserAction::EditMessage(42);
+        let _action = UserAction::MessageMenu {
+            chat: "1".into(),
+            id: 42,
+            command: super::MessageCommand::Delete,
+        };
         let _action = UserAction::CancelComposerMode;
         let _event = AppEvent::ReplyTo {
             msg_id: 42,
@@ -1401,12 +1472,18 @@ mod tests {
             markup.contains("ContextMenuArea {"),
             "bubbles must expose a right-click menu"
         );
-        for action in ["copy", "reply", "edit", "delete"] {
+        for action in ["copy", "reply", "edit", "forward"] {
             assert!(
-                markup.contains(&format!("root.message_action(\"{action}\", msg.id);")),
+                markup.contains(&format!(
+                    "root.message_action(\"{action}\", root.feed-chat, msg.id);"
+                )),
                 "context menu must provide {action}"
             );
         }
+        assert!(markup.contains("delete-prompt.show()"));
+        assert!(
+            markup.contains("root.message_action(\"delete\", root.prompt-chat, root.prompt-id)")
+        );
         assert!(
             markup.contains("root.pick_attachment();"),
             "composer must expose the attachment button"

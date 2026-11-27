@@ -90,6 +90,50 @@ pub async fn mark_as_read(client: &Client, peer: &PeerRef) -> Result<()> {
     Ok(())
 }
 
+/// Forward one accepted message, preserving its attribution and media.
+pub async fn forward_message(
+    client: &Client,
+    source: PeerRef,
+    target: PeerRef,
+    id: i32,
+) -> Result<Option<MessageInfo>> {
+    let messages = client
+        .forward_messages(target, &[id], source)
+        .await
+        .context("forward message")?;
+    Ok(messages
+        .into_iter()
+        .flatten()
+        .next()
+        .map(|message| message_info(&message, 0)))
+}
+
+/// Move a chat into or out of Telegram's archive.
+pub async fn archive_dialog(client: &Client, peer: PeerRef, archive: bool) -> Result<()> {
+    let request = tl::functions::folders::EditPeerFolders {
+        folder_peers: vec![tl::types::InputFolderPeer {
+            peer: peer.into(),
+            folder_id: i32::from(archive),
+        }
+        .into()],
+    };
+    client.invoke(&request).await.context("move chat")?;
+    Ok(())
+}
+
+/// Set the chat's main-list or archive pin on Telegram.
+pub async fn pin_dialog(client: &Client, peer: PeerRef, pinned: bool) -> Result<()> {
+    let request = tl::functions::messages::ToggleDialogPin {
+        pinned,
+        peer: tl::types::InputDialogPeer { peer: peer.into() }.into(),
+    };
+    anyhow::ensure!(
+        client.invoke(&request).await.context("change pin")?,
+        "Telegram did not change the pin"
+    );
+    Ok(())
+}
+
 /// Publish one composer activity notification; the worker throttles calls.
 pub async fn send_typing(client: &Client, peer: PeerRef) {
     let request = tl::functions::messages::SetTyping {

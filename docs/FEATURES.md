@@ -9,11 +9,11 @@ the behavior named in the verification column has offline coverage.
 | Sign-in, 2FA, proxy and updates | grammers SRP, SQLite session, SOCKS5→MTProto bridge, gap-aware updates. Live edits, deletions and read receipts are pending. | Auto: auth transitions, bridge byte flow; Manual-pending |
 | F1 Optimistic send | The desktop worker keeps pending or failed messages across chat switches. RPC and stream acknowledgements reconcile by nonce; Retry reuses the nonce. | Auto: nonce mapping, identical-text isolation, outbox retry; Manual-pending |
 | F2 Edit | Edit an outgoing message through its menu or press Up in an empty composer. Cancel restores the previous draft. | Auto: cache replacement; Manual-pending |
-| F3 Delete | RPC and local removal; no confirmation, UI allows foreign messages. | Auto: cache removal; Manual-pending |
+| F3 Delete | Confirm before deleting a server-accepted outgoing message. Worker rejects stale chat targets and incoming messages. | Auto: target validation and cache removal; Manual-pending |
 | F4 Reply | Reply banner and reply RPC. A reply bubble can jump to its target in loaded history. | Auto: loaded-target jump; Manual-pending |
-| F5 Forward | No forwarding UI. | Pending |
+| F5 Forward | Choose a destination from loaded conversations; Telegram preserves original attribution and media. | Manual-pending |
 | F6 Copy | Message text via arboard on blocking pool. | Manual-pending |
-| F7 Context menus | Message Copy/Reply/Edit/Delete; no dialog menu. | Manual-pending |
+| F7 Context menus | Message actions and dialog Mark as read, Pin/Unpin, Archive/Unarchive. | Manual-pending |
 | F8 Dialog organization | 100-dialog cursor, server filters, archive row and global pins; filter semantics and per-folder pin order incomplete. | Auto: merge, archive, simple inclusion; Manual-pending |
 | F9 Search | Global messages and in-chat search; local Tantivy first, server fallback. No peer discovery, debounce window, pagination or result jump. | Auto: index round-trip; Manual-pending |
 | F10 Photos | Thumbnail and full download, lightbox, file picker; cache dedup and publication. No byte limit, upload progress or caption workflow. | Auto: cache race, image mapping; Manual-pending |

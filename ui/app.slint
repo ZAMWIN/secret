@@ -42,8 +42,11 @@ export struct DialogItem {
     avatar: string,
     photo: image,
     is-pinned: bool,
+    is-archived: bool,
     messages: [ChatMessage],
 }
+
+export struct ForwardTarget { key: string, title: string }
 
 component AuthForm inherits Rectangle {
     in property <string> heading;
@@ -134,7 +137,18 @@ export component AppWindow inherits Window {
     callback open_lightbox(int);
     callback close_lightbox();
     callback pick_attachment();
-    callback message_action(string, int);
+    callback message_action(string, string, int);
+    callback dialog_action(string, string, bool);
+    callback forward_message(string, int, string);
+    in property <[ForwardTarget]> forward-targets;
+    private property <string> prompt-chat;
+    private property <int> prompt-id;
+
+    public function show-forward-picker(chat: string, id: int) {
+        root.prompt-chat = chat;
+        root.prompt-id = id;
+        forward-picker.show();
+    }
     callback cancel_composer_mode();
     callback submit_phone(string);
     callback submit_code(string);
@@ -364,7 +378,23 @@ export component AppWindow inherits Window {
                                 root.request-dialog-page();
                             }
                         }
-                        for d[idx] in root.dialogs : Rectangle {
+                        for d[idx] in root.dialogs : ContextMenuArea {
+                            Menu {
+                                MenuItem {
+                                    title: "Mark as read";
+                                    enabled: d.unread > 0;
+                                    activated => { root.dialog_action(d.peer-key, "read", false); }
+                                }
+                                MenuItem {
+                                    title: d.is-pinned ? "Unpin chat" : "Pin chat";
+                                    activated => { root.dialog_action(d.peer-key, "pin", !d.is-pinned); }
+                                }
+                                MenuItem {
+                                    title: d.is-archived ? "Unarchive" : "Archive";
+                                    activated => { root.dialog_action(d.peer-key, "archive", !d.is-archived); }
+                                }
+                            }
+                            Rectangle {
                             height: 64px;
                             background: idx == root.selected ? TelegramTheme.outgoing :
                                 (root.vim-enabled && idx == root.vim-cursor ? TelegramTheme.hover :
@@ -415,6 +445,7 @@ export component AppWindow inherits Window {
                                 height: 100%;
                                 mouse-cursor: pointer;
                                 clicked => { root.pick_dialog(idx); }
+                            }
                             }
                         }
                     }
@@ -584,23 +615,33 @@ export component AppWindow inherits Window {
                                             }
                                             MenuItem {
                                                 title: "Copy";
-                                                activated => { root.message_action("copy", msg.id); }
+                                                 enabled: !msg.text.is-empty;
+                                                 activated => { root.message_action("copy", root.feed-chat, msg.id); }
                                             }
                                             MenuItem {
                                                 title: "Reply";
                                                 enabled: msg.id > 0;
-                                                activated => { root.message_action("reply", msg.id); }
+                                                 activated => { root.message_action("reply", root.feed-chat, msg.id); }
                                             }
                                             MenuItem {
                                                 title: "Edit";
                                                 enabled: msg.is-outgoing && msg.id > 0;
-                                                activated => { root.message_action("edit", msg.id); }
+                                                 activated => { root.message_action("edit", root.feed-chat, msg.id); }
+                                             }
+                                             MenuItem {
+                                                 title: "Forward…";
+                                                 enabled: msg.id > 0;
+                                                 activated => { root.message_action("forward", root.feed-chat, msg.id); }
                                             }
                                             MenuSeparator { }
                                             MenuItem {
-                                                title: "Delete";
-                                                enabled: msg.id > 0;
-                                                activated => { root.message_action("delete", msg.id); }
+                                                 title: "Delete…";
+                                                 enabled: msg.id > 0 && msg.is-outgoing;
+                                                 activated => {
+                                                     root.prompt-chat = root.feed-chat;
+                                                     root.prompt-id = msg.id;
+                                                     delete-prompt.show();
+                                                 }
                                             }
                                         }
                                         Rectangle {
@@ -836,7 +877,64 @@ export component AppWindow inherits Window {
             }
         }
 
-        // Conditional layer: a plain-Rectangle sibling paints above the feed.
+         delete-prompt := PopupWindow {
+             width: 320px;
+             height: 112px;
+             x: (root.width - self.width) / 2;
+             y: (root.height - self.height) / 2;
+             Rectangle {
+                 background: TelegramTheme.sidebar;
+                 border-color: TelegramTheme.divider;
+                 border-width: 1px;
+                 VerticalLayout {
+                     padding: 16px;
+                     spacing: 10px;
+                     Text { text: "Delete this message for everyone?"; color: TelegramTheme.text; }
+                     HorizontalLayout {
+                         spacing: 8px;
+                         GhostButton { label: "Cancel"; clicked => { delete-prompt.close(); } }
+                         GhostButton {
+                             label: "Delete";
+                             label-color: TelegramTheme.danger;
+                             clicked => {
+                                 root.message_action("delete", root.prompt-chat, root.prompt-id);
+                                 delete-prompt.close();
+                             }
+                         }
+                     }
+                 }
+             }
+         }
+
+         forward-picker := PopupWindow {
+             width: 320px;
+             height: min(370px, root.height - 32px);
+             x: (root.width - self.width) / 2;
+             y: (root.height - self.height) / 2;
+             Rectangle {
+                 background: TelegramTheme.sidebar;
+                 border-width: 1px;
+                 border-color: TelegramTheme.divider;
+                 VerticalLayout {
+                     padding: 12px;
+                     spacing: 8px;
+                     Text { text: "Forward to…"; color: TelegramTheme.text; }
+                     ListView {
+                         vertical-stretch: 1;
+                         for target in root.forward-targets : GhostButton {
+                             label: target.title.is-empty ? target.key : target.title;
+                             clicked => {
+                                 root.forward_message(root.prompt-chat, root.prompt-id, target.key);
+                                 forward-picker.close();
+                             }
+                         }
+                     }
+                     GhostButton { label: "Cancel"; clicked => { forward-picker.close(); } }
+                 }
+             }
+         }
+
+         // Conditional layer: a plain-Rectangle sibling paints above the feed.
         if root.lightbox-open : Rectangle {
             x: 0px;
             y: 0px;

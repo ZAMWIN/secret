@@ -17,9 +17,9 @@ acceptance criteria for future changes; leave their result blank until available
 | 8 | Scroll up for earlier pages while another device sends new messages. | The old visible content stays anchored and new messages do not drag the view down. | Manual-pending | ___ |
 | 9 | Send the same text twice rapidly. Then fail a separate send, switch away and back, and retry from the failed bubble's menu. | Both identical sends remain distinct; the retry produces one accepted message. | Manual-pending | ___ |
 | 10 | Edit an outgoing message via its menu, then with Up in the empty composer. Cancel one edit with a draft set first. | The correct outgoing row is edited; focus stays in the composer; cancel restores the draft. | Manual-pending | ___ |
-| 11 | Delete an outgoing message; cancel the first prompt and confirm the second. | Cancel preserves the row; confirmation removes it. | Pending confirmation workflow | ___ |
+| 11 | Delete an outgoing message; cancel the first prompt and confirm the second. Open the menu on an incoming message. | Cancel preserves the row; confirmation removes it; incoming Delete is disabled. | Manual-pending | ___ |
 | 12 | Reply to a message and click the reply header while the original is in loaded history. | Reply keeps the original target; the header jumps to it. | Manual-pending | ___ |
-| 13 | Forward a message to a second test peer, then inspect both chats. | Destination shows the forward and the source is unchanged. | Pending implementation | ___ |
+| 13 | Forward a message to a second loaded test peer, then inspect both chats. | Destination shows the attributed forward and the source is unchanged. | Manual-pending | ___ |
 | 14 | Copy a multiline message from the context menu and paste into Notepad. | Paste reproduces the original plain text and line breaks. | Manual-pending | ___ |
 | 15 | Open a large folder, scroll past the first dialog page, inspect its pins. | More dialogs appear; excluded peers stay hidden and folder pins keep their order. | Pagination Manual-pending; full folder ordering pending implementation | ___ |
 | 16 | Search a cached term and a server-only term in a chat; open a result. | Relevant hits appear across the cache and server; the selected result opens at its message. | Partial search Manual-pending; merged paging and jump pending implementation | ___ |

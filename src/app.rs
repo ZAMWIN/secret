@@ -11,6 +11,7 @@ use grammers_client::client::DialogIter;
 use slint::{ComponentHandle as _, Timer, TimerMode};
 use tokio::sync::{mpsc, RwLock};
 
+mod conversations;
 mod drafts;
 mod history;
 mod outbox;
@@ -803,14 +804,34 @@ async fn drive_login(
                 UserAction::PickAttachment => {
                     requests::pick_attachment(&state, &events).await;
                 }
-                UserAction::CopyMessage(msg_id) => requests::copy_message(msg_id, &state, &events).await,
-                UserAction::ReplyMessage(msg_id) => {
-                    requests::reply_message(msg_id, &state, &events);
+                UserAction::MessageMenu { chat, id, command } => {
+                    use ui::MessageCommand;
+                    if !conversations::open_chat_matches(&*state.read().await, &chat) {
+                        continue;
+                    }
+                    match command {
+                        MessageCommand::Copy => requests::copy_message(id, &state, &events).await,
+                        MessageCommand::Reply => requests::reply_message(id, &state, &events),
+                        MessageCommand::Edit => requests::begin_edit(id, &state, &events),
+                        MessageCommand::Delete => {
+                            if conversations::deletable(&*state.read().await, &chat, id) {
+                                requests::delete_message(id, &state, &events).await;
+                            }
+                        }
+                        MessageCommand::Forward => {
+                            let targets = conversations::forward_targets(&*state.read().await, &chat, id);
+                            if !targets.is_empty() {
+                                let _ = events.send(AppEvent::ForwardTargets { chat, id, targets });
+                            }
+                        }
+                    }
                 }
-                UserAction::DeleteMessage(msg_id) => {
-                    requests::delete_message(msg_id, &state, &events).await;
+                UserAction::ForwardMessage { chat, id, destination } => {
+                    conversations::forward(&chat, id, &destination, &state, &events).await;
                 }
-                UserAction::EditMessage(msg_id) => requests::begin_edit(msg_id, &state, &events),
+                UserAction::DialogMenu { chat, command } => {
+                    conversations::change(&chat, command, &state, &events).await;
+                }
                 UserAction::EditLatest(chat) => {
                     let target = {
                         let guard = state.read().await;
