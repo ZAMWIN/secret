@@ -17,8 +17,8 @@ the behavior named in the verification column has offline coverage.
 | F8 Dialog organization | Paged dialog cursor, archive, server filter categories and exclusions, ordered custom-folder pins and folder-specific pin actions. | Auto: paging, stable selection, filter priorities and pin order; Manual-pending |
 | F9 Search | Debounced global peer/message results and merged Tantivy/Telegram chat results. Both page through Telegram results up to 250 displayed rows; message hits open the surrounding earlier history. | Auto: index round-trip, scoped deletion, merge; Manual-pending |
 | F10 Photos | Thumbnail, on-demand full-size lightbox, deduplicated disk cache, optional captions, upload progress and cancellation before sending. Completed attachment files use a 200 MiB LRU cap. | Auto: cache races and eviction, image mapping, progress; Manual-pending |
-| F11 Static stickers | WebP path and Slint decoder; failures show placeholders. | Auto: undecodable fallback; Manual-pending |
-| F12 Emoji picker | Five quick choices append to the composer. | Manual-pending |
+| F11 Static stickers | Still WebP retains its original pixels; unsupported animation and broken files show placeholders. | Auto: exact-pixel WebP fixture and undecodable fallback; Manual-pending |
+| F12 Emoji picker | Five quick choices append to the composer. Windows prefers FemtoVG for color glyphs via system font fallback. | Auto: Unicode through styled-text conversion; Windows color rendering Manual-pending |
 | F13 Drafts | Per-chat text in atomically replaced JSON; normal drafts are kept while editing. | Auto: round-trip, edit preservation; Manual-pending |
 | F14 Typing | Throttled outgoing activity and a chat-level indicator that expires or clears on message/cancel. | Auto: throttle and expiry; Manual-pending |
 | F15 Presence | No online/last-seen information. | Pending |

@@ -11,6 +11,8 @@ use crate::tg::{DialogInfo, FolderInfo, MediaKind, MessageInfo, SearchHit};
 use crate::utils::date_format;
 
 mod history;
+#[cfg(test)]
+mod media_tests;
 #[cfg(windows)]
 mod taskbar;
 
@@ -1053,7 +1055,17 @@ struct BubbleImage {
 
 /// Load a cached file into a Slint image, reporting formats we cannot decode.
 fn load_bubble_image(path: &Path) -> Option<slint::Image> {
-    match slint::Image::load_from_path(path) {
+    let image = if path
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("webp"))
+    {
+        std::fs::read(path)
+            .map_err(anyhow::Error::from)
+            .and_then(|bytes| decode_sticker(&bytes))
+    } else {
+        slint::Image::load_from_path(path).map_err(anyhow::Error::from)
+    };
+    match image {
         Ok(image) if image.size().width > 0 => Some(image),
         Ok(_) => {
             tracing::warn!(path = ?path, "chat image has no pixels");
@@ -1064,6 +1076,20 @@ fn load_bubble_image(path: &Path) -> Option<slint::Image> {
             None
         }
     }
+}
+
+fn decode_sticker(bytes: &[u8]) -> anyhow::Result<slint::Image> {
+    // A still WebP can carry transparency. An animated VP8X container is not
+    // a static Telegram sticker, even if a decoder can display its first frame.
+    anyhow::ensure!(
+        bytes.len() >= 20 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP",
+        "invalid WebP sticker header"
+    );
+    anyhow::ensure!(
+        &bytes[12..16] != b"VP8X" || bytes.get(20).is_some_and(|flags| flags & 2 == 0),
+        "animated WebP sticker is unsupported"
+    );
+    Ok(slint::Image::load_from_data(bytes, Some("webp"))?)
 }
 
 /// Image for a bubble; `failed` distinguishes a bad file from a pending one.

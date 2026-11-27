@@ -26,7 +26,7 @@ acceptance criteria for future changes; leave their result blank until available
 | 17 | Search globally for an exact peer and a distinctive message; open each. | The peer opens the correct chat; the message opens the matching bubble, including in archived chats. | Manual-pending | ___ |
 | 18 | Open a photo, close the lightbox with Esc, and open the same photo again. | Preview is replaced by the full image; repeat open reuses cached data. | Manual-pending | ___ |
 | 19 | Open Attach, enter a caption, choose a photo, cancel while it is uploading, then choose the file again. | Progress is visible. A cancelled upload sends no message. On retry, the accepted photo and caption appear once. | Manual-pending | ___ |
-| 20 | Open a static WebP sticker and choose emoji from the composer popup, then send. | Static sticker renders; unsupported stickers show a placeholder; emoji are legible. | Manual-pending | ___ |
+| 20 | Open a static WebP sticker, use the emoji popup and send a message containing ❤️, 👩🏽‍💻 and 🇬🇧 on Windows. | The still sticker renders; unsupported animated stickers show a placeholder. Emoji stay intact and supported system glyphs display in color. | Manual-pending | ___ |
 | 21 | Type drafts in two chats, switch between them and restart. | Each chat restores its own draft. | Manual-pending | ___ |
 | 22 | Have the other account type, go offline, then open its profile. | Typing expires; profile shows permitted presence and peer details. | Typing Manual-pending; peer profile pending implementation | ___ |
 | 23 | Change theme, font size and Vim navigation in Settings; clear media cache; restart. | Settings persist, help and account pages open, and cache usage updates. | Manual-pending | ___ |

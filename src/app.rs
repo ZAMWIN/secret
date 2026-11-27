@@ -588,6 +588,16 @@ impl AppState {
 /// Create the window, start the 50 ms polling timer, and drive login steps
 /// from a tokio task. The Slint event loop must stay on the main thread.
 pub async fn run(api_id: i32, api_hash: &str) -> Result<()> {
+    #[cfg(windows)]
+    if std::env::var_os("SLINT_BACKEND").is_none() {
+        // FemtoVG uses swash's color glyph rasterizer with the system font fallback.
+        if let Err(error) = slint::BackendSelector::new()
+            .backend_name("winit-femtovg".into())
+            .select()
+        {
+            tracing::debug!(%error, "could not select the color glyph renderer; using the default backend");
+        }
+    }
     let (action_tx, action_rx) = mpsc::unbounded_channel();
     let (event_tx, mut event_rx) = mpsc::unbounded_channel();
     let (live_tx, live_rx) = mpsc::channel(LIVE_QUEUE_CAPACITY);
