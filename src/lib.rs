@@ -1,4 +1,7 @@
-//! Feature-gated application core for the new Telegram client.
+//! Shared Telegram adapter and feature-gated application core.
+
+#[path = "tg/text_send.rs"]
+pub mod text_send;
 
 #[cfg(feature = "v2")]
 #[path = "app/v2/mod.rs"]

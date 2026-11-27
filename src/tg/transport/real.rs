@@ -51,53 +51,16 @@ impl TgClient for RealTg {
 
     async fn send(&self, text: SentText) -> Result<i32> {
         let peer = self.peers.get(&text.chat).context("unknown conversation")?;
-        // grammers generates its own nonce in send_message; retries must reuse ours.
-        let rpc = tl::functions::messages::SendMessage {
-            no_webpage: false,
-            silent: false,
-            background: false,
-            clear_draft: false,
-            noforwards: false,
-            update_stickersets_order: false,
-            invert_media: false,
-            allow_paid_floodskip: false,
-            peer: (*peer).into(),
-            reply_to: None,
-            message: text.text,
-            random_id: text.random_id,
-            reply_markup: None,
-            entities: None,
-            schedule_date: None,
-            schedule_repeat_period: None,
-            send_as: None,
-            quick_reply_shortcut: None,
-            effect: None,
-            allow_paid_stars: None,
-            suggested_post: None,
-            rich_message: None,
-        };
-        let updates = self.client.invoke(&rpc).await.context("send text")?;
-        accepted_id(updates, text.random_id)
-            .context("send acknowledgement did not contain a message ID")
+        Ok(
+            crate::text_send::send(&self.client, *peer, text.text, text.random_id, None)
+                .await?
+                .id,
+        )
     }
 }
 
 fn chat_id(peer: PeerId) -> ChatId {
     ChatId(peer.bot_api_dialog_id().unwrap_or(0))
-}
-
-fn accepted_id(updates: tl::enums::Updates, nonce: i64) -> Option<i32> {
-    let updates = match updates {
-        tl::enums::Updates::UpdateShortSentMessage(sent) => return Some(sent.id),
-        tl::enums::Updates::UpdateShort(short) => vec![short.update],
-        tl::enums::Updates::Updates(batch) => batch.updates,
-        tl::enums::Updates::Combined(batch) => batch.updates,
-        _ => return None,
-    };
-    updates.into_iter().find_map(|update| match update {
-        tl::enums::Update::MessageId(id) if id.random_id == nonce => Some(id.id),
-        _ => None,
-    })
 }
 
 async fn stream(client: Client, raw: mpsc::Receiver<UpdatesLike>, events: mpsc::Sender<TgEvent>) {
@@ -136,30 +99,5 @@ async fn stream(client: Client, raw: mpsc::Receiver<UpdatesLike>, events: mpsc::
         if events.send(event).await.is_err() {
             break;
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{accepted_id, tl};
-
-    #[test]
-    fn batch_ack_is_scoped_to_the_exact_nonce() {
-        let batch = || {
-            tl::types::Updates {
-                updates: vec![tl::types::UpdateMessageId {
-                    id: 500,
-                    random_id: 75,
-                }
-                .into()],
-                users: vec![],
-                chats: vec![],
-                date: 0,
-                seq: 0,
-            }
-            .into()
-        };
-        assert_eq!(accepted_id(batch(), 75), Some(500));
-        assert_eq!(accepted_id(batch(), 76), None);
     }
 }

@@ -12,7 +12,7 @@ use grammers_client::sender::UpdatesConfiguration;
 use grammers_client::session::types::PeerId;
 pub use grammers_client::session::updates::UpdatesLike;
 use grammers_client::update::Update;
-use grammers_client::Client;
+use grammers_client::{tl, Client};
 use tokio::sync::mpsc;
 
 use super::client::message_info;
@@ -35,6 +35,10 @@ pub enum LiveEvent {
     },
     /// Dialog order or unread counters may have changed.
     DialogsChanged,
+    /// Telegram associated a local random ID with a server message ID.
+    MessageId { nonce: i64, id: i32 },
+    /// Typing state for a chat, with expiry determined by the app worker.
+    Typing { peer: PeerId, active: bool },
     /// The stream failed; the caller will retry after [`RECONNECT_DELAY`].
     StreamFailed(String),
 }
@@ -57,10 +61,36 @@ pub fn classify(update: Update) -> Option<LiveEvent> {
             })
         }
         Update::MessageEdited(_) | Update::MessageDeleted(_) => Some(LiveEvent::DialogsChanged),
-        // Raw updates (typing, read receipts, service events) arrive in bursts;
-        // none of the fields we cache can be updated from them, so ignore them.
-        _ => None,
+        other => match other.raw() {
+            tl::enums::Update::MessageId(id) => Some(LiveEvent::MessageId {
+                nonce: id.random_id,
+                id: id.id,
+            }),
+            tl::enums::Update::UserTyping(update) => {
+                typing(PeerId::user(update.user_id), &update.action)
+            }
+            tl::enums::Update::ChatUserTyping(update) => {
+                typing(PeerId::chat(update.chat_id), &update.action)
+            }
+            tl::enums::Update::ChannelUserTyping(update) => {
+                typing(PeerId::channel(update.channel_id), &update.action)
+            }
+            _ => None,
+        },
     }
+}
+
+fn typing(peer: Option<PeerId>, action: &tl::enums::SendMessageAction) -> Option<LiveEvent> {
+    use tl::enums::SendMessageAction::{SendMessageCancelAction, SendMessageTypingAction};
+    let active = match action {
+        SendMessageTypingAction => true,
+        SendMessageCancelAction => false,
+        _ => return None,
+    };
+    Some(LiveEvent::Typing {
+        peer: peer?,
+        active,
+    })
 }
 
 /// Consume one update stream until it fails.

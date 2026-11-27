@@ -189,6 +189,8 @@ mod tests {
             sender: None,
             date_label: "10:00".into(),
             random_id: 0,
+            reply_to: None,
+            failed: false,
             sent_at_ms: 0,
             is_read: true,
             media: None,
@@ -301,6 +303,10 @@ mod tests {
         super::append(&model, &message(34, "Another message in the same frame"));
         draw();
         assert_eq!(window.get_feed_scroll(), window.get_feed_bottom_offset());
+        window.invoke_jump_to_message(9);
+        slint::platform::update_timers_and_animations();
+        assert!(window.get_feed_scroll() > window.get_feed_bottom_offset());
+        assert!(!window.get_feed_follow_end());
     }
 
     fn bubble_width(pixels: &[slint::Rgb8Pixel], window_width: usize) -> usize {

@@ -64,6 +64,12 @@ export component DarkInput inherits Rectangle {
     in property <int> unfocus-request: 0;
     callback edited(string);
     callback accepted(string);
+    callback empty-up;
+    public function insert-emoji(emoji: string) {
+        root.value += emoji;
+        root.edited(root.value);
+        input.focus();
+    }
 
     min-height: root.multiline ? 64px : 42px;
     border-radius: 6px;
@@ -94,6 +100,10 @@ export component DarkInput inherits Rectangle {
         key-pressed(ev) => {
             if root.multiline && (ev.text == "\n" || ev.text == Key.Return) && !ev.modifiers.shift {
                 root.accepted(root.value);
+                accept
+            } else if root.multiline && root.value.is-empty && ev.text == Key.UpArrow
+                && !ev.modifiers.shift && !ev.modifiers.control && !ev.modifiers.alt && !ev.modifiers.meta {
+                root.empty-up();
                 accept
             } else {
                 reject

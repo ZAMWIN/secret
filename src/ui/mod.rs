@@ -41,11 +41,22 @@ pub enum AppEvent {
         unread: i32,
         /// Whether older pages can still be requested.
         more: bool,
+        /// Persisted text draft for this conversation.
+        draft: String,
     },
     /// Select a dialog row by index (`-1` clears the selection).
     Selected(i32),
     /// Clear the message composer after a send action was accepted.
     ClearDraft,
+    /// Stable chat key for the active typing indicator, or empty on expiry.
+    Typing(String),
+    /// Acknowledge exactly the composer contents that were accepted.
+    DraftSubmitted {
+        chat: String,
+        text: String,
+        reply_to: Option<i32>,
+        edit_id: Option<i32>,
+    },
     /// Prepend an older page of history without moving the viewport.
     OlderMessages {
         /// Stable identity of the active chat.
@@ -176,6 +187,8 @@ pub enum UserAction {
     PickDialog(usize),
     /// The user submitted the composer (send, reply, or edit).
     SendText {
+        /// Chat displayed when this draft was submitted.
+        chat: String,
         /// Draft text, possibly multi-line.
         text: String,
         /// Message id being answered, if a reply banner is active.
@@ -183,6 +196,10 @@ pub enum UserAction {
         /// Message id being edited, if edit mode is active.
         edit_id: Option<i32>,
     },
+    /// Persist a user edit under the chat displayed when it was typed.
+    DraftEdited { chat: String, text: String },
+    /// Flush local changes and stop the worker when the window closes.
+    Shutdown,
     /// The user picked a sidebar folder by filter id (`-1` = archive).
     PickFolder(i32),
     /// The user clicked a photo bubble to open the lightbox.
@@ -199,6 +216,12 @@ pub enum UserAction {
     DeleteMessage(i32),
     /// The user chose "Edit" in a message's context menu.
     EditMessage(i32),
+    /// Load the latest editable outgoing message into an empty composer.
+    EditLatest(String),
+    /// Resend a failed pending message using its existing nonce.
+    RetrySend { chat: String, id: i32 },
+    /// Remove a failed pending message locally.
+    DismissSend { chat: String, id: i32 },
     /// The user cancelled an active reply or edit banner.
     CancelComposerMode,
     /// The feed was scrolled to its bottom and the chat can be marked read.
@@ -272,13 +295,31 @@ pub fn attach_callbacks(
     });
 
     let tx = actions.clone();
-    window.on_send_message(move |value, reply_to, edit_id| {
-        if should_send(&value) {
+    window.on_send_message(move |chat, value, reply_to, edit_id| {
+        if !chat.is_empty() && should_send(&value) {
             let _ = tx.send(UserAction::SendText {
+                chat: chat.into(),
                 text: value.into(),
                 reply_to: id_or_none(reply_to),
                 edit_id: id_or_none(edit_id),
             });
+        }
+    });
+
+    let tx = actions.clone();
+    window.on_draft_edited(move |chat, text| {
+        if !chat.is_empty() {
+            let _ = tx.send(UserAction::DraftEdited {
+                chat: chat.into(),
+                text: text.into(),
+            });
+        }
+    });
+
+    let tx = actions.clone();
+    window.on_edit_latest(move |chat| {
+        if !chat.is_empty() {
+            let _ = tx.send(UserAction::EditLatest(chat.into()));
         }
     });
 
@@ -313,6 +354,17 @@ pub fn attach_callbacks(
                 tracing::warn!(action = other, "unknown message action");
                 return;
             }
+        };
+        let _ = tx.send(action);
+    });
+
+    let tx = actions.clone();
+    window.on_failed_send_action(move |chat, id, retry| {
+        let chat = chat.into();
+        let action = if retry {
+            UserAction::RetrySend { chat, id }
+        } else {
+            UserAction::DismissSend { chat, id }
         };
         let _ = tx.send(action);
     });
@@ -416,7 +468,28 @@ pub fn apply_event(window: &slint::Weak<AppWindow>, event: AppEvent) {
                 window.set_feed_scroll(0.0);
             }
         }
-        AppEvent::ClearDraft => window.set_draft("".into()),
+        AppEvent::Typing(chat) => window.set_typing_chat(chat.into()),
+        AppEvent::ClearDraft => {
+            window.set_draft("".into());
+            window.set_suspended_draft("".into());
+        }
+        AppEvent::DraftSubmitted {
+            chat,
+            text,
+            reply_to,
+            edit_id,
+        } => {
+            if window.get_feed_chat() == chat.as_str()
+                && window.get_draft() == text.as_str()
+                && id_or_none(window.get_editing_id()) == edit_id
+                && id_or_none(window.get_reply_to_id()) == reply_to
+            {
+                window.set_draft(window.get_suspended_draft());
+                window.set_suspended_draft("".into());
+                window.set_editing_id(0);
+                window.set_reply_to_id(0);
+            }
+        }
         AppEvent::Dialogs(items) => {
             let model = map_dialogs(&items);
             if let Some((index, mut row)) = model
@@ -477,16 +550,29 @@ pub fn apply_event(window: &slint::Weak<AppWindow>, event: AppEvent) {
         }
         AppEvent::LightboxClose => window.set_lightbox_open(false),
         AppEvent::ReplyTo { msg_id, preview } => {
+            if window.get_editing_id() > 0 {
+                window.set_draft(window.get_suspended_draft());
+                window.set_suspended_draft("".into());
+            }
             window.set_reply_to_id(msg_id);
             window.set_reply_to_text(preview.into());
             window.set_editing_id(0);
+            window.set_focus_request(window.get_focus_request() + 1);
         }
         AppEvent::EditDraft { msg_id, text } => {
+            if window.get_editing_id() == 0 {
+                window.set_suspended_draft(window.get_draft());
+            }
             window.set_editing_id(msg_id);
             window.set_draft(text.into());
             window.set_reply_to_id(0);
+            window.set_focus_request(window.get_focus_request() + 1);
         }
         AppEvent::ComposerModeClear => {
+            if window.get_editing_id() > 0 {
+                window.set_draft(window.get_suspended_draft());
+                window.set_suspended_draft("".into());
+            }
             window.set_reply_to_id(0);
             window.set_editing_id(0);
         }
@@ -633,12 +719,18 @@ pub fn apply_event(window: &slint::Weak<AppWindow>, event: AppEvent) {
             messages,
             unread,
             more,
+            draft,
         } => {
             let model = window.get_dialogs();
             if let Some(mut row) = model.row_data(index) {
                 let messages = map_messages_with_unread(&messages, unread);
                 row.messages = messages.clone();
+                window.set_jump_message_id(0);
                 window.set_feed_chat(row.peer_key.clone());
+                window.set_draft(draft.into());
+                window.set_suspended_draft("".into());
+                window.set_editing_id(0);
+                window.set_reply_to_id(0);
                 window.set_feed_anchor_id(0);
                 window.set_feed_laid_out_tail_id(0);
                 window.set_feed_follow_end(true);
@@ -750,6 +842,8 @@ pub fn map_one_message(message: &MessageInfo) -> ChatMessage {
         },
         timestamp: message.date,
         grouped: false,
+        failed: message.failed,
+        reply_to: message.reply_to.unwrap_or(0),
     }
 }
 
@@ -881,6 +975,8 @@ mod tests {
             date_label: "12:34".into(),
             id: 1,
             random_id: 0,
+            reply_to: None,
+            failed: false,
             sent_at_ms: 0,
             is_read,
             media: None,
@@ -896,6 +992,7 @@ mod tests {
         let _action = UserAction::PickDialog(0);
         let _action = UserAction::LoadMoreDialogs;
         let _action = UserAction::SendText {
+            chat: "1".into(),
             text: "hello".into(),
             reply_to: None,
             edit_id: None,
@@ -1373,7 +1470,7 @@ mod tests {
             "focus request must reach the composer"
         );
         assert!(
-            markup.contains("max(msg-body.preferred-width, metadata.preferred-width)"),
+            markup.contains("max(msg-body.preferred-width, metadata.preferred-width,"),
             "bubble width must follow the text"
         );
         assert!(markup.contains("msg.time"), "timestamp must be rendered");

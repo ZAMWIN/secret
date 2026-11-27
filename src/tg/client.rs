@@ -83,6 +83,10 @@ pub struct MessageInfo {
     pub id: i32,
     /// Local nonce correlating an optimistic bubble with its server copy.
     pub random_id: i64,
+    /// Target of a reply in this conversation.
+    pub reply_to: Option<i32>,
+    /// A pending send can be retried with its original nonce after failure.
+    pub failed: bool,
     /// Unix time in milliseconds when this snapshot was created.
     pub sent_at_ms: i64,
     /// Whether a read receipt exists (meaningful for outgoing messages only).
@@ -370,6 +374,7 @@ pub fn message_info(message: &Message, read_outbox_max_id: i32) -> MessageInfo {
         date: date_timestamp(message),
         is_outgoing: message.outgoing(),
         sender: message.sender_id(),
+        reply_to: message.reply_to_message_id(),
         is_read: message_is_read(message, read_outbox_max_id),
     })
 }
@@ -392,6 +397,7 @@ struct SnapshotParts<'a> {
     date: i32,
     is_outgoing: bool,
     sender: Option<PeerId>,
+    reply_to: Option<i32>,
     is_read: bool,
 }
 
@@ -406,6 +412,7 @@ fn message_snapshot(parts: SnapshotParts<'_>) -> MessageInfo {
         date,
         is_outgoing,
         sender,
+        reply_to,
         is_read,
     } = parts;
     let media_path = media.as_ref().and_then(|reference| {
@@ -421,6 +428,8 @@ fn message_snapshot(parts: SnapshotParts<'_>) -> MessageInfo {
         date_label: date_format::format_date(date),
         id,
         random_id: 0,
+        reply_to,
+        failed: false,
         sent_at_ms: chrono::Utc::now().timestamp_millis(),
         is_read,
         media,
@@ -430,8 +439,7 @@ fn message_snapshot(parts: SnapshotParts<'_>) -> MessageInfo {
 
 /// Build the optimistic bubble shown before the server answers.
 ///
-/// `random_id` is our local nonce; grammers generates and resolves its own
-/// wire random id, so the nonce is used only to match the accepted copy.
+/// The same `random_id` identifies the row and the actual Telegram request.
 pub fn optimistic_message(text: &str, random_id: i64) -> MessageInfo {
     let now = chrono::Utc::now();
     let date = now.timestamp() as i32;
@@ -445,29 +453,13 @@ pub fn optimistic_message(text: &str, random_id: i64) -> MessageInfo {
         date_label: date_format::format_date(date),
         id: -(magnitude as i32),
         random_id,
+        reply_to: None,
+        failed: false,
         sent_at_ms: now.timestamp_millis(),
         is_read: false,
         media: None,
         media_path: None,
     }
-}
-
-/// Send a plain-text message and return the accepted server message.
-///
-/// # Errors
-///
-/// Returns an error when the MTProto request fails.
-pub async fn send_text(
-    client: &Client,
-    peer: &PeerRef,
-    text: &str,
-    read_outbox_max_id: i32,
-) -> Result<MessageInfo> {
-    let sent = client
-        .send_message(*peer, text)
-        .await
-        .context("send message")?;
-    Ok(message_info(&sent, read_outbox_max_id))
 }
 
 /// Read the unread counter out of the raw dialog entry.
@@ -679,6 +671,7 @@ mod tests {
             date: 1,
             is_outgoing: false,
             sender: None,
+            reply_to: None,
             is_read: true,
         });
         assert_eq!(snapshot.text, "bold text");

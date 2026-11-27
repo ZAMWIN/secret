@@ -23,6 +23,8 @@ export struct ChatMessage {
     sender-key: string,
     timestamp: int,
     grouped: bool,
+    failed: bool,
+    reply-to: int,
 }
 
 export struct SearchResultItem {
@@ -115,6 +117,13 @@ export component AppWindow inherits Window {
     in-out property <[FolderItem]> folders: [];
     in-out property <int> selected: -1;
     in-out property <string> draft: "";
+    in-out property <string> suspended-draft: "";
+    in-out property <int> jump-message-id: 0;
+    private property <int> jump-request: 0;
+    public function jump-to-message(id: int) {
+        root.jump-message-id = id;
+        root.jump-request += 1;
+    }
     in-out property <bool> lightbox-open: false;
     in-out property <int> lightbox-msg-id: 0;
     in-out property <image> lightbox-image;
@@ -132,11 +141,15 @@ export component AppWindow inherits Window {
     callback submit_password(string);
     callback back();
     callback pick_dialog(int);
-    callback send_message(string, int, int);
+    callback send_message(string, string, int, int);
+    callback draft_edited(string, string);
+    callback edit_latest(string);
+    callback failed_send_action(string, int, bool);
     callback pick_folder(int);
 
     // The feed model belongs to the active chat, independently of sidebar order.
     in-out property <string> feed-chat: "";
+    in property <string> typing-chat: "";
     in-out property <[ChatMessage]> feed-messages: [];
     in-out property <length> feed-scroll: 0px;
     out property <length> feed-content-height: root.feed-messages.length == 0 ? 0px : feed-end.y - root.feed-spacing + root.feed-padding;
@@ -512,6 +525,14 @@ export component AppWindow inherits Window {
                                 for msg[index] in root.feed-messages : VerticalLayout {
                                     spacing: 4px;
                                     padding-top: index > 0 && !msg.grouped ? 4px : 0px;
+                                    property <int> jump: msg.id == root.jump-message-id ? root.jump-request : 0;
+                                    changed jump => {
+                                        if self.jump > 0 {
+                                            root.feed-anchor-id = 0;
+                                            root.feed-follow-end = false;
+                                            root.feed-scroll = clamp(-self.y, root.feed-bottom-offset, 0px);
+                                        }
+                                    }
                                     property <length> row-edge: self.y + self.height + root.feed-padding;
                                     property <length> tail-edge: index == root.feed-messages.length - 1 ? self.row-edge : 0px;
                                     function remember-tail() {
@@ -552,11 +573,22 @@ export component AppWindow inherits Window {
                                     ContextMenuArea {
                                         Menu {
                                             MenuItem {
+                                                title: "Retry send";
+                                                enabled: msg.failed;
+                                                activated => { root.failed_send_action(root.feed-chat, msg.id, true); }
+                                            }
+                                            MenuItem {
+                                                title: "Dismiss failed send";
+                                                enabled: msg.failed;
+                                                activated => { root.failed_send_action(root.feed-chat, msg.id, false); }
+                                            }
+                                            MenuItem {
                                                 title: "Copy";
                                                 activated => { root.message_action("copy", msg.id); }
                                             }
                                             MenuItem {
                                                 title: "Reply";
+                                                enabled: msg.id > 0;
                                                 activated => { root.message_action("reply", msg.id); }
                                             }
                                             MenuItem {
@@ -576,7 +608,7 @@ export component AppWindow inherits Window {
                                         property <length> max-bubble-width: min(560px, message-line.width * 0.7);
                                         width: msg.has-media
                                             ? min(msg.is-sticker ? 144px : 324px, self.max-bubble-width)
-                                            : min(max(msg-body.preferred-width, metadata.preferred-width) + 16px, self.max-bubble-width);
+                                            : min(max(msg-body.preferred-width, metadata.preferred-width, msg.reply-to > 0 ? 72px : 0px) + 16px, self.max-bubble-width);
                                         min-height: 36px;
                                         horizontal-stretch: 0;
                                         background: msg.is-outgoing ? TelegramTheme.outgoing : TelegramTheme.incoming;
@@ -587,6 +619,10 @@ export component AppWindow inherits Window {
                                         VerticalLayout {
                                             padding: 8px;
                                             spacing: 4px;
+                                            if msg.reply-to > 0 : GhostButton {
+                                                label: "Reply ↑";
+                                                clicked => { root.jump-to-message(msg.reply-to); }
+                                            }
                                             if msg.has-media : Rectangle {
                                                 // Reserve the same space before and after decoding.
                                                 height: msg.is-sticker ? 120px : 200px;
@@ -630,8 +666,8 @@ export component AppWindow inherits Window {
                                                     font-size: 10px * TelegramTheme.font-scale;
                                                 }
                                                 if msg.is-outgoing : Text {
-                                                    text: msg.is-read ? "✓✓" : "✓";
-                                                    color: msg.is-read ? TelegramTheme.accent : TelegramTheme.secondary;
+                                                    text: msg.failed ? "Failed" : msg.id < 0 ? "Sending…" : msg.is-read ? "✓✓" : "✓";
+                                                    color: msg.is-read || msg.failed ? TelegramTheme.accent : TelegramTheme.secondary;
                                                     font-size: 11px * TelegramTheme.font-scale;
                                                 }
                                             }
@@ -704,19 +740,55 @@ export component AppWindow inherits Window {
                             width: 44px;
                             clicked => { root.pick_attachment(); }
                         }
-                        DarkInput {
+                        composer := DarkInput {
                             horizontal-stretch: 1;
                             value <=> root.draft;
                             placeholder: root.editing-id > 0 ? "Edit message" : "Message";
                             multiline: true;
                             focus-request: root.focus-request;
                             unfocus-request: root.unfocus-request;
-                            accepted(text) => { root.send_message(text, root.reply-to-id, root.editing-id); }
+                            accepted(text) => { root.send_message(root.feed-chat, text, root.reply-to-id, root.editing-id); }
+                            edited(text) => {
+                                if root.editing-id == 0 { root.draft_edited(root.feed-chat, text); }
+                            }
+                            if root.selected >= 0 && !root.typing-chat.is-empty && root.typing-chat == root.feed-chat : Text {
+                                text: "typing…";
+                                color: TelegramTheme.accent;
+                                font-size: 11px * TelegramTheme.font-scale;
+                                vertical-alignment: center;
+                            }
+                            empty-up => {
+                                if root.editing-id == 0 && root.reply-to-id == 0 { root.edit_latest(root.feed-chat); }
+                            }
+                        }
+                        emoji-button := GhostButton {
+                            label: "☺";
+                            width: 38px;
+                            clicked => { emoji-picker.show(); }
+                            emoji-picker := PopupWindow {
+                                y: -50px;
+                                width: 230px;
+                                height: 48px;
+                                Rectangle {
+                                    background: TelegramTheme.sidebar;
+                                    HorizontalLayout {
+                                        padding: 4px;
+                                        spacing: 3px;
+                                        for emoji in ["😀", "😂", "❤️", "👍", "🎉"] : GhostButton {
+                                            label: emoji;
+                                            clicked => {
+                                                composer.insert-emoji(emoji);
+                                                emoji-picker.close();
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                         GhostButton {
                             label: root.editing-id > 0 ? "Save" : "Send";
                             width: 72px;
-                            clicked => { root.send_message(root.draft, root.reply-to-id, root.editing-id); }
+                            clicked => { root.send_message(root.feed-chat, root.draft, root.reply-to-id, root.editing-id); }
                         }
                     }
                 }

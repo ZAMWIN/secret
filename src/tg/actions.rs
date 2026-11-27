@@ -8,7 +8,7 @@ use std::path::Path;
 use anyhow::{Context as _, Result};
 use grammers_client::message::InputMessage;
 use grammers_client::session::types::PeerRef;
-use grammers_client::Client;
+use grammers_client::{tl, Client};
 
 use super::client::message_info;
 use super::MessageInfo;
@@ -46,27 +46,6 @@ pub async fn send_file(client: &Client, peer: &PeerRef, path: &Path) -> Result<M
         .send_message(*peer, input)
         .await
         .context("send attachment")?;
-    Ok(message_info(&sent, 0))
-}
-
-/// Send a text message as a reply to an existing message.
-///
-/// # Errors
-///
-/// Returns an error when Telegram refuses the message or reply target.
-pub async fn send_reply(
-    client: &Client,
-    peer: &PeerRef,
-    text: &str,
-    reply_to: i32,
-) -> Result<MessageInfo> {
-    let sent = client
-        .send_message(
-            *peer,
-            InputMessage::new().text(text).reply_to(Some(reply_to)),
-        )
-        .await
-        .context("send reply")?;
     Ok(message_info(&sent, 0))
 }
 
@@ -109,6 +88,18 @@ pub async fn delete_messages(client: &Client, peer: &PeerRef, ids: &[i32]) -> Re
 pub async fn mark_as_read(client: &Client, peer: &PeerRef) -> Result<()> {
     client.mark_as_read(*peer).await.context("mark as read")?;
     Ok(())
+}
+
+/// Publish one composer activity notification; the worker throttles calls.
+pub async fn send_typing(client: &Client, peer: PeerRef) {
+    let request = tl::functions::messages::SetTyping {
+        peer: peer.into(),
+        top_msg_id: None,
+        action: tl::enums::SendMessageAction::SendMessageTypingAction,
+    };
+    if let Err(err) = client.invoke(&request).await {
+        tracing::debug!(error = %err, "typing notification failed");
+    }
 }
 
 #[cfg(test)]

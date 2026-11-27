@@ -12,7 +12,6 @@ use tokio::sync::{mpsc::UnboundedSender, RwLock};
 use crate::tg::actions;
 use crate::tg::client::{
     chat_key, get_history, get_profile, list_dialogs, list_folders, new_dialog_iter,
-    optimistic_message, send_text as tg_send_text,
 };
 use crate::tg::local_index::LocalIndex;
 use crate::tg::search as tg_search;
@@ -20,6 +19,7 @@ use crate::tg::{downloader, Client, DialogInfo, FolderInfo, MessageInfo, PeerId}
 use crate::ui::AppEvent;
 use crate::utils::text_parser;
 
+use super::drafts::Drafts;
 use super::{
     status_error, AppState, DialogDelta, MediaResult, MessageChange, ALL_FOLDER_ID, DIALOG_LIMIT,
     HISTORY_LIMIT,
@@ -94,7 +94,7 @@ async fn download_message(
 
 /// Index loaded messages in a blocking task, off the UI and tokio workers.
 pub(super) async fn index_messages(
-    state: &Arc<RwLock<AppState>>,
+    state: &RwLock<AppState>,
     peer: PeerId,
     messages: Vec<MessageInfo>,
 ) {
@@ -250,6 +250,7 @@ pub(super) async fn load_history(
     state: &Arc<RwLock<AppState>>,
     events: &UnboundedSender<AppEvent>,
     media: &UnboundedSender<MediaResult>,
+    drafts: &Drafts,
 ) {
     let Some(dialog) = state.read().await.dialog(index).cloned() else {
         return;
@@ -271,16 +272,19 @@ pub(super) async fn load_history(
     )
     .await
     {
-        Ok(history) => {
+        Ok(mut history) => {
             let count = history.messages.len();
+            let indexed = history.messages.clone();
             // Cache and channel each own their snapshot; no shared pointer needed.
             {
                 let mut guard = state.write().await;
                 guard.media_tasks.abort_all();
+                history
+                    .messages
+                    .extend(guard.outbox.messages(dialog.peer.id).cloned());
                 guard.set_open(index, dialog.peer.id, history.messages.clone());
                 guard.history_exhausted = count < HISTORY_LIMIT;
             }
-            let indexed = history.messages.clone();
             let _ = events.send(AppEvent::LightboxClose);
             let _ = events.send(AppEvent::Selected(index as i32));
             let _ = events.send(AppEvent::History {
@@ -288,6 +292,7 @@ pub(super) async fn load_history(
                 messages: history.messages,
                 unread: dialog.unread_count,
                 more: count == HISTORY_LIMIT,
+                draft: drafts.text(&chat_key(dialog.peer.id)).to_owned(),
             });
             queue_downloads(state, &client, dialog.peer.id, history.downloads, media).await;
             let _ = events.send(AppEvent::Status(format!("Loaded {count} messages")));
@@ -301,7 +306,7 @@ pub(super) async fn load_history(
 }
 
 /// Translate a cached message change into the smallest set of UI events.
-fn emit_message_change(
+pub(super) fn emit_message_change(
     events: &UnboundedSender<AppEvent>,
     index: usize,
     delta: DialogDelta,
@@ -336,96 +341,58 @@ fn emit_message_change(
     }
 }
 
-/// Send, reply to, or edit the message submitted from the composer.
-///
-/// The optimistic bubble is matched to its server copy by `random_id`, so no
-/// history refetch is needed on success.
-pub(super) async fn send_text(
+/// Apply an edit to the open message and keep its local search entry current.
+pub(super) async fn edit_text(
     index: Option<usize>,
     text: &str,
-    reply_to: Option<i32>,
-    edit_id: Option<i32>,
+    msg_id: i32,
     state: &Arc<RwLock<AppState>>,
     events: &UnboundedSender<AppEvent>,
-) {
-    let _ = events.send(AppEvent::ClearDraft);
-
+) -> bool {
     let Some(index) = index else {
         status_error("select a chat before sending", events);
-        return;
+        return false;
     };
     let body = text.trim();
     if body.is_empty() {
-        return;
+        return false;
     }
-    let Some((peer_ref, peer, read_outbox_max_id)) = state
+    let Some((peer_ref, peer)) = state
         .read()
         .await
         .dialog(index)
-        .map(|dialog| (dialog.peer, dialog.peer.id, dialog.read_outbox_max_id))
+        .map(|dialog| (dialog.peer, dialog.peer.id))
     else {
         status_error("selected chat is unavailable", events);
-        return;
+        return false;
     };
     let Some(client) = state.read().await.client() else {
         status_error("no active Telegram session", events);
-        return;
+        return false;
     };
 
-    if let Some(msg_id) = edit_id {
-        let _ = events.send(AppEvent::Status("Editing...".into()));
-        match actions::edit_message(&client, &peer_ref, msg_id, body).await {
-            Ok(()) => {
-                let rich_text = text_parser::format_markdown(body, &[]);
-                let edited = state
-                    .write()
-                    .await
-                    .edit_cached(peer, msg_id, body.into(), rich_text);
-                if let Some((row, message)) = edited {
-                    let _ = events.send(AppEvent::ReplaceMessage {
-                        index,
-                        row,
-                        message: message.clone(),
-                    });
-                    index_messages(state, peer, vec![message]).await;
-                }
-                let _ = events.send(AppEvent::Status("Message edited".into()));
-                let _ = events.send(AppEvent::ComposerModeClear);
+    let _ = events.send(AppEvent::Status("Editing...".into()));
+    match actions::edit_message(&client, &peer_ref, msg_id, body).await {
+        Ok(()) => {
+            let rich_text = text_parser::format_markdown(body, &[]);
+            let edited = state
+                .write()
+                .await
+                .edit_cached(peer, msg_id, body.into(), rich_text);
+            if let Some((row, message)) = edited {
+                let _ = events.send(AppEvent::ReplaceMessage {
+                    index,
+                    row,
+                    message: message.clone(),
+                });
+                index_messages(state, peer, vec![message]).await;
             }
-            Err(err) => status_error(err, events),
-        }
-        return;
-    }
-
-    let _ = events.send(AppEvent::Status("Sending...".into()));
-    let random_id = rand::random::<i64>();
-    let optimistic = optimistic_message(body, random_id);
-    if let Some((delta, change)) = state.write().await.apply_message(peer, &optimistic) {
-        emit_message_change(events, index, delta, change);
-    }
-
-    let result = match reply_to {
-        Some(target) => actions::send_reply(&client, &peer_ref, body, target).await,
-        None => tg_send_text(&client, &peer_ref, body, read_outbox_max_id).await,
-    };
-    match result {
-        Ok(mut accepted) => {
-            accepted.random_id = random_id;
-            if let Some((delta, change)) = state.write().await.apply_message(peer, &accepted) {
-                emit_message_change(events, index, delta, change);
-            }
-            index_messages(state, peer, vec![accepted]).await;
-            let _ = events.send(AppEvent::Status("Message sent".into()));
-            let _ = events.send(AppEvent::ComposerModeClear);
+            let _ = events.send(AppEvent::Status("Message edited".into()));
+            true
         }
         Err(err) => {
-            let mut guard = state.write().await;
-            if let (Some(row), Some(index)) =
-                (guard.remove_message(peer, random_id), guard.selected())
-            {
-                let _ = events.send(AppEvent::DeleteMessage { index, row });
-            }
             status_error(err, events);
+            false
         }
     }
 }
@@ -534,6 +501,15 @@ pub(super) fn reply_message(
         return;
     };
     let _ = events.send(AppEvent::ReplyTo { msg_id, preview });
+}
+
+/// Load an outgoing message's text into the composer for editing.
+pub(super) fn latest_editable(messages: &[MessageInfo]) -> Option<i32> {
+    messages
+        .iter()
+        .rev()
+        .find(|message| message.is_outgoing && message.id > 0 && !message.text.trim().is_empty())
+        .map(|message| message.id)
 }
 
 /// Load an outgoing message's text into the composer for editing.
@@ -677,6 +653,7 @@ pub(super) async fn pick_search_result(
     state: &Arc<RwLock<AppState>>,
     events: &UnboundedSender<AppEvent>,
     media: &UnboundedSender<MediaResult>,
+    drafts: &Drafts,
 ) {
     let Some(hit) = state.read().await.search_result(index).cloned() else {
         return;
@@ -703,7 +680,7 @@ pub(super) async fn pick_search_result(
     let _ = events.send(AppEvent::Dialogs(visible));
     let _ = events.send(AppEvent::SearchCleared);
     if let Some(index) = target {
-        load_history(index, state, events, media).await;
+        load_history(index, state, events, media, drafts).await;
     }
 }
 

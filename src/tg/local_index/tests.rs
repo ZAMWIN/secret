@@ -14,6 +14,8 @@ fn message(id: i32, text: &str) -> MessageInfo {
         date_label: String::new(),
         id,
         random_id: 0,
+        reply_to: None,
+        failed: false,
         sent_at_ms: 0,
         is_read: true,
         media: None,

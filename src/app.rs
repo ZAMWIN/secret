@@ -11,9 +11,12 @@ use grammers_client::client::DialogIter;
 use slint::{ComponentHandle as _, Timer, TimerMode};
 use tokio::sync::{mpsc, RwLock};
 
+mod drafts;
 mod history;
+mod outbox;
 mod requests;
 pub(crate) mod settings;
+mod typing;
 
 use crate::tg::auth::resolve_session_path;
 use crate::tg::local_index::LocalIndex;
@@ -31,8 +34,6 @@ const HISTORY_LIMIT: usize = 50;
 const LIVE_QUEUE_CAPACITY: usize = 64;
 /// One frame at ~60 fps: live snapshots reach Slint without busy-polling.
 const UI_POLL_INTERVAL: Duration = Duration::from_millis(16);
-/// How long an optimistic bubble may be matched to its server echo by text.
-const ECHO_WINDOW_MS: i64 = 5_000;
 
 /// Id of the implicit "All chats" folder, present in every Telegram client.
 pub const ALL_FOLDER_ID: i32 = 0;
@@ -136,6 +137,7 @@ pub struct AppState {
     selected_peer: Option<PeerId>,
     /// Messages shown in the open chat, appended to by live updates.
     messages: Vec<MessageInfo>,
+    outbox: outbox::Outbox,
     /// Whether older history has more pages to load.
     history_exhausted: bool,
     /// Global search hits, indexed by the sidebar result row.
@@ -431,16 +433,9 @@ impl AppState {
         let open_chat = self.selected_peer == Some(peer);
 
         let change = if open_chat {
-            let now = chrono::Utc::now().timestamp_millis();
             let existing = self.messages.iter().position(|cached| {
                 (message.id > 0 && cached.id == message.id)
                     || (message.random_id != 0 && cached.random_id == message.random_id)
-                    || (cached.id < 0
-                        && message.id > 0
-                        && cached.is_outgoing
-                        && message.is_outgoing
-                        && cached.text == message.text
-                        && now.saturating_sub(cached.sent_at_ms) <= ECHO_WINDOW_MS)
             });
             match existing {
                 Some(row) if self.messages[row] == *message => MessageChange::None,
@@ -581,7 +576,7 @@ pub async fn run(api_id: i32, api_hash: &str) -> Result<()> {
     let (media_tx, media_rx) = mpsc::unbounded_channel();
 
     let window = AppWindow::new().context("create main window")?;
-    ui::attach_callbacks(&window, action_tx);
+    ui::attach_callbacks(&window, action_tx.clone());
 
     let weak = window.as_weak();
     let timer = Timer::default();
@@ -603,7 +598,7 @@ pub async fn run(api_id: i32, api_hash: &str) -> Result<()> {
     let state = Arc::new(RwLock::new(AppState::default()));
     let shutdown_state = Arc::clone(&state);
     let worker_state = Arc::clone(&state);
-    let worker = tokio::spawn(async move {
+    let mut worker = tokio::spawn(async move {
         let channels = WorkerChannels {
             actions: action_rx,
             live: live_rx,
@@ -618,8 +613,14 @@ pub async fn run(api_id: i32, api_hash: &str) -> Result<()> {
     });
 
     let outcome = window.run().context("run slint event loop");
-    worker.abort();
-    let _ = worker.await;
+    let _ = action_tx.send(UserAction::Shutdown);
+    if tokio::time::timeout(Duration::from_secs(2), &mut worker)
+        .await
+        .is_err()
+    {
+        worker.abort();
+        let _ = worker.await;
+    }
     let updates = shutdown_state.write().await.updates_task.take();
     if let Some(handle) = updates {
         handle.abort();
@@ -642,6 +643,16 @@ async fn drive_login(
         events,
         media_tx,
     } = channels;
+    let draft_path = drafts::path()?;
+    let mut drafts = match drafts::Drafts::load(&draft_path).await {
+        Ok(drafts) => drafts,
+        Err(err) => {
+            tracing::warn!(error = %err, "could not load drafts");
+            drafts::Drafts::default()
+        }
+    };
+    let mut draft_flush = tokio::time::interval(Duration::from_millis(350));
+    draft_flush.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     match settings::Preferences::load().await {
         Ok(preferences) => {
             let _ = events.send(AppEvent::Preferences(preferences));
@@ -664,6 +675,9 @@ async fn drive_login(
     state.write().await.remember(Arc::clone(&auth));
     let mut older_page = tokio::task::JoinSet::new();
     let mut profile_task = tokio::task::JoinSet::new();
+    let mut sends = tokio::task::JoinSet::new();
+    let mut typing = typing::Typing::default();
+    let mut typing_jobs = tokio::task::JoinSet::new();
 
     match step {
         Some(AuthStep::LoggedIn) => {
@@ -677,6 +691,7 @@ async fn drive_login(
 
     loop {
         tokio::select! {
+        biased;
         action = actions.recv() => {
             let Some(action) = action else { break };
             match action {
@@ -723,15 +738,67 @@ async fn drive_login(
                     let _ = events.send(AppEvent::VimCursor(index as i32));
                     let _ = events.send(AppEvent::SearchCleared);
                     let _ = events.send(AppEvent::ChatSearchClear);
-                    requests::load_history(index, &state, &events, &media_tx).await;
+                    requests::load_history(index, &state, &events, &media_tx, &drafts).await;
+                }
+                UserAction::Shutdown => break,
+                UserAction::DraftEdited { chat, text } => {
+                    if !text.trim().is_empty() && typing_jobs.is_empty() {
+                        let guard = state.read().await;
+                        let target = guard.selected().and_then(|index| guard.dialog(index))
+                            .filter(|dialog| crate::tg::client::chat_key(dialog.peer.id) == chat);
+                        if let (Some(dialog), Some(client)) = (target, guard.client()) {
+                            if typing.should_send(tokio::time::Instant::now()) {
+                                let peer = dialog.peer;
+                                typing_jobs.spawn(async move { crate::tg::actions::send_typing(&client, peer).await });
+                            }
+                        }
+                    }
+                    drafts.set(chat, text);
                 }
                 UserAction::SendText {
+                    chat,
                     text,
                     reply_to,
                     edit_id,
                 } => {
-                    let index = state.read().await.selected();
-                    requests::send_text(index, &text, reply_to, edit_id, &state, &events).await;
+                    let submitted = if let Some(id) = edit_id {
+                        let index = {
+                            let guard = state.read().await;
+                            guard.selected().filter(|index| guard.dialog(*index).is_some_and(|dialog| {
+                                crate::tg::client::chat_key(dialog.peer.id) == chat
+                            }))
+                        };
+                        requests::edit_text(index, &text, id, &state, &events).await
+                    } else {
+                        let mut guard = state.write().await;
+                        let request = outbox::Text::New { body: &text, reply_to };
+                        match outbox::start(&chat, request, &mut guard, &events, &mut sends) {
+                            Ok(()) => true,
+                            Err(err) => { status_error(err, &events); false }
+                        }
+                    };
+                    if submitted {
+                        if edit_id.is_none() {
+                            drafts.clear_if_unchanged(chat.clone(), &text);
+                        }
+                        let _ = events.send(AppEvent::DraftSubmitted { chat, text, reply_to, edit_id });
+                    }
+                }
+                UserAction::RetrySend { chat, id } => {
+                    let mut guard = state.write().await;
+                    if let Err(err) = outbox::start(&chat, outbox::Text::Retry(id), &mut guard, &events, &mut sends) {
+                        status_error(err, &events);
+                    }
+                }
+                UserAction::DismissSend { chat, id } => {
+                    let mut guard = state.write().await;
+                    if let Some(peer) = guard.selected_peer.filter(|peer| crate::tg::client::chat_key(*peer) == chat) {
+                        if let Some(nonce) = guard.outbox.dismiss(peer, id) {
+                            if let (Some(row), Some(index)) = (guard.remove_message(peer, nonce), guard.selected()) {
+                                let _ = events.send(AppEvent::DeleteMessage { index, row });
+                            }
+                        }
+                    }
                 }
                 UserAction::PickAttachment => {
                     requests::pick_attachment(&state, &events).await;
@@ -744,6 +811,16 @@ async fn drive_login(
                     requests::delete_message(msg_id, &state, &events).await;
                 }
                 UserAction::EditMessage(msg_id) => requests::begin_edit(msg_id, &state, &events),
+                UserAction::EditLatest(chat) => {
+                    let target = {
+                        let guard = state.read().await;
+                        guard.selected_peer.filter(|peer| crate::tg::client::chat_key(*peer) == chat)
+                            .and_then(|_| requests::latest_editable(guard.messages()))
+                    };
+                    if let Some(id) = target {
+                        requests::begin_edit(id, &state, &events);
+                    }
+                }
                 UserAction::CancelComposerMode => {
                     let _ = events.send(AppEvent::ComposerModeClear);
                 }
@@ -763,6 +840,10 @@ async fn drive_login(
                     let _ = events.send(AppEvent::Screen(3));
                 }
                 UserAction::LogOut => {
+                    typing_jobs.shutdown().await;
+                    typing = typing::Typing::default();
+                    let _ = events.send(AppEvent::Typing(String::new()));
+                    sends.shutdown().await;
                     profile_task.shutdown().await;
                     older_page.shutdown().await;
                     let mut guard = state.write().await;
@@ -782,6 +863,10 @@ async fn drive_login(
                         tracing::debug!(error = %err, "sign out request failed");
                     }
                     *state.write().await = AppState::default();
+                    drafts.clear();
+                    if let Err(err) = drafts.save(&draft_path).await {
+                        status_error(err, &events);
+                    }
                     let same_session = session.as_ref().is_some_and(|s| Arc::ptr_eq(s, &auth));
                     if same_session { drop(auth); } else { close_session(auth).await; }
                     if let Some(session) = session { close_session(session).await; }
@@ -831,7 +916,7 @@ async fn drive_login(
                 }
                 UserAction::PickSearchResult(index) => {
                     older_page = tokio::task::JoinSet::new();
-                    requests::pick_search_result(index, &state, &events, &media_tx).await;
+                    requests::pick_search_result(index, &state, &events, &media_tx, &drafts).await;
                 }
                 UserAction::LocalSearch(query) => {
                     requests::local_search(&query, &state, &events).await;
@@ -859,7 +944,7 @@ async fn drive_login(
                     "enter" => {
                         older_page = tokio::task::JoinSet::new();
                         let index = state.read().await.vim_cursor;
-                        requests::load_history(index as usize, &state, &events, &media_tx).await;
+                        requests::load_history(index as usize, &state, &events, &media_tx, &drafts).await;
                     }
                     "i" => {
                         let _ = events.send(AppEvent::FocusComposer);
@@ -887,6 +972,21 @@ async fn drive_login(
                 }
             }
         }
+        Some(result) = sends.join_next() => {
+            match result {
+                Ok(result) => outbox::finish(result, &state, &events).await,
+                Err(err) => tracing::error!(error = %err, "text send job failed"),
+            }
+        }
+        _ = draft_flush.tick() => {
+            if let Err(err) = drafts.save(&draft_path).await {
+                tracing::warn!(error = %err, "could not save drafts");
+            }
+            if typing.expire(tokio::time::Instant::now()) {
+                let _ = events.send(AppEvent::Typing(String::new()));
+            }
+        }
+        Some(_) = typing_jobs.join_next() => {}
         Some(page) = older_page.join_next() => {
             match page {
                 Ok(page) => history::finish(page, &state, &events, &media_tx).await,
@@ -910,6 +1010,9 @@ async fn drive_login(
                     message,
                     download,
                 } => {
+                    if !message.is_outgoing && typing.cancel(peer) {
+                        let _ = events.send(AppEvent::Typing(String::new()));
+                    }
                     requests::handle_live_message(
                         peer, message, download, &state, &events, &media_tx,
                     )
@@ -918,6 +1021,19 @@ async fn drive_login(
                 // Edited/deleted updates carry no fields we cache. Never
                 // refetch dialogs here: that caused the request spam.
                 LiveEvent::DialogsChanged => {}
+                LiveEvent::MessageId { nonce, id } => {
+                    if id > 0 {
+                        outbox::finish((nonce, Ok(tg_rs::text_send::Acknowledgement { id, date: None })), &state, &events).await;
+                    }
+                }
+                LiveEvent::Typing { peer, active } => {
+                    if active && state.read().await.selected_peer == Some(peer) {
+                        typing.observe(peer, tokio::time::Instant::now());
+                        let _ = events.send(AppEvent::Typing(crate::tg::client::chat_key(peer)));
+                    } else if !active && typing.cancel(peer) {
+                        let _ = events.send(AppEvent::Typing(String::new()));
+                    }
+                }
                 LiveEvent::StreamFailed(err) => {
                     status_error(format!("updates: {err}"), &events);
                 }
@@ -941,6 +1057,7 @@ async fn drive_login(
 
         }
     }
+    drafts.save(&draft_path).await?;
     Ok(())
 }
 
@@ -1126,6 +1243,8 @@ mod tests {
             is_read: false,
             id,
             random_id,
+            reply_to: None,
+            failed: false,
             sent_at_ms,
             media: None,
             media_path: None,
@@ -1417,17 +1536,18 @@ mod tests {
     }
 
     #[test]
-    fn recent_outgoing_text_matches_without_random_id() {
+    fn identical_text_from_another_device_does_not_acknowledge_a_pending_send() {
         let mut state = AppState::default();
         state.set_dialogs(vec![dialog(1, "Alice")]);
         let peer = PeerId::user(1).expect("valid peer");
         let now = chrono::Utc::now().timestamp_millis();
-        state.set_open(0, peer, vec![message_at("hey", true, -5, 0, now)]);
+        state.set_open(0, peer, vec![message_at("hey", true, -5, 99, now)]);
         let accepted = message_at("hey", true, 77, 0, now);
 
         let (_, change) = state.apply_message(peer, &accepted).expect("cached dialog");
-        assert!(matches!(change, MessageChange::Replace { row: 0, .. }));
-        assert_eq!(state.messages().len(), 1);
+        assert!(matches!(change, MessageChange::Append(_)));
+        assert_eq!(state.messages()[0].random_id, 99);
+        assert_eq!(state.messages().len(), 2);
     }
 
     #[test]

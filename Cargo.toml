@@ -33,6 +33,7 @@ dirs = "5"
 slint = { version = "1", features = ["image-default-formats"] }
 # Local-time date labels; already present in the lockfile via other crates.
 chrono = "0.4"
+serde_json = "1"
 # Native file picker for attachments and clipboard access for message actions.
 rfd = "0.17"
 arboard = "3"
