@@ -9,7 +9,7 @@ use std::time::Duration;
 use anyhow::{Context as _, Result};
 use grammers_client::message::Message;
 use grammers_client::sender::UpdatesConfiguration;
-use grammers_client::session::types::PeerId;
+use grammers_client::session::types::{PeerId, PeerKind};
 pub use grammers_client::session::updates::UpdatesLike;
 use grammers_client::update::Update;
 use grammers_client::{tl, Client};
@@ -33,14 +33,42 @@ pub enum LiveEvent {
         /// Opaque grammers message kept for a background media download.
         download: Option<Box<Message>>,
     },
-    /// Dialog order or unread counters may have changed.
-    DialogsChanged,
+    MessageEdited {
+        peer: PeerId,
+        message: MessageInfo,
+    },
+    MessagesDeleted {
+        scope: DeleteScope,
+        ids: Vec<i32>,
+    },
     /// Telegram associated a local random ID with a server message ID.
-    MessageId { nonce: i64, id: i32 },
+    MessageId {
+        nonce: i64,
+        id: i32,
+    },
     /// Typing state for a chat, with expiry determined by the app worker.
-    Typing { peer: PeerId, active: bool },
+    Typing {
+        peer: PeerId,
+        active: bool,
+    },
     /// The stream failed; the caller will retry after [`RECONNECT_DELAY`].
     StreamFailed(String),
+}
+
+/// Channel message IDs are peer-scoped; other IDs are account-scoped.
+#[derive(Clone, Copy, Debug)]
+pub enum DeleteScope {
+    NonChannel,
+    Channel(PeerId),
+}
+
+impl DeleteScope {
+    pub fn matches(self, peer: PeerId) -> bool {
+        match self {
+            Self::NonChannel => peer.kind() != PeerKind::Channel,
+            Self::Channel(channel) => peer == channel,
+        }
+    }
 }
 
 /// Translate one grammers update into an application event.
@@ -60,7 +88,20 @@ pub fn classify(update: Update) -> Option<LiveEvent> {
                 download,
             })
         }
-        Update::MessageEdited(_) | Update::MessageDeleted(_) => Some(LiveEvent::DialogsChanged),
+        Update::MessageEdited(message) => Some(LiveEvent::MessageEdited {
+            peer: message.peer_id(),
+            message: message_info(&message, 0),
+        }),
+        Update::MessageDeleted(update) => {
+            let scope = match update.channel_id() {
+                Some(id) => DeleteScope::Channel(PeerId::channel(id)?),
+                None => DeleteScope::NonChannel,
+            };
+            Some(LiveEvent::MessagesDeleted {
+                scope,
+                ids: update.messages().to_vec(),
+            })
+        }
         other => match other.raw() {
             tl::enums::Update::MessageId(id) => Some(LiveEvent::MessageId {
                 nonce: id.random_id,
@@ -131,8 +172,15 @@ mod tests {
     #[test]
     fn live_events_travel_over_the_channel() {
         let (tx, rx) = mpsc::channel();
-        tx.send(LiveEvent::DialogsChanged).expect("send event");
-        assert!(matches!(rx.try_recv(), Ok(LiveEvent::DialogsChanged)));
+        tx.send(LiveEvent::MessagesDeleted {
+            scope: super::DeleteScope::NonChannel,
+            ids: vec![1],
+        })
+        .expect("send event");
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(LiveEvent::MessagesDeleted { .. })
+        ));
     }
 
     #[test]

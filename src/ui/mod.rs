@@ -154,13 +154,16 @@ pub enum AppEvent {
     /// Display the current size of the media cache.
     CacheSize(String),
     /// Replace the sidebar with global search results.
-    SearchResults(Vec<SearchHit>),
+    SearchResults(Vec<SearchHit>, bool),
+    SearchPending(bool),
     /// Return the sidebar to the normal dialog list.
     SearchCleared,
     /// Replace the chat feed with in-chat search results.
-    ChatSearch(Vec<MessageInfo>),
+    ChatSearch(Vec<MessageInfo>, bool),
+    ChatSearchPending(bool),
     /// Return the chat feed to the normal history.
     ChatSearchClear,
+    Historical(Option<i32>),
     /// The destination picker for a specific message and its source chat.
     ForwardTargets {
         chat: String,
@@ -227,7 +230,10 @@ pub enum UserAction {
         edit_id: Option<i32>,
     },
     /// Persist a user edit under the chat displayed when it was typed.
-    DraftEdited { chat: String, text: String },
+    DraftEdited {
+        chat: String,
+        text: String,
+    },
     /// Flush local changes and stop the worker when the window closes.
     Shutdown,
     /// The user picked a sidebar folder by filter id (`-1` = archive).
@@ -258,9 +264,15 @@ pub enum UserAction {
     /// Load the latest editable outgoing message into an empty composer.
     EditLatest(String),
     /// Resend a failed pending message using its existing nonce.
-    RetrySend { chat: String, id: i32 },
+    RetrySend {
+        chat: String,
+        id: i32,
+    },
     /// Remove a failed pending message locally.
-    DismissSend { chat: String, id: i32 },
+    DismissSend {
+        chat: String,
+        id: i32,
+    },
     /// The user cancelled an active reply or edit banner.
     CancelComposerMode,
     /// The feed was scrolled to its bottom and the chat can be marked read.
@@ -285,6 +297,12 @@ pub enum UserAction {
     LocalSearch(String),
     /// The chat header search box was cleared.
     ClearLocalSearch,
+    MoreGlobalSearch,
+    MoreChatSearch,
+    JumpSearch {
+        chat: String,
+        id: Option<i32>,
+    },
     /// A Vim navigation key was pressed outside text inputs.
     VimKey(String),
     /// The sidebar list was scrolled to its bottom.
@@ -493,6 +511,21 @@ pub fn attach_callbacks(
     let tx = actions.clone();
     window.on_clear_local_search(move || {
         let _ = tx.send(UserAction::ClearLocalSearch);
+    });
+    let tx = actions.clone();
+    window.on_more_global_search(move || {
+        let _ = tx.send(UserAction::MoreGlobalSearch);
+    });
+    let tx = actions.clone();
+    window.on_more_chat_search(move || {
+        let _ = tx.send(UserAction::MoreChatSearch);
+    });
+    let tx = actions.clone();
+    window.on_jump_search(move |chat, id| {
+        let _ = tx.send(UserAction::JumpSearch {
+            chat: chat.into(),
+            id: (id > 0).then_some(id),
+        });
     });
 
     let tx = actions.clone();
@@ -787,20 +820,46 @@ pub fn apply_event(window: &slint::Weak<AppWindow>, event: AppEvent) {
             window.set_vim_enabled(preferences.vim);
         }
         AppEvent::CacheSize(size) => window.set_cache_size(size.into()),
-        AppEvent::SearchResults(hits) => {
+        AppEvent::SearchResults(hits, more) => {
             window.set_search_active(true);
             window.set_search_results(map_search_hits(&hits));
+            window.set_more_global_hits(more);
+            window.set_global_search_pending(false);
+        }
+        AppEvent::SearchPending(pending) => {
+            window.set_search_results(map_search_hits(&[]));
+            window.set_search_active(pending);
+            window.set_global_search_pending(pending);
+            window.set_more_global_hits(false);
         }
         AppEvent::SearchCleared => {
             window.set_search_active(false);
+            window.set_more_global_hits(false);
+            window.set_search_results(map_search_hits(&[]));
             window.set_global_query("".into());
         }
-        AppEvent::ChatSearch(messages) => {
+        AppEvent::ChatSearch(messages, more) => {
             window.set_chat_results(map_messages(&messages));
             window.set_chat_search_active(true);
+            window.set_more_chat_hits(more);
+            window.set_chat_search_pending(false);
+        }
+        AppEvent::ChatSearchPending(pending) => {
+            window.set_chat_results(map_messages(&[]));
+            window.set_chat_search_active(pending);
+            window.set_chat_search_pending(pending);
+            window.set_more_chat_hits(false);
+        }
+        AppEvent::Historical(target) => {
+            window.set_historical(target.is_some());
+            if let Some(id) = target {
+                window.invoke_jump_to_message(id);
+            }
         }
         AppEvent::ChatSearchClear => {
             window.set_chat_search_active(false);
+            window.set_more_chat_hits(false);
+            window.set_chat_results(map_messages(&[]));
             window.set_chat_query("".into());
         }
         AppEvent::ForwardTargets { chat, id, targets } => {
@@ -1179,9 +1238,9 @@ mod tests {
             phone: String::new(),
             photo: None,
         });
-        let _event = AppEvent::SearchResults(Vec::new());
+        let _event = AppEvent::SearchResults(Vec::new(), false);
         let _event = AppEvent::SearchCleared;
-        let _event = AppEvent::ChatSearch(Vec::new());
+        let _event = AppEvent::ChatSearch(Vec::new(), false);
         let _event = AppEvent::ChatSearchClear;
         let _action = UserAction::OpenSettings;
         let _action = UserAction::CloseSettings;
@@ -1207,6 +1266,8 @@ mod tests {
                 id: PeerId::user(1).expect("valid user"),
                 auth: grammers_client::session::types::PeerAuth::default(),
             },
+            message_id: Some(1),
+            kind: Default::default(),
         };
         let model = map_search_hits(&[hit.clone(), hit]);
         let row = model.row_data(1).expect("second result");
@@ -1547,7 +1608,7 @@ mod tests {
 
         let markup = include_str!("../../ui/app.slint");
         assert!(
-            markup.contains("placeholder: \"Search messages\""),
+            markup.contains("placeholder: \"Search chats and messages\""),
             "sidebar search field must exist"
         );
         assert!(

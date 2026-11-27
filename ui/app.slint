@@ -185,9 +185,15 @@ export component AppWindow inherits Window {
     in-out property <bool> has-older: false;
     in-out property <string> global-query: "";
     in-out property <bool> search-active: false;
+    in property <bool> more-global-hits;
+    in property <bool> global-search-pending;
     in-out property <[SearchResultItem]> search-results: [];
     in-out property <string> chat-query: "";
     in-out property <bool> chat-search-active: false;
+    in property <bool> more-chat-hits;
+    in property <bool> chat-search-pending;
+    in property <bool> historical;
+    property <int> search-focus-request;
     in-out property <[ChatMessage]> chat-results: [];
     in-out property <string> profile-name: "";
     in-out property <string> profile-letter: "";
@@ -216,6 +222,9 @@ export component AppWindow inherits Window {
     callback pick_search_result(int);
     callback local_search(string);
     callback clear_local_search();
+    callback more_global_search();
+    callback more_chat_search();
+    callback jump_search(string, int);
 
     function request-dialog-page() {
         if root.has-more-dialogs && !root.dialogs-loading {
@@ -330,7 +339,7 @@ export component AppWindow inherits Window {
                             padding: 6px;
                             DarkInput {
                                 value <=> root.global-query;
-                                placeholder: "Search messages";
+                                placeholder: "Search chats and messages";
                                 edited(text) => { root.global_search(text); }
                             }
                         }
@@ -453,6 +462,15 @@ export component AppWindow inherits Window {
                             }
                         }
                     }
+                    if root.search-active && root.search-results.length == 0 : Text {
+                        text: root.global-search-pending ? "Searching…" : "No results";
+                        color: TelegramTheme.secondary;
+                        horizontal-alignment: center;
+                    }
+                    if root.search-active && root.more-global-hits : GhostButton {
+                        label: "More results";
+                        clicked => { root.more_global_search(); }
+                    }
                     if !root.search-active && root.has-more-dialogs : GhostButton {
                         label: root.dialogs-loading ? "Loading chats…" : "Load more chats";
                         clicked => { root.request-dialog-page(); }
@@ -493,6 +511,7 @@ export component AppWindow inherits Window {
                                 width: clamp(root.width * 0.22, 138px, 220px);
                                 height: 42px;
                                 value <=> root.chat-query;
+                                focus-request: root.search-focus-request;
                                 placeholder: "Search in chat";
                                 edited(text) => { root.local_search(text); }
                             }
@@ -525,7 +544,21 @@ export component AppWindow inherits Window {
                                     }
                                     Text { text: msg.time; color: TelegramTheme.secondary; font-size: 10px * TelegramTheme.font-scale; }
                                 }
+                                TouchArea { mouse-cursor: pointer; clicked => { root.jump_search(root.feed-chat, msg.id); } }
                             }
+                        }
+                        if root.chat-search-active && root.chat-results.length == 0 : Text {
+                            text: root.chat-search-pending ? "Searching…" : "No results";
+                            color: TelegramTheme.secondary;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                        if root.chat-search-active && root.more-chat-hits : GhostButton {
+                            x: parent.width - self.width - 12px;
+                            y: parent.height - self.height - 10px;
+                            width: 118px;
+                            label: "More results";
+                            clicked => { root.more_chat_search(); }
                         }
                         feed := ScrollView {
                             visible: !root.chat-search-active;
@@ -732,16 +765,20 @@ export component AppWindow inherits Window {
                             label: root.older-loading ? "Loading…" : "Load older messages";
                             clicked => { root.request-older-page(); }
                         }
-                        if root.selected >= 0 && !root.chat-search-active && root.feed-scroll > root.feed-bottom-offset + 48px : PrimaryButton {
+                        if root.selected >= 0 && !root.chat-search-active && (root.historical || root.feed-scroll > root.feed-bottom-offset + 48px) : PrimaryButton {
                             x: parent.width - self.width - 12px;
                             y: parent.height - self.height - 10px;
                             width: 118px;
                             label: "Jump to latest";
                             clicked => {
-                                root.feed-anchor-id = 0;
-                                root.feed-follow-end = true;
-                                root.feed-scroll = root.feed-bottom-offset;
-                                if !root.feed-chat.is-empty { root.feed_bottom_reached(root.feed-chat); }
+                                if root.historical {
+                                    root.jump_search(root.feed-chat, 0);
+                                } else {
+                                    root.feed-anchor-id = 0;
+                                    root.feed-follow-end = true;
+                                    root.feed-scroll = root.feed-bottom-offset;
+                                    if !root.feed-chat.is-empty { root.feed_bottom_reached(root.feed-chat); }
+                                }
                             }
                         }
                     }
@@ -992,6 +1029,9 @@ export component AppWindow inherits Window {
                 accept
             } else if root.screen != 3 {
                 reject
+            } else if root.selected >= 0 && ev.modifiers.control && (ev.text == "f" || ev.text == "F" || ev.text == "\u{0006}") {
+                root.search-focus-request += 1;
+                accept
             } else if root.vim-enabled && ev.text == "j" && !ev.modifiers.control && !ev.modifiers.meta {
                 root.vim_key("j");
                 accept

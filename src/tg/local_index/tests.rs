@@ -81,3 +81,38 @@ fn malformed_query_does_not_panic() {
         .expect("index");
     assert!(index.search(peer, "", 10).is_ok());
 }
+
+#[test]
+fn live_deletions_do_not_cross_channel_boundaries() {
+    use crate::tg::updates::DeleteScope;
+
+    let index = LocalIndex::new().expect("in-memory index");
+    let user = PeerId::user(1).expect("test peer");
+    let channel = PeerId::channel(1).expect("test channel");
+    for peer in [user, channel] {
+        index
+            .remember(peer, vec![message(7, "shared")])
+            .expect("index");
+    }
+    index
+        .remove_deleted(DeleteScope::NonChannel, &[7])
+        .expect("delete user message");
+    assert!(index
+        .search(user, "shared", 10)
+        .expect("user results")
+        .is_empty());
+    assert_eq!(
+        index
+            .search(channel, "shared", 10)
+            .expect("channel results")
+            .len(),
+        1
+    );
+    index
+        .remove_deleted(DeleteScope::Channel(channel), &[7])
+        .expect("delete channel message");
+    assert!(index
+        .search(channel, "shared", 10)
+        .expect("channel results")
+        .is_empty());
+}

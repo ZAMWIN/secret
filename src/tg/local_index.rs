@@ -119,6 +119,28 @@ impl LocalIndex {
         Ok(())
     }
 
+    /// Apply a protocol deletion without treating a channel ID as account-wide.
+    pub fn remove_deleted(&self, scope: super::updates::DeleteScope, ids: &[i32]) -> Result<()> {
+        let mut data = self
+            .data
+            .lock()
+            .map_err(|_| anyhow!("local index lock poisoned"))?;
+        let LocalData { writer, messages } = &mut *data;
+        let mut changed = false;
+        for (peer, message) in messages
+            .iter()
+            .filter(|(peer, message)| scope.matches(*peer) && ids.contains(&message.id))
+        {
+            writer.delete_term(self.key(*peer, message.id));
+            changed = true;
+        }
+        if changed {
+            writer.commit().context("commit live index removal")?;
+            messages.retain(|(peer, message)| !(scope.matches(*peer) && ids.contains(&message.id)));
+        }
+        Ok(())
+    }
+
     /// Return matching snapshots from the requested chat, best match first.
     pub fn search(&self, peer: PeerId, query: &str, limit: usize) -> Result<Vec<MessageInfo>> {
         let data = self

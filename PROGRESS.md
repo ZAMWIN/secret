@@ -8,3 +8,4 @@
 - 2026-11-28 02:05 +04:00 — S3 `95a90d2`: measured width and wrapping, sender grouping, unread boundary, anchored history prepend and jump to latest. Gates passed: 136 default / 144 all-feature tests; live history smoke Manual-pending.
 - 2026-11-28 02:12 +04:00 — S4 `fffb9dc`: desktop nonce send/retry/dismiss, persistent drafts, composer shortcuts, cached reply jumps, typing and quick emoji. Gates passed: 141 default / 148 all-feature tests; live composer smoke Manual-pending.
 - 2026-11-28 02:16 +04:00 — S5 `d12ed93`: stable message/dialog menu targets, outgoing delete confirmation, forward picker, and read/pin/archive actions. Gates passed: 142 default / 149 all-feature tests; live menu workflows Manual-pending.
+- 2026-11-28 — S6 `8ad9c87`: Telegram folder rules, server pin order, archive and loaded-dialog unread totals in rail, title and taskbar. Gates passed: 145 default / 152 all-feature tests; Windows shell overlay and live folder behavior Manual-pending.

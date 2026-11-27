@@ -17,6 +17,7 @@ mod history;
 mod organization;
 mod outbox;
 mod requests;
+mod search;
 pub(crate) mod settings;
 mod typing;
 
@@ -149,6 +150,7 @@ pub struct AppState {
     search_results: Vec<SearchHit>,
     /// Query that produced [`Self::search_results`], used to debounce edits.
     search_query: String,
+    historical: bool,
     /// Offline full-text index, created on first use.
     local_index: Option<Arc<LocalIndex>>,
     /// Current row of the j/k navigation cursor.
@@ -403,6 +405,7 @@ impl AppState {
 
     /// Forget the open chat when it is filtered out of the current folder.
     fn close_chat(&mut self) {
+        self.historical = false;
         self.selected = None;
         self.selected_peer = None;
         self.trim_messages(CACHED_CHAT_TAIL);
@@ -410,6 +413,7 @@ impl AppState {
 
     /// Record the chat that was just opened and its loaded history.
     fn set_open(&mut self, index: usize, peer: PeerId, messages: Vec<MessageInfo>) {
+        self.historical = false;
         self.selected = Some(index);
         self.selected_peer = Some(peer);
         self.messages = messages;
@@ -430,7 +434,7 @@ impl AppState {
         let visible_from = self.visible_dialogs().position(|d| d.peer.id == peer);
         let open_chat = self.selected_peer == Some(peer);
 
-        let change = if open_chat {
+        let change = if open_chat && !self.historical {
             let existing = self.messages.iter().position(|cached| {
                 (message.id > 0 && cached.id == message.id)
                     || (message.random_id != 0 && cached.random_id == message.random_id)
@@ -455,12 +459,13 @@ impl AppState {
 
         let preview = message.text.clone();
         let old_unread = self.dialogs[from].unread_count;
-        let unread =
-            if message.is_outgoing || (open_chat && !matches!(change, MessageChange::Append(_))) {
-                self.dialogs[from].unread_count
-            } else {
-                self.dialogs[from].unread_count.saturating_add(1)
-            };
+        let unread = if message.is_outgoing
+            || (open_chat && !self.historical && !matches!(change, MessageChange::Append(_)))
+        {
+            self.dialogs[from].unread_count
+        } else {
+            self.dialogs[from].unread_count.saturating_add(1)
+        };
         self.dialogs[from].preview = preview.clone();
         self.dialogs[from].unread_count = unread;
         self.unread_dirty |= old_unread != unread;
@@ -681,6 +686,7 @@ async fn drive_login(
     let mut sends = tokio::task::JoinSet::new();
     let mut typing = typing::Typing::default();
     let mut typing_jobs = tokio::task::JoinSet::new();
+    let mut search = search::Search::default();
 
     match step {
         Some(AuthStep::LoggedIn) => {
@@ -737,6 +743,7 @@ async fn drive_login(
                     let _ = events.send(AppEvent::Status("Enter your phone number".into()));
                 }
                 UserAction::PickDialog(index) => {
+                    search.clear_chat();
                     older_page = tokio::task::JoinSet::new();
                     state.write().await.vim_cursor = index as i32;
                     let _ = events.send(AppEvent::VimCursor(index as i32));
@@ -849,7 +856,9 @@ async fn drive_login(
                     let _ = events.send(AppEvent::ComposerModeClear);
                 }
                 UserAction::MarkRead(chat) => {
-                    requests::mark_read(chat, &state, &events).await;
+                    if !state.read().await.historical {
+                        requests::mark_read(chat, &state, &events).await;
+                    }
                 }
                 UserAction::OpenSettings => {
                     let _ = events.send(AppEvent::Screen(4));
@@ -864,6 +873,8 @@ async fn drive_login(
                     let _ = events.send(AppEvent::Screen(3));
                 }
                 UserAction::LogOut => {
+                    search.clear_chat();
+                    search.clear_global();
                     typing_jobs.shutdown().await;
                     typing = typing::Typing::default();
                     let _ = events.send(AppEvent::Typing(String::new()));
@@ -937,17 +948,50 @@ async fn drive_login(
                     }
                 }
                 UserAction::SearchGlobal(query) => {
-                    requests::search_global(&query, &state, &events).await;
+                    search.clear_global();
+                    let query = query.trim().to_owned();
+                    let mut guard = state.write().await;
+                    guard.set_search_results(query.clone(), Vec::new());
+                    let _ = events.send(AppEvent::SearchPending(query.chars().count() >= 2));
+                    if query.chars().count() >= 2 {
+                        if let Some(client) = guard.client() {
+                            search.start_global(client, query);
+                        }
+                    }
                 }
                 UserAction::PickSearchResult(index) => {
+                    search.clear_chat();
+                    search.clear_global();
                     older_page = tokio::task::JoinSet::new();
                     requests::pick_search_result(index, &state, &events, &media_tx, &drafts).await;
                 }
                 UserAction::LocalSearch(query) => {
-                    requests::local_search(&query, &state, &events).await;
+                    search.clear_chat();
+                    let query = query.trim().to_owned();
+                    let _ = events.send(AppEvent::ChatSearchPending(!query.is_empty()));
+                    let guard = state.read().await;
+                    if !query.is_empty() {
+                        if let Some((client, dialog)) = guard.client().zip(guard.selected().and_then(|index| guard.dialog(index))) {
+                            search.start_chat(dialog.peer, client, guard.local_index.clone(), query);
+                        }
+                    }
                 }
                 UserAction::ClearLocalSearch => {
+                    search.clear_chat();
                     let _ = events.send(AppEvent::ChatSearchClear);
+                }
+                UserAction::MoreGlobalSearch => search.more_global(),
+                UserAction::MoreChatSearch => search.more_chat(state.read().await.selected_peer),
+                UserAction::JumpSearch { chat, id } => {
+                    let selected = {
+                        let guard = state.read().await;
+                        guard.selected().filter(|&index| guard.dialog(index).is_some_and(|dialog| crate::tg::client::chat_key(dialog.peer.id) == chat))
+                    };
+                    if let Some(index) = selected {
+                        search.clear_chat();
+                        older_page = tokio::task::JoinSet::new();
+                        requests::load_history_at(index, id, &state, &events, &media_tx, &drafts).await;
+                    }
                 }
                 UserAction::LoadMoreDialogs => {
                     requests::load_more_dialogs(&state, &events).await;
@@ -967,6 +1011,7 @@ async fn drive_login(
                         let _ = events.send(AppEvent::VimCursor(next));
                     }
                     "enter" => {
+                        search.clear_chat();
                         older_page = tokio::task::JoinSet::new();
                         let index = state.read().await.vim_cursor;
                         requests::load_history(index as usize, &state, &events, &media_tx, &drafts).await;
@@ -975,6 +1020,9 @@ async fn drive_login(
                         let _ = events.send(AppEvent::FocusComposer);
                     }
                     "escape" => {
+                        search.clear_chat();
+                        search.clear_global();
+                        state.write().await.set_search_results(String::new(), Vec::new());
                         let _ = events.send(AppEvent::ChatSearchClear);
                         let _ = events.send(AppEvent::SearchCleared);
                         let _ = events.send(AppEvent::ComposerModeClear);
@@ -986,6 +1034,8 @@ async fn drive_login(
                 UserAction::PickFolder(id) => {
                     requests::select_folder(id, &state, &events).await;
                     if state.read().await.selected_peer.is_none() {
+                        search.clear_chat();
+                        let _ = events.send(AppEvent::ChatSearchClear);
                         older_page = tokio::task::JoinSet::new();
                     }
                 }
@@ -1001,6 +1051,42 @@ async fn drive_login(
             match result {
                 Ok(result) => outbox::finish(result, &state, &events).await,
                 Err(err) => tracing::error!(error = %err, "text send job failed"),
+            }
+        }
+        Some(result) = search.global.join_next() => {
+            match result {
+                Ok(Ok(page)) => {
+                    let (items, more) = search.finish_global(page);
+                    let mut guard = state.write().await;
+                    let more = search::append_global(&mut guard.search_results, items, more);
+                    let _ = events.send(AppEvent::SearchResults(guard.search_results.clone(), more));
+                }
+                error => {
+                    let hits = state.read().await.search_results.clone();
+                    let _ = events.send(AppEvent::SearchResults(hits, false));
+                    match error {
+                        Ok(Err(err)) => status_error(err, &events),
+                        Err(err) => status_error(err, &events),
+                        Ok(Ok(_)) => {}
+                    }
+                }
+            }
+        }
+        Some(result) = search.chat.join_next() => {
+            match result {
+                Ok(Ok((peer, page))) if state.read().await.selected_peer == Some(peer) => {
+                    let (items, more) = search.finish_chat(peer, page);
+                    let _ = events.send(AppEvent::ChatSearch(items, more));
+                }
+                Ok(Ok(_)) => {}
+                Ok(Err(err)) => {
+                    let _ = events.send(AppEvent::ChatSearch(search.chat_results().to_vec(), false));
+                    status_error(err, &events);
+                }
+                Err(err) => {
+                    let _ = events.send(AppEvent::ChatSearch(search.chat_results().to_vec(), false));
+                    status_error(err, &events);
+                }
             }
         }
         _ = draft_flush.tick() => {
@@ -1043,9 +1129,14 @@ async fn drive_login(
                     )
                     .await;
                 }
-                // Edited/deleted updates carry no fields we cache. Never
-                // refetch dialogs here: that caused the request spam.
-                LiveEvent::DialogsChanged => {}
+                LiveEvent::MessageEdited { peer, message } => {
+                    requests::apply_live_edit(peer, message, &state, &events).await;
+                    search.refresh_chat(&state, &events).await;
+                }
+                LiveEvent::MessagesDeleted { scope, ids } => {
+                    requests::apply_live_deletion(scope, ids, &state, &events).await;
+                    search.refresh_chat(&state, &events).await;
+                }
                 LiveEvent::MessageId { nonce, id } => {
                     if id > 0 {
                         outbox::finish((nonce, Ok(tg_rs::text_send::Acknowledgement { id, date: None })), &state, &events).await;
@@ -1650,6 +1741,8 @@ mod tests {
                 id: PeerId::user(42).expect("valid user"),
                 auth: grammers_client::session::types::PeerAuth::default(),
             },
+            message_id: Some(1),
+            kind: Default::default(),
         };
         state.set_search_results("he".into(), vec![hit]);
         assert_eq!(state.search_query, "he");

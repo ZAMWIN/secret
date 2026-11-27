@@ -14,7 +14,6 @@ use crate::tg::client::{
     chat_key, get_history, get_profile, list_dialogs, list_folders, new_dialog_iter,
 };
 use crate::tg::local_index::LocalIndex;
-use crate::tg::search as tg_search;
 use crate::tg::{downloader, Client, DialogInfo, FolderInfo, MessageInfo, PeerId};
 use crate::ui::AppEvent;
 use crate::utils::text_parser;
@@ -257,6 +256,17 @@ pub(super) async fn load_history(
     media: &UnboundedSender<MediaResult>,
     drafts: &Drafts,
 ) {
+    load_history_at(index, None, state, events, media, drafts).await;
+}
+
+pub(super) async fn load_history_at(
+    index: usize,
+    target: Option<i32>,
+    state: &Arc<RwLock<AppState>>,
+    events: &UnboundedSender<AppEvent>,
+    media: &UnboundedSender<MediaResult>,
+    drafts: &Drafts,
+) {
     let Some(dialog) = state.read().await.dialog(index).cloned() else {
         return;
     };
@@ -273,21 +283,28 @@ pub(super) async fn load_history(
         &dialog.peer,
         dialog.read_outbox_max_id,
         HISTORY_LIMIT,
-        None,
+        target.map(|id| id.saturating_add(1)),
     )
     .await
     {
         Ok(mut history) => {
+            if target.is_some_and(|id| !history.messages.iter().any(|message| message.id == id)) {
+                status_error("message is no longer available", events);
+                return;
+            }
             let count = history.messages.len();
             let indexed = history.messages.clone();
             // Cache and channel each own their snapshot; no shared pointer needed.
             {
                 let mut guard = state.write().await;
                 guard.media_tasks.abort_all();
-                history
-                    .messages
-                    .extend(guard.outbox.messages(dialog.peer.id).cloned());
+                if target.is_none() {
+                    history
+                        .messages
+                        .extend(guard.outbox.messages(dialog.peer.id).cloned());
+                }
                 guard.set_open(index, dialog.peer.id, history.messages.clone());
+                guard.historical = target.is_some();
                 guard.history_exhausted = count < HISTORY_LIMIT;
             }
             let _ = events.send(AppEvent::LightboxClose);
@@ -295,10 +312,15 @@ pub(super) async fn load_history(
             let _ = events.send(AppEvent::History {
                 index,
                 messages: history.messages,
-                unread: dialog.unread_count,
+                unread: if target.is_some() {
+                    0
+                } else {
+                    dialog.unread_count
+                },
                 more: count == HISTORY_LIMIT,
                 draft: drafts.text(&chat_key(dialog.peer.id)).to_owned(),
             });
+            let _ = events.send(AppEvent::Historical(target));
             queue_downloads(state, &client, dialog.peer.id, history.downloads, media).await;
             let _ = events.send(AppEvent::Status(format!("Loaded {count} messages")));
             index_messages(state, dialog.peer.id, indexed).await;
@@ -625,39 +647,6 @@ pub(super) async fn clear_cache(events: &UnboundedSender<AppEvent>) {
     }
 }
 
-/// Search all chats on the server and replace the sidebar with the results.
-pub(super) async fn search_global(
-    query: &str,
-    state: &Arc<RwLock<AppState>>,
-    events: &UnboundedSender<AppEvent>,
-) {
-    let query = query.trim();
-    if query.len() < 2 {
-        state
-            .write()
-            .await
-            .set_search_results(String::new(), Vec::new());
-        let _ = events.send(AppEvent::SearchCleared);
-        return;
-    }
-    if state.read().await.search_query == query {
-        return;
-    }
-    let Some(client) = state.read().await.client() else {
-        return;
-    };
-    match tg_search::search_global(&client, query, 30).await {
-        Ok(hits) => {
-            state
-                .write()
-                .await
-                .set_search_results(query.to_owned(), hits.clone());
-            let _ = events.send(AppEvent::SearchResults(hits));
-        }
-        Err(err) => status_error(err, events),
-    }
-}
-
 /// Open a chat found by global search, inserting it into the dialog cache.
 pub(super) async fn pick_search_result(
     index: usize,
@@ -671,7 +660,15 @@ pub(super) async fn pick_search_result(
     };
     let visible = {
         let mut guard = state.write().await;
-        guard.set_folder_id(ALL_FOLDER_ID);
+        let archived = guard
+            .dialogs
+            .iter()
+            .any(|dialog| dialog.peer.id == hit.peer.id && dialog.is_archived);
+        guard.set_folder_id(if archived {
+            super::ARCHIVE_FOLDER_ID
+        } else {
+            ALL_FOLDER_ID
+        });
         guard.remember_dialog(DialogInfo {
             title: hit.title,
             unread_count: 0,
@@ -682,10 +679,12 @@ pub(super) async fn pick_search_result(
             photo: None,
             is_pinned: false,
             is_archived: false,
-            kind: Default::default(),
+            kind: hit.kind,
             muted: false,
             unread_mark: false,
         });
+        guard.set_search_results(String::new(), Vec::new());
+        let _ = events.send(AppEvent::Status(guard.folder_title()));
         guard.dialog_snapshot()
     };
     let target = visible
@@ -694,54 +693,7 @@ pub(super) async fn pick_search_result(
     let _ = events.send(AppEvent::Dialogs(visible));
     let _ = events.send(AppEvent::SearchCleared);
     if let Some(index) = target {
-        load_history(index, state, events, media, drafts).await;
-    }
-}
-
-/// Search inside the open chat, newest matches first.
-pub(super) async fn local_search(
-    query: &str,
-    state: &Arc<RwLock<AppState>>,
-    events: &UnboundedSender<AppEvent>,
-) {
-    let query = query.trim();
-    if query.is_empty() {
-        let _ = events.send(AppEvent::ChatSearchClear);
-        return;
-    }
-    let selected = {
-        let guard = state.read().await;
-        guard
-            .selected()
-            .and_then(|index| guard.dialog(index))
-            .map(|dialog| dialog.peer)
-    };
-    let Some(peer) = selected else {
-        return;
-    };
-
-    // Offline index first: instant results for everything already downloaded.
-    let index = state.read().await.local_index.clone();
-    if let Some(index) = index {
-        let indexed_query = query.to_owned();
-        let found =
-            tokio::task::spawn_blocking(move || index.search(peer.id, &indexed_query, 50)).await;
-        if let Ok(Ok(results)) = found {
-            if !results.is_empty() {
-                let _ = events.send(AppEvent::ChatSearch(results));
-                return;
-            }
-        }
-    }
-
-    let Some(client) = state.read().await.client() else {
-        return;
-    };
-    match tg_search::search_in_chat(&client, peer, query, 50).await {
-        Ok(messages) => {
-            let _ = events.send(AppEvent::ChatSearch(messages));
-        }
-        Err(err) => status_error(err, events),
+        load_history_at(index, hit.message_id, state, events, media, drafts).await;
     }
 }
 
@@ -776,6 +728,67 @@ pub(super) async fn handle_live_message(
     let client = state.read().await.client();
     if let (Some(message), Some(client)) = (download, client) {
         queue_downloads(state, &client, peer, [*message], media).await;
+    }
+}
+
+pub(super) async fn apply_live_edit(
+    peer: PeerId,
+    mut message: MessageInfo,
+    state: &Arc<RwLock<AppState>>,
+    events: &UnboundedSender<AppEvent>,
+) {
+    {
+        let mut guard = state.write().await;
+        if guard.selected_peer == Some(peer) {
+            if let Some((row, cached)) = guard
+                .messages
+                .iter_mut()
+                .enumerate()
+                .find(|(_, item)| item.id == message.id)
+            {
+                message.is_read = cached.is_read;
+                message.random_id = cached.random_id;
+                *cached = message.clone();
+                if let Some(index) = guard.selected() {
+                    let _ = events.send(AppEvent::ReplaceMessage {
+                        index,
+                        row,
+                        message: message.clone(),
+                    });
+                }
+            }
+        }
+    }
+    index_messages(state, peer, vec![message]).await;
+}
+
+pub(super) async fn apply_live_deletion(
+    scope: crate::tg::updates::DeleteScope,
+    ids: Vec<i32>,
+    state: &Arc<RwLock<AppState>>,
+    events: &UnboundedSender<AppEvent>,
+) {
+    let index = {
+        let mut guard = state.write().await;
+        if let Some((peer, index)) = guard
+            .selected_peer
+            .filter(|peer| scope.matches(*peer))
+            .zip(guard.selected())
+        {
+            for &id in &ids {
+                if let Some(row) = guard.remove_message_by_id(peer, id) {
+                    let _ = events.send(AppEvent::DeleteMessage { index, row });
+                }
+            }
+        }
+        guard.local_index.clone()
+    };
+    if let Some(index) = index {
+        match tokio::task::spawn_blocking(move || index.remove_deleted(scope, &ids)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => tracing::debug!(%err, "could not remove deleted messages from search"),
+            Err(err) => tracing::debug!(%err, "local index job failed"),
+        }
     }
 }
 

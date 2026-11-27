@@ -6,7 +6,7 @@ the behavior named in the verification column has offline coverage.
 
 | Feature | Current behavior | Verification |
 | --- | --- | --- |
-| Sign-in, 2FA, proxy and updates | grammers SRP, SQLite session, SOCKS5→MTProto bridge, gap-aware updates. Live edits, deletions and read receipts are pending. | Auto: auth transitions, bridge byte flow; Manual-pending |
+| Sign-in, 2FA, proxy and updates | grammers SRP, SQLite session, SOCKS5→MTProto bridge, gap-aware updates. Live edits and deletions update loaded history and the index. Live read receipts are pending. | Auto: auth transitions, bridge byte flow, scoped index deletion; Manual-pending |
 | F1 Optimistic send | The desktop worker keeps pending or failed messages across chat switches. RPC and stream acknowledgements reconcile by nonce; Retry reuses the nonce. | Auto: nonce mapping, identical-text isolation, outbox retry; Manual-pending |
 | F2 Edit | Edit an outgoing message through its menu or press Up in an empty composer. Cancel restores the previous draft. | Auto: cache replacement; Manual-pending |
 | F3 Delete | Confirm before deleting a server-accepted outgoing message. Worker rejects stale chat targets and incoming messages. | Auto: target validation and cache removal; Manual-pending |
@@ -15,7 +15,7 @@ the behavior named in the verification column has offline coverage.
 | F6 Copy | Message text via arboard on blocking pool. | Manual-pending |
 | F7 Context menus | Message actions and dialog Mark as read, Pin/Unpin, Archive/Unarchive. | Manual-pending |
 | F8 Dialog organization | Paged dialog cursor, archive, server filter categories and exclusions, ordered custom-folder pins and folder-specific pin actions. | Auto: paging, stable selection, filter priorities and pin order; Manual-pending |
-| F9 Search | Global messages and in-chat search; local Tantivy first, server fallback. No peer discovery, debounce window, pagination or result jump. | Auto: index round-trip; Manual-pending |
+| F9 Search | Debounced global peer/message results and merged Tantivy/Telegram chat results. Both page through Telegram results up to 250 displayed rows; message hits open the surrounding earlier history. | Auto: index round-trip, scoped deletion, merge; Manual-pending |
 | F10 Photos | Thumbnail and full download, lightbox, file picker; cache dedup and publication. No byte limit, upload progress or caption workflow. | Auto: cache race, image mapping; Manual-pending |
 | F11 Static stickers | WebP path and Slint decoder; failures show placeholders. | Auto: undecodable fallback; Manual-pending |
 | F12 Emoji picker | Five quick choices append to the composer. | Manual-pending |
@@ -25,7 +25,7 @@ the behavior named in the verification column has offline coverage.
 | F16 Peer profile | Only current account details via settings. | Pending |
 | F17 Settings | My Account, Chat Settings, Advanced, Help; theme/font/Vim preferences use key/value storage; cache size and clear actions. | Auto: preferences round-trip; Manual-pending |
 | F18 Unread | Chat-list badges and feed marker, per-folder totals, and inbox totals in the title and Windows taskbar overlay. Totals cover loaded conversations. | Auto: totals, feed marker, overlay bitmap; Manual-pending |
-| F19 Keyboard | Enter/Shift+Enter, Esc, j/k navigation, Up to edit; Ctrl+F is pending. | Manual-pending |
+| F19 Keyboard | Enter/Shift+Enter, Esc, j/k navigation, Up to edit, Ctrl+F to focus search in the open chat. | Manual-pending |
 | F20 Log out | Confirmation in settings, invalidation attempt, session removal, return to login; no mock end-to-end path. | Manual-pending |
 | History and layout | Bubbles size to content within the pane, show a local clock, and group consecutive messages from the same sender. Older pages stay anchored, and the reader can jump to the latest message. | Auto: headless width/height, prepend, conditional follow and jump; sender/day/unread grouping; Manual-pending |
 | Performance | Bounded update queue and blocking-pool Tantivy. No RSS reporting, full cache budgets or stress workload. | Pending |
