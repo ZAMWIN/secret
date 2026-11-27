@@ -12,13 +12,15 @@ use tokio::sync::RwLock;
 mod requests;
 
 use crate::tg::auth::resolve_session_path;
-use crate::tg::updates::{self, LiveEvent, UpdatesLike, RECONNECT_DELAY};
+use crate::tg::updates::{self, LiveEvent, RECONNECT_DELAY};
 use crate::tg::{AuthSession, AuthStep, Client, DialogInfo, MessageInfo, PeerId};
 use crate::ui::{self, AppEvent, AppWindow, UserAction};
 
 /// How many conversations and messages to load per request.
 const DIALOG_LIMIT: usize = 50;
 const HISTORY_LIMIT: usize = 50;
+/// Maximum live events processed per loop iteration (keeps clicks responsive).
+const LIVE_BATCH: usize = 64;
 
 /// State that lives for the whole time the application is running.
 ///
@@ -44,6 +46,11 @@ impl AppState {
     /// Keep an authorized (or in-progress) session alive for later requests.
     fn remember(&mut self, session: Arc<AuthSession>) {
         self.session = Some(session);
+    }
+
+    /// Clone the session handle, releasing the state lock immediately.
+    fn session(&self) -> Option<Arc<AuthSession>> {
+        self.session.clone()
     }
 
     /// Clone the client handle without holding the state lock across a request.
@@ -104,11 +111,6 @@ impl AppState {
         true
     }
 
-    /// Clone the client and take the one-shot updates receiver together.
-    async fn client_and_updates(&self) -> Option<(Client, tokio::sync::mpsc::Receiver<UpdatesLike>)> {
-        let session = self.session.as_ref()?;
-        Some((session.client(), session.take_updates().await?))
-    }
 }
 
 /// Create the window, start the 50 ms polling timer, and drive login steps
@@ -195,70 +197,89 @@ async fn drive_login(
     }
 
     loop {
-        while let Ok(event) = live.try_recv() {
-            match event {
-                LiveEvent::NewMessage { peer, message } => {
-                    requests::handle_live_message(peer, message, &state, &events).await;
+        // UI actions win over live traffic: a click must never queue behind a
+        // burst of updates. Only one action is handled per iteration.
+        let action = match actions.try_recv() {
+            Ok(action) => Some(action),
+            Err(mpsc::TryRecvError::Disconnected) => break,
+            Err(mpsc::TryRecvError::Empty) => None,
+        };
+        let had_action = action.is_some();
+
+        if let Some(action) = action {
+            match action {
+                UserAction::SubmitPhone(phone) => {
+                    let _ = events.send(AppEvent::Status("Requesting code...".into()));
+                    report(
+                        auth.submit_phone(&phone).await,
+                        &events,
+                        &state,
+                        api_id,
+                        api_hash,
+                        session_path,
+                        &live_tx,
+                    )
+                    .await;
                 }
-                LiveEvent::DialogsChanged => requests::refresh_dialogs(&state, &events).await,
-                LiveEvent::StreamFailed(err) => status_error(format!("updates: {err}"), &events),
+                UserAction::SubmitCode(code) => {
+                    let _ = events.send(AppEvent::Status("Checking code...".into()));
+                    report(
+                        auth.submit_code(&code).await,
+                        &events,
+                        &state,
+                        api_id,
+                        api_hash,
+                        session_path,
+                        &live_tx,
+                    )
+                    .await;
+                }
+                UserAction::SubmitPassword(password) => {
+                    let _ = events.send(AppEvent::Status("Checking password...".into()));
+                    report(
+                        auth.submit_password(&password).await,
+                        &events,
+                        &state,
+                        api_id,
+                        api_hash,
+                        session_path,
+                        &live_tx,
+                    )
+                    .await;
+                }
+                UserAction::BackToPhone => {
+                    let _ = events.send(AppEvent::Screen(0));
+                    let _ = events.send(AppEvent::Status("Enter your phone number".into()));
+                }
+                UserAction::PickDialog(index) => {
+                    requests::load_history(index, &state, &events).await;
+                }
+                UserAction::SendText(text) => {
+                    let index = state.read().await.selected();
+                    requests::send_text(index, &text, &state, &events).await;
+                }
             }
         }
-        match actions.try_recv() {
-            Ok(UserAction::SubmitPhone(phone)) => {
-                let _ = events.send(AppEvent::Status("Requesting code...".into()));
-                report(
-                    auth.submit_phone(&phone).await,
-                    &events,
-                    &state,
-                    api_id,
-                    api_hash,
-                    session_path,
-                    &live_tx,
-                )
-                .await;
+
+        // Live events only touch the in-memory cache now (no RPC). Bound the
+        // batch so the loop always comes back to the action channel.
+        for _ in 0..LIVE_BATCH {
+            match live.try_recv() {
+                Ok(LiveEvent::NewMessage { peer, message }) => {
+                    requests::handle_live_message(peer, message, &state, &events).await;
+                }
+                // Edited/deleted updates carry no fields we cache. Never
+                // refetch dialogs here: that caused the request spam.
+                Ok(LiveEvent::DialogsChanged) => {}
+                Ok(LiveEvent::StreamFailed(err)) => {
+                    status_error(format!("updates: {err}"), &events);
+                }
+                Err(_) => break,
             }
-            Ok(UserAction::SubmitCode(code)) => {
-                let _ = events.send(AppEvent::Status("Checking code...".into()));
-                report(
-                    auth.submit_code(&code).await,
-                    &events,
-                    &state,
-                    api_id,
-                    api_hash,
-                    session_path,
-                    &live_tx,
-                )
-                .await;
-            }
-            Ok(UserAction::SubmitPassword(password)) => {
-                let _ = events.send(AppEvent::Status("Checking password...".into()));
-                report(
-                    auth.submit_password(&password).await,
-                    &events,
-                    &state,
-                    api_id,
-                    api_hash,
-                    session_path,
-                    &live_tx,
-                )
-                .await;
-            }
-            Ok(UserAction::BackToPhone) => {
-                let _ = events.send(AppEvent::Screen(0));
-                let _ = events.send(AppEvent::Status("Enter your phone number".into()));
-            }
-            Ok(UserAction::PickDialog(index)) => {
-                requests::load_history(index, &state, &events).await;
-            }
-            Ok(UserAction::SendText(text)) => {
-                let index = state.read().await.selected();
-                requests::send_text(index, &text, &state, &events).await;
-            }
-            Err(mpsc::TryRecvError::Empty) => {
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-            Err(mpsc::TryRecvError::Disconnected) => break,
+        }
+
+        if !had_action {
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
     }
     Ok(())
@@ -322,9 +343,16 @@ async fn updates_loop(
     live: mpsc::Sender<LiveEvent>,
 ) {
     loop {
-        let pair = {
-            let guard = state.read().await;
-            guard.client_and_updates().await
+        // Take the state lock only to clone the Arc. `take_updates()` is a
+        // separate await: never hold the RwLock guard across it, or a writer
+        // (history load, reconnect) can be starved indefinitely.
+        let session = state.read().await.session();
+        let pair = match session {
+            Some(session) => {
+                let client = session.client();
+                session.take_updates().await.map(|receiver| (client, receiver))
+            }
+            None => None,
         };
 
         match pair {
@@ -376,6 +404,7 @@ mod tests {
         assert!(state.dialogs.is_empty());
         assert_eq!(state.selected(), None);
         assert!(!state.updates_started);
+        assert!(state.session().is_none());
     }
 
     #[test]

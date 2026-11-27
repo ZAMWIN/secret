@@ -47,9 +47,9 @@ pub fn classify(update: Update) -> Option<LiveEvent> {
             peer: message.peer_id(),
             message: message_info(&message, 0),
         }),
-        Update::MessageEdited(_) | Update::MessageDeleted(_) | Update::Raw(_) => {
-            Some(LiveEvent::DialogsChanged)
-        }
+        Update::MessageEdited(_) | Update::MessageDeleted(_) => Some(LiveEvent::DialogsChanged),
+        // Raw updates (typing, read receipts, service events) arrive in bursts;
+        // none of the fields we cache can be updated from them, so ignore them.
         _ => None,
     }
 }
