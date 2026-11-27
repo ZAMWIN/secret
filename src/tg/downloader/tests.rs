@@ -5,9 +5,9 @@ use std::path::Path;
 use grammers_client::media::Media;
 use grammers_client::tl;
 
-use super::{cache_path, cached_media_path, media_ref, MediaKind};
+use super::{cache_path, cached_media_path, media_ref, smallest_thumb, thumb_path, MediaKind};
 
-fn photo(id: i64) -> Media {
+fn photo_with_sizes(id: i64, sizes: Vec<tl::enums::PhotoSize>) -> Media {
     Media::from_raw(tl::enums::MessageMedia::Photo(
         tl::types::MessageMediaPhoto {
             spoiler: false,
@@ -17,7 +17,7 @@ fn photo(id: i64) -> Media {
                 access_hash: 1,
                 file_reference: Vec::new(),
                 date: 0,
-                sizes: Vec::new(),
+                sizes,
                 video_sizes: None,
                 dc_id: 1,
             })),
@@ -27,6 +27,57 @@ fn photo(id: i64) -> Media {
         },
     ))
     .expect("photo media")
+}
+
+fn photo(id: i64) -> Media {
+    photo_with_sizes(id, Vec::new())
+}
+
+fn size(kind: &str, bytes: i32) -> tl::enums::PhotoSize {
+    tl::enums::PhotoSize::Size(tl::types::PhotoSize {
+        r#type: kind.into(),
+        w: 100,
+        h: 100,
+        size: bytes,
+    })
+}
+
+#[test]
+fn smallest_usable_thumbnail_is_chosen() {
+    let Media::Photo(photo) = photo_with_sizes(1, vec![size("y", 9_000), size("m", 400)]) else {
+        panic!("expected photo");
+    };
+    let thumb = smallest_thumb(&photo).expect("thumbnail");
+    assert_eq!(thumb.size(), 400);
+    assert_eq!(thumb.photo_type(), "m");
+}
+
+#[test]
+fn thumbnail_cache_path_is_separate_from_the_full_file() {
+    assert_eq!(
+        thumb_path(Path::new("cache"), 42),
+        Path::new("cache/42_thumb.jpg")
+    );
+}
+
+#[test]
+fn cached_photo_prefers_the_thumbnail() {
+    let dir = std::env::temp_dir().join(format!("tg-rs-thumb-{}", rand::random::<u64>()));
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let full = cache_path(&dir, 42, MediaKind::Photo);
+    let thumb = thumb_path(&dir, 42);
+    let sticker = cache_path(&dir, 43, MediaKind::Sticker);
+    std::fs::write(&full, b"full").expect("write full");
+    std::fs::write(&thumb, b"thumb").expect("write thumb");
+    std::fs::write(&sticker, b"sticker").expect("write sticker");
+
+    assert_eq!(cached_media_path(&dir, 42, MediaKind::Photo), Some(thumb));
+    assert_eq!(
+        cached_media_path(&dir, 43, MediaKind::Sticker),
+        Some(cache_path(&dir, 43, MediaKind::Sticker))
+    );
+
+    std::fs::remove_dir_all(&dir).ok();
 }
 
 fn sticker(id: i64) -> Media {

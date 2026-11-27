@@ -7,7 +7,7 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result};
-use grammers_client::media::Media;
+use grammers_client::media::{Downloadable, Media, Photo, PhotoSize};
 use grammers_client::message::Message;
 use grammers_client::Client;
 
@@ -67,10 +67,34 @@ pub fn cache_path(cache_dir: &Path, file_id: i64, kind: MediaKind) -> PathBuf {
     cache_dir.join(format!("{file_id}.{}", kind.extension()))
 }
 
+/// Path of the small thumbnail cached for a photo.
+pub fn thumb_path(cache_dir: &Path, file_id: i64) -> PathBuf {
+    cache_dir.join(format!("{file_id}_thumb.jpg"))
+}
+
 /// Return the cached path only when the file is already on disk.
+///
+/// Photos prefer their thumbnail: the feed never needs the original file.
 pub fn cached_media_path(cache_dir: &Path, file_id: i64, kind: MediaKind) -> Option<PathBuf> {
+    if kind == MediaKind::Photo {
+        let thumb = thumb_path(cache_dir, file_id);
+        if thumb.is_file() {
+            return Some(thumb);
+        }
+    }
     let path = cache_path(cache_dir, file_id, kind);
     path.is_file().then_some(path)
+}
+
+/// Smallest photo size that can still be decoded and drawn in the feed.
+pub fn smallest_thumb(photo: &Photo) -> Option<PhotoSize> {
+    let mut sizes = photo.thumbs();
+    sizes.retain(|size| size.size() > 0);
+    sizes.sort_by_key(|size| {
+        let preferred = matches!(size.photo_type().as_str(), "m" | "s");
+        (size.size(), !preferred)
+    });
+    sizes.into_iter().next()
 }
 
 /// Default media cache directory under the application data directory.
@@ -95,7 +119,15 @@ async fn download_from_media(client: &Client, media: &Media, cache_dir: &Path) -
         tracing::debug!(path = ?path, "media cache hit");
         return Ok(path);
     }
-    let path = cache_path(cache_dir, reference.file_id, reference.kind);
+    let thumb = match media {
+        Media::Photo(photo) => smallest_thumb(photo),
+        _ => None,
+    };
+    let path = if thumb.is_some() {
+        thumb_path(cache_dir, reference.file_id)
+    } else {
+        cache_path(cache_dir, reference.file_id, reference.kind)
+    };
     if let Some(parent) = path.parent() {
         tokio::fs::create_dir_all(parent)
             .await
@@ -105,13 +137,21 @@ async fn download_from_media(client: &Client, media: &Media, cache_dir: &Path) -
     let mut temp_name = path.clone().into_os_string();
     temp_name.push(".part");
     let temp = PathBuf::from(temp_name);
-    client
-        .download_media(media, &temp)
-        .await
-        .context("download media")?;
+    match thumb {
+        Some(thumb) => fetch(client, &thumb, &temp).await,
+        None => fetch(client, media, &temp).await,
+    }?;
     tokio::fs::rename(&temp, &path)
         .await
         .context("publish downloaded media")?;
     tracing::info!(path = ?path, file_id = reference.file_id, "downloaded media");
     Ok(path)
+}
+
+/// Download any grammers downloadable into `path`.
+async fn fetch<D: Downloadable>(client: &Client, item: &D, path: &Path) -> Result<()> {
+    client
+        .download_media(item, path)
+        .await
+        .context("download media")
 }
