@@ -10,6 +10,13 @@ use anyhow::{Context as _, Result};
 use grammers_client::media::{Downloadable, Media, Photo, PhotoSize};
 use grammers_client::message::Message;
 use grammers_client::Client;
+use tokio::sync::Semaphore;
+
+/// Maximum number of media files downloaded at the same time.
+pub const MAX_CONCURRENT_DOWNLOADS: usize = 3;
+
+/// Shared limiter; extra downloads queue instead of flooding the DC.
+static DOWNLOAD_LIMIT: Semaphore = Semaphore::const_new(MAX_CONCURRENT_DOWNLOADS);
 
 #[cfg(test)]
 mod tests;
@@ -119,6 +126,10 @@ async fn download_from_media(client: &Client, media: &Media, cache_dir: &Path) -
         tracing::debug!(path = ?path, "media cache hit");
         return Ok(path);
     }
+    let _permit = DOWNLOAD_LIMIT
+        .acquire()
+        .await
+        .context("media download semaphore closed")?;
     let thumb = match media {
         Media::Photo(photo) => smallest_thumb(photo),
         _ => None,

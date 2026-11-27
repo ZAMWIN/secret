@@ -138,6 +138,32 @@ fn sticker_id_and_webp_cache_path() {
     );
 }
 
+#[tokio::test]
+async fn only_three_downloads_run_at_once() {
+    let mut held = Vec::new();
+    for _ in 0..super::MAX_CONCURRENT_DOWNLOADS {
+        held.push(super::DOWNLOAD_LIMIT.acquire().await.expect("media permit"));
+    }
+    let (tx, mut rx) = tokio::sync::oneshot::channel();
+    let waiter = tokio::spawn(async move {
+        let _permit = super::DOWNLOAD_LIMIT.acquire().await.expect("media permit");
+        let _ = tx.send(());
+    });
+
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(20), &mut rx)
+            .await
+            .is_err(),
+        "fourth download must wait"
+    );
+    drop(held.pop().expect("third permit"));
+    tokio::time::timeout(std::time::Duration::from_secs(1), rx)
+        .await
+        .expect("permit released")
+        .expect("signal sent");
+    waiter.await.expect("waiter task");
+}
+
 #[test]
 fn cache_hit_needs_an_existing_file() {
     let dir = std::env::temp_dir().join(format!("tg-rs-media-{}", rand::random::<u64>()));
