@@ -258,7 +258,12 @@ mod tests {
         read_outbox_max_id, unread_count, MediaLabel,
     };
 
-    fn raw_dialog(unread: i32, read_outbox: i32, pinned: bool, folder: Option<i32>) -> tl::enums::Dialog {
+    fn raw_dialog(
+        unread: i32,
+        read_outbox: i32,
+        pinned: bool,
+        folder: Option<i32>,
+    ) -> tl::enums::Dialog {
         tl::enums::Dialog::Dialog(tl::types::Dialog {
             pinned,
             unread_mark: false,

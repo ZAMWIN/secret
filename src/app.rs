@@ -237,7 +237,8 @@ impl AppState {
         };
         if from != insert_at {
             let dialog = self.dialogs.remove(from);
-            self.dialogs.insert(insert_at.min(self.dialogs.len()), dialog);
+            self.dialogs
+                .insert(insert_at.min(self.dialogs.len()), dialog);
         }
         let old_selected = self.selected;
         self.resolve_visible_selected();
