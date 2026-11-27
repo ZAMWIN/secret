@@ -27,6 +27,13 @@ pub enum AppEvent {
     Selected(i32),
     /// Clear the message composer after a send action was accepted.
     ClearDraft,
+    /// Append one live message to the chat pane at `index`.
+    AppendMessage {
+        /// Row index in the dialog list.
+        index: usize,
+        /// Incoming or outgoing message from the update stream.
+        message: MessageInfo,
+    },
 }
 
 /// Actions emitted by the UI towards the application layer.
@@ -97,6 +104,14 @@ pub fn apply_event(window: &slint::Weak<AppWindow>, event: AppEvent) {
         AppEvent::Selected(index) => window.set_selected(index),
         AppEvent::ClearDraft => window.set_draft("".into()),
         AppEvent::Dialogs(items) => window.set_dialogs(map_dialogs(&items)),
+        AppEvent::AppendMessage { index, message } => {
+            let model = window.get_dialogs();
+            if let Some(mut row) = model.row_data(index) {
+                let _ = row.messages.push_row(map_one_message(&message));
+                row.preview = message.text.as_str().into();
+                model.set_row_data(index, row);
+            }
+        }
         AppEvent::History { index, messages } => {
             let model = window.get_dialogs();
             if let Some(mut row) = model.row_data(index) {
@@ -124,16 +139,18 @@ pub fn map_dialogs(items: &[DialogInfo]) -> ModelRc<DialogItem> {
 
 /// Map protocol messages into the Slint model used by the chat pane.
 pub fn map_messages(items: &[MessageInfo]) -> ModelRc<ChatMessage> {
-    let rows = items
-        .iter()
-        .map(|message| ChatMessage {
-            text: message.text.as_str().into(),
-            is_outgoing: message.is_outgoing,
-            time: format_time(message.date).into(),
-            is_read: message.is_read,
-        })
-        .collect::<Vec<_>>();
+    let rows = items.iter().map(map_one_message).collect::<Vec<_>>();
     ModelRc::new(VecModel::from(rows))
+}
+
+/// Map one protocol message into a Slint chat bubble.
+pub fn map_one_message(message: &MessageInfo) -> ChatMessage {
+    ChatMessage {
+        text: message.text.as_str().into(),
+        is_outgoing: message.is_outgoing,
+        time: format_time(message.date).into(),
+        is_read: message.is_read,
+    }
 }
 
 /// Format a Unix timestamp as `HH:MM` using only std arithmetic.
@@ -163,8 +180,8 @@ mod tests {
     use slint::Model as _;
 
     use super::{
-        avatar, format_time, map_dialogs, map_messages, should_send, AppEvent, DialogInfo,
-        MessageInfo, UserAction,
+        avatar, format_time, map_dialogs, map_messages, map_one_message, should_send, AppEvent,
+        DialogInfo, MessageInfo, UserAction,
     };
 
     fn dialog(title: &str, unread: i32, preview: &str) -> DialogInfo {
@@ -195,6 +212,10 @@ mod tests {
         let _action = UserAction::PickDialog(0);
         let _action = UserAction::SendText("hello".into());
         let _event = AppEvent::ClearDraft;
+        let _event = AppEvent::AppendMessage {
+            index: 0,
+            message: message("live", false, 0, true),
+        };
     }
 
     #[test]
@@ -235,6 +256,28 @@ mod tests {
         let message = updated.messages.row_data(0).expect("first message");
         assert_eq!(message.text.as_str(), "hello");
         assert!(message.is_outgoing);
+    }
+
+    #[test]
+    fn live_message_appends_to_a_dialog_row() {
+        let model = map_dialogs(&[dialog("alice", 0, "old preview")]);
+        let mut row = model.row_data(0).expect("first row");
+        row.messages = map_messages(&[message("old", false, 0, true)]);
+        model.set_row_data(0, row);
+
+        let incoming = message("from phone", false, 3_661, true);
+        let mut row = model.row_data(0).expect("row");
+        let _ = row.messages.push_row(map_one_message(&incoming));
+        row.preview = incoming.text.as_str().into();
+        model.set_row_data(0, row);
+
+        let updated = model.row_data(0).expect("updated row");
+        assert_eq!(updated.messages.row_count(), 2);
+        let last = updated.messages.row_data(1).expect("live bubble");
+        assert_eq!(last.text.as_str(), "from phone");
+        assert!(!last.is_outgoing);
+        assert_eq!(last.time.as_str(), "01:01");
+        assert_eq!(updated.preview.as_str(), "from phone");
     }
 
     #[test]

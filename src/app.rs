@@ -13,7 +13,7 @@ mod requests;
 
 use crate::tg::auth::resolve_session_path;
 use crate::tg::updates::{self, LiveEvent, UpdatesLike, RECONNECT_DELAY};
-use crate::tg::{AuthSession, AuthStep, Client, DialogInfo};
+use crate::tg::{AuthSession, AuthStep, Client, DialogInfo, MessageInfo, PeerId};
 use crate::ui::{self, AppEvent, AppWindow, UserAction};
 
 /// How many conversations and messages to load per request.
@@ -32,6 +32,10 @@ pub struct AppState {
     dialogs: Vec<DialogInfo>,
     /// Row currently open in the chat pane, if any.
     selected: Option<usize>,
+    /// Peer of the open chat; survives dialog-list reordering.
+    selected_peer: Option<PeerId>,
+    /// Messages shown in the open chat, appended to by live updates.
+    messages: Vec<MessageInfo>,
     /// The live update task is only spawned once per session.
     updates_started: bool,
 }
@@ -57,14 +61,38 @@ impl AppState {
         self.dialogs.get(index)
     }
 
-    /// Remember which dialog is open so the composer can send to it.
-    fn set_selected(&mut self, index: usize) {
-        self.selected = Some(index);
-    }
-
     /// Currently open dialog row.
     fn selected(&self) -> Option<usize> {
         self.selected
+    }
+
+    /// Peer of the currently open chat.
+    fn selected_peer(&self) -> Option<PeerId> {
+        self.selected_peer
+    }
+
+    /// Cached messages of the open chat.
+    fn messages(&self) -> &[MessageInfo] {
+        &self.messages
+    }
+
+    /// Record the chat that was just opened and its loaded history.
+    fn set_open(&mut self, index: usize, peer: PeerId, messages: Vec<MessageInfo>) {
+        self.selected = Some(index);
+        self.selected_peer = Some(peer);
+        self.messages = messages;
+    }
+
+    /// Append one live message to the open chat's cache.
+    fn push_message(&mut self, message: MessageInfo) {
+        self.messages.push(message);
+    }
+
+    /// Resolve the open chat again after a dialog-list refresh.
+    fn reselect(&mut self, dialogs: &[DialogInfo]) {
+        self.selected = self
+            .selected_peer
+            .and_then(|peer| dialogs.iter().position(|d| d.peer.id == peer));
     }
 
     /// Mark the live stream as started; returns `false` if already started.
@@ -169,9 +197,11 @@ async fn drive_login(
     loop {
         while let Ok(event) = live.try_recv() {
             match event {
+                LiveEvent::NewMessage { peer, message } => {
+                    requests::handle_live_message(peer, message, &state, &events).await;
+                }
+                LiveEvent::DialogsChanged => requests::refresh_dialogs(&state, &events).await,
                 LiveEvent::StreamFailed(err) => status_error(format!("updates: {err}"), &events),
-                // Handled by the next stage once the UI can append bubbles.
-                LiveEvent::NewMessage { .. } | LiveEvent::DialogsChanged => {}
             }
         }
         match actions.try_recv() {

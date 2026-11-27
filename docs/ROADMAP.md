@@ -197,7 +197,7 @@
       отрицательным id и `random_id`, замена на серверный id по
       `updateMessageID`, явный статус `failed` (паттерн `apiwrap.cpp`).
       Тесты: сопоставление `random_id`, замена id, очистка при ошибке.
-- [ ] **Лента обновлений.** Запустить `Client::stream_updates` в отдельной
+- [x] **Лента обновлений.** Запустить `Client::stream_updates` в отдельной
       tokio-задаче **после** сохранения `SqliteSession` и пиров; слать
       `AppEvent::NewMessage` / `AppEvent::MessageUpdated` в UI; вызывать
       `sync_update_state`; на FLOOD_WAIT/difference — backoff без бомбардировки
