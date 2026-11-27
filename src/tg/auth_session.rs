@@ -16,7 +16,7 @@ use grammers_client::session::storages::SqliteSession;
 use grammers_client::session::updates::UpdatesLike;
 use grammers_client::{Client, SignInError};
 use tokio::sync::{mpsc, Mutex};
-use tokio::task::JoinHandle;
+use tokio::task::JoinSet;
 
 use super::auth::{connection_params, prepare_session_file, verify_session_file};
 
@@ -96,7 +96,7 @@ pub struct AuthSession {
     _session: Arc<SqliteSession>,
     session_path: PathBuf,
     api_hash: String,
-    runner: JoinHandle<()>,
+    _runner: JoinSet<()>,
     state: Mutex<FlowState>,
     /// The single updates receiver from the sender pool. It is taken once by
     /// the live update stream; a reconnect rebuilds the whole session.
@@ -123,7 +123,8 @@ impl AuthSession {
             ..
         } = SenderPool::with_configuration(Arc::clone(&session), api_id, connection_params());
         let client = Client::new(handle);
-        let runner = tokio::spawn(runner.run());
+        let mut runner_tasks = JoinSet::new();
+        runner_tasks.spawn(runner.run());
 
         let phase = if client
             .is_authorized()
@@ -140,7 +141,7 @@ impl AuthSession {
             _session: session,
             session_path: session_path.to_path_buf(),
             api_hash: api_hash.to_owned(),
-            runner,
+            _runner: runner_tasks,
             state: Mutex::new(FlowState {
                 phase,
                 login_token: None,
@@ -239,12 +240,6 @@ impl AuthSession {
             }
             Err(err) => Err(err).context("check 2fa password"),
         }
-    }
-}
-
-impl Drop for AuthSession {
-    fn drop(&mut self) {
-        self.runner.abort();
     }
 }
 

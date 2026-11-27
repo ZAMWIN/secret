@@ -2,13 +2,13 @@
 //! The UI never calls grammers; it only exchanges channel messages.
 
 use std::path::{Path, PathBuf};
-use std::sync::{mpsc, Arc};
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
 use grammers_client::client::DialogIter;
 use slint::{ComponentHandle as _, Timer, TimerMode};
-use tokio::sync::RwLock;
+use tokio::sync::{mpsc, RwLock};
 
 mod requests;
 
@@ -24,8 +24,8 @@ use crate::ui::{self, AppEvent, AppWindow, UserAction};
 /// How many conversations and messages to load per request.
 const DIALOG_LIMIT: usize = 100;
 const HISTORY_LIMIT: usize = 50;
-/// Maximum live events processed per loop iteration (keeps clicks responsive).
-const LIVE_BATCH: usize = 64;
+/// A bounded update queue applies backpressure while the worker awaits an RPC.
+const LIVE_QUEUE_CAPACITY: usize = 64;
 /// One frame at ~60 fps: live snapshots reach Slint without busy-polling.
 const UI_POLL_INTERVAL: Duration = Duration::from_millis(16);
 /// How long an optimistic bubble may be matched to its server echo by text.
@@ -52,6 +52,8 @@ struct WorkerContext {
 /// One finished media download, with its feed/lightbox role.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MediaResult {
+    /// Chat whose message requested the attachment.
+    pub peer: PeerId,
     /// Server id of the message whose attachment was downloaded.
     pub msg_id: i32,
     /// Path of the cached image.
@@ -62,12 +64,12 @@ pub struct MediaResult {
 
 /// Channels shared between the UI thread and the tokio worker.
 struct WorkerChannels {
-    actions: mpsc::Receiver<UserAction>,
+    actions: mpsc::UnboundedReceiver<UserAction>,
     live: mpsc::Receiver<LiveEvent>,
-    media: mpsc::Receiver<MediaResult>,
+    media: mpsc::UnboundedReceiver<MediaResult>,
     live_tx: mpsc::Sender<LiveEvent>,
-    events: mpsc::Sender<AppEvent>,
-    media_tx: mpsc::Sender<MediaResult>,
+    events: mpsc::UnboundedSender<AppEvent>,
+    media_tx: mpsc::UnboundedSender<MediaResult>,
 }
 
 /// Minimal UI delta produced by one live message.
@@ -137,18 +139,16 @@ pub struct AppState {
     search_query: String,
     /// Offline full-text index, created on first use.
     local_index: Option<Arc<LocalIndex>>,
-    /// Bounded snapshot store backing local index results.
-    local_messages: Vec<MessageInfo>,
     /// Current row of the j/k navigation cursor.
     vim_cursor: i32,
     /// The live update task is only spawned once per session.
     updates_started: bool,
     /// Handle kept so the task can be stopped when the window closes.
     updates_task: Option<tokio::task::JoinHandle<()>>,
+    /// Join set cancellation drops downloads when their chat or session is closed.
+    media_tasks: tokio::task::JoinSet<()>,
 }
 
-/// Maximum number of snapshots kept for offline search.
-const LOCAL_MESSAGE_LIMIT: usize = 2_000;
 /// How many messages of the previous chat remain cached after switching away.
 const CACHED_CHAT_TAIL: usize = 50;
 
@@ -283,12 +283,10 @@ impl AppState {
     }
 
     /// Conversations shown in the selected folder.
-    fn visible_dialogs(&self) -> Vec<DialogInfo> {
+    fn visible_dialogs(&self) -> impl Iterator<Item = &DialogInfo> {
         self.dialogs
             .iter()
             .filter(|dialog| self.folder_matches(dialog))
-            .cloned()
-            .collect()
     }
 
     /// Replace the folder list loaded from Telegram.
@@ -322,7 +320,6 @@ impl AppState {
     fn resolve_visible_selected(&mut self) {
         self.selected = self.selected_peer.and_then(|peer| {
             self.visible_dialogs()
-                .iter()
                 .position(|dialog| dialog.peer.id == peer)
         });
     }
@@ -348,32 +345,6 @@ impl AppState {
     /// Forget cached bubbles before loading a fresh history.
     fn clear_messages(&mut self) {
         self.trim_messages(CACHED_CHAT_TAIL);
-    }
-
-    /// Share the lazy offline index with blocking search tasks.
-    fn local_index(&mut self) -> Arc<LocalIndex> {
-        self.local_index
-            .get_or_insert_with(|| Arc::new(LocalIndex::new().expect("create local index")))
-            .clone()
-    }
-
-    /// Snapshots backing offline search results.
-    fn local_messages(&self) -> &[MessageInfo] {
-        &self.local_messages
-    }
-
-    /// Remember loaded messages, deduplicated and bounded in memory.
-    fn remember_local<'a>(&mut self, messages: impl IntoIterator<Item = &'a MessageInfo>) {
-        for message in messages {
-            if message.id <= 0 || self.local_messages.iter().any(|m| m.id == message.id) {
-                continue;
-            }
-            self.local_messages.push(message.clone());
-        }
-        if self.local_messages.len() > LOCAL_MESSAGE_LIMIT {
-            let first = self.local_messages.len() - LOCAL_MESSAGE_LIMIT;
-            self.local_messages.drain(..first);
-        }
     }
 
     /// Replace the cached global search results.
@@ -435,10 +406,7 @@ impl AppState {
         message: &MessageInfo,
     ) -> Option<(DialogDelta, MessageChange)> {
         let from = self.dialogs.iter().position(|d| d.peer.id == peer)?;
-        let visible_from = self
-            .visible_dialogs()
-            .iter()
-            .position(|d| d.peer.id == peer);
+        let visible_from = self.visible_dialogs().position(|d| d.peer.id == peer);
         let open_chat = self.selected_peer == Some(peer);
 
         let change = if open_chat {
@@ -496,7 +464,6 @@ impl AppState {
         let selected = self.selected;
         let visible_to = self
             .visible_dialogs()
-            .iter()
             .position(|dialog| dialog.peer.id == peer);
 
         Some((
@@ -583,10 +550,10 @@ impl AppState {
 /// Create the window, start the 50 ms polling timer, and drive login steps
 /// from a tokio task. The Slint event loop must stay on the main thread.
 pub async fn run(api_id: i32, api_hash: &str) -> Result<()> {
-    let (action_tx, action_rx) = mpsc::channel::<UserAction>();
-    let (event_tx, event_rx) = mpsc::channel::<AppEvent>();
-    let (live_tx, live_rx) = mpsc::channel::<LiveEvent>();
-    let (media_tx, media_rx) = mpsc::channel::<MediaResult>();
+    let (action_tx, action_rx) = mpsc::unbounded_channel();
+    let (event_tx, mut event_rx) = mpsc::unbounded_channel();
+    let (live_tx, live_rx) = mpsc::channel(LIVE_QUEUE_CAPACITY);
+    let (media_tx, media_rx) = mpsc::unbounded_channel();
 
     let window = AppWindow::new().context("create main window")?;
     ui::attach_callbacks(&window, action_tx);
@@ -594,7 +561,7 @@ pub async fn run(api_id: i32, api_hash: &str) -> Result<()> {
     let weak = window.as_weak();
     let timer = Timer::default();
     timer.start(TimerMode::Repeated, UI_POLL_INTERVAL, move || {
-        while let Ok(event) = event_rx.try_recv() {
+        for event in (0..LIVE_QUEUE_CAPACITY).map_while(|_| event_rx.try_recv().ok()) {
             ui::apply_event(&weak, event);
         }
     });
@@ -625,12 +592,15 @@ pub async fn run(api_id: i32, api_hash: &str) -> Result<()> {
         }
     });
 
-    window.run().context("run slint event loop")?;
+    let outcome = window.run().context("run slint event loop");
     worker.abort();
-    if let Some(handle) = shutdown_state.write().await.updates_task.take() {
+    let _ = worker.await;
+    let updates = shutdown_state.write().await.updates_task.take();
+    if let Some(handle) = updates {
         handle.abort();
+        let _ = handle.await;
     }
-    Ok(())
+    outcome
 }
 
 /// Connect, restore an existing session when possible, then consume UI actions.
@@ -640,9 +610,9 @@ async fn drive_login(
     state: Arc<RwLock<AppState>>,
 ) -> Result<()> {
     let WorkerChannels {
-        actions,
-        live,
-        media,
+        mut actions,
+        mut live,
+        mut media,
         live_tx,
         events,
         media_tx,
@@ -673,16 +643,9 @@ async fn drive_login(
     }
 
     loop {
-        // UI actions win over live traffic: a click must never queue behind a
-        // burst of updates. Only one action is handled per iteration.
-        let action = match actions.try_recv() {
-            Ok(action) => Some(action),
-            Err(mpsc::TryRecvError::Disconnected) => break,
-            Err(mpsc::TryRecvError::Empty) => None,
-        };
-        let had_action = action.is_some();
-
-        if let Some(action) = action {
+        tokio::select! {
+        action = actions.recv() => {
+            let Some(action) = action else { break };
             match action {
                 UserAction::SubmitPhone(phone) => {
                     let _ = events.send(AppEvent::Status("Requesting code...".into()));
@@ -739,7 +702,7 @@ async fn drive_login(
                 UserAction::PickAttachment => {
                     requests::pick_attachment(&state, &events).await;
                 }
-                UserAction::CopyMessage(msg_id) => requests::copy_message(msg_id, &state, &events),
+                UserAction::CopyMessage(msg_id) => requests::copy_message(msg_id, &state, &events).await,
                 UserAction::ReplyMessage(msg_id) => {
                     requests::reply_message(msg_id, &state, &events);
                 }
@@ -807,7 +770,7 @@ async fn drive_login(
                     "j" | "k" => {
                         let (cursor, len) = {
                             let guard = state.read().await;
-                            (guard.vim_cursor, guard.visible_dialogs().len())
+                            (guard.vim_cursor, guard.visible_dialogs().count())
                         };
                         let delta = if key == "j" { 1 } else { -1 };
                         let next = vim_move(cursor, delta, len);
@@ -842,15 +805,13 @@ async fn drive_login(
             }
         }
 
-        // Live events only touch the in-memory cache now (no RPC). Bound the
-        // batch so the loop always comes back to the action channel.
-        for _ in 0..LIVE_BATCH {
-            match live.try_recv() {
-                Ok(LiveEvent::NewMessage {
+        Some(update) = live.recv() => {
+            match update {
+                LiveEvent::NewMessage {
                     peer,
                     message,
                     download,
-                }) => {
+                } => {
                     requests::handle_live_message(
                         peer, message, download, &state, &events, &media_tx,
                     )
@@ -858,39 +819,28 @@ async fn drive_login(
                 }
                 // Edited/deleted updates carry no fields we cache. Never
                 // refetch dialogs here: that caused the request spam.
-                Ok(LiveEvent::DialogsChanged) => {}
-                Ok(LiveEvent::StreamFailed(err)) => {
+                LiveEvent::DialogsChanged => {}
+                LiveEvent::StreamFailed(err) => {
                     status_error(format!("updates: {err}"), &events);
                 }
-                Err(_) => break,
             }
         }
 
         // Finished downloads are applied to the cache first, so switching
         // folders and back still shows the image instead of "Loading...".
-        for _ in 0..LIVE_BATCH {
-            match media.try_recv() {
-                Ok(MediaResult {
-                    msg_id,
-                    path,
-                    full: false,
-                }) => {
-                    state.write().await.set_media_path(msg_id, &path);
-                    let _ = events.send(AppEvent::MediaReady { msg_id, path });
-                }
-                Ok(MediaResult {
-                    msg_id,
-                    path,
-                    full: true,
-                }) => {
+        Some(MediaResult { peer, msg_id, path, full }) = media.recv() => {
+            let mut guard = state.write().await;
+            if guard.selected_peer == Some(peer) {
+                if full {
                     let _ = events.send(AppEvent::FullMediaReady { msg_id, path });
+                } else if guard.set_media_path(msg_id, &path) {
+                    if let Some(index) = guard.selected() {
+                        let _ = events.send(AppEvent::MediaReady { index, msg_id, path });
+                    }
                 }
-                Err(_) => break,
             }
         }
 
-        if !had_action {
-            tokio::time::sleep(Duration::from_millis(10)).await;
         }
     }
     Ok(())
@@ -900,7 +850,7 @@ async fn drive_login(
 /// Codes and passwords are never included in the status text.
 async fn report(
     result: Result<AuthStep>,
-    events: &mpsc::Sender<AppEvent>,
+    events: &mpsc::UnboundedSender<AppEvent>,
     state: &Arc<RwLock<AppState>>,
     ctx: &WorkerContext,
     live: &mpsc::Sender<LiveEvent>,
@@ -965,9 +915,15 @@ async fn updates_loop(
         match pair {
             Some((client, receiver)) => {
                 if let Err(err) = updates::stream_once(client, receiver, &live).await {
-                    let _ = live.send(LiveEvent::StreamFailed(err.to_string()));
-                    reconnect_session(&ctx, &state).await;
+                    if live
+                        .send(LiveEvent::StreamFailed(err.to_string()))
+                        .await
+                        .is_err()
+                    {
+                        return;
+                    }
                     tokio::time::sleep(RECONNECT_DELAY).await;
+                    reconnect_session(&ctx, &state).await;
                 }
             }
             None => {
@@ -994,7 +950,11 @@ fn lightbox_path(message: &MessageInfo, cache_dir: Option<PathBuf>) -> Option<Pa
 }
 
 /// Show the best cached image for `msg_id` in the lightbox overlay.
-fn open_lightbox(msg_id: i32, state: &Arc<RwLock<AppState>>, events: &mpsc::Sender<AppEvent>) {
+fn open_lightbox(
+    msg_id: i32,
+    state: &Arc<RwLock<AppState>>,
+    events: &mpsc::UnboundedSender<AppEvent>,
+) {
     let path = state.try_read().ok().and_then(|guard| {
         let message = guard
             .messages()
@@ -1008,15 +968,15 @@ fn open_lightbox(msg_id: i32, state: &Arc<RwLock<AppState>>, events: &mpsc::Send
 }
 
 /// Show a failure in the status bar without panicking or leaving the app.
-fn status_error(err: impl std::fmt::Display, events: &mpsc::Sender<AppEvent>) {
+fn status_error(err: impl std::fmt::Display, events: &mpsc::UnboundedSender<AppEvent>) {
     let message = err.to_string().replace(['\r', '\n'], " ");
     let _ = events.send(AppEvent::Status(format!("Error: {message}")));
 }
 
 #[cfg(test)]
 mod tests {
-    use std::sync::mpsc;
     use std::time::Duration;
+    use tokio::sync::mpsc;
 
     use grammers_client::session::types::{PeerAuth, PeerRef};
 
@@ -1219,9 +1179,9 @@ mod tests {
             Vec::new(),
         )]);
 
-        assert_eq!(state.visible_dialogs().len(), 2);
+        assert_eq!(state.visible_dialogs().count(), 2);
         state.set_folder_id(2);
-        assert_eq!(state.visible_dialogs().len(), 1);
+        assert_eq!(state.visible_dialogs().count(), 1);
         assert_eq!(state.dialog(0).map(|d| d.title.as_str()), Some("Bob"));
     }
 
@@ -1242,8 +1202,9 @@ mod tests {
         state.set_dialogs(vec![dialog(1, "Alice"), saved]);
         state.set_folders(vec![folder(2, "Self", vec![real_user], Vec::new())]);
         state.set_folder_id(2);
-        assert_eq!(state.visible_dialogs().len(), 1);
-        assert_eq!(state.visible_dialogs()[0].title, "Saved Messages");
+        let visible: Vec<_> = state.visible_dialogs().collect();
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0].title, "Saved Messages");
     }
 
     #[test]
@@ -1278,7 +1239,7 @@ mod tests {
         state.set_folder_id(2);
 
         let visible = state.visible_dialogs();
-        let titles: Vec<_> = visible.iter().map(|d| d.title.as_str()).collect();
+        let titles: Vec<_> = visible.map(|d| d.title.as_str()).collect();
         assert_eq!(titles, ["Team"]);
     }
 
@@ -1289,9 +1250,12 @@ mod tests {
         archived.is_archived = true;
         state.set_dialogs(vec![dialog(1, "Alice"), archived]);
 
-        assert_eq!(state.visible_dialogs()[0].title, "Alice");
+        assert_eq!(state.dialog(0).map(|row| row.title.as_str()), Some("Alice"));
         state.set_folder_id(ARCHIVE_FOLDER_ID);
-        assert_eq!(state.visible_dialogs()[0].title, "Archived");
+        assert_eq!(
+            state.dialog(0).map(|row| row.title.as_str()),
+            Some("Archived")
+        );
         assert_eq!(state.folder_title(), "Archived chats");
     }
 
@@ -1305,9 +1269,9 @@ mod tests {
 
     #[test]
     fn status_errors_stay_on_one_line() {
-        let (tx, rx) = mpsc::channel();
+        let (tx, mut rx) = mpsc::unbounded_channel();
         status_error("flood wait\ntry later", &tx);
-        match rx.recv().expect("status event") {
+        match rx.try_recv().expect("status event") {
             AppEvent::Status(text) => assert_eq!(text, "Error: flood wait try later"),
             other => panic!("unexpected event: {other:?}"),
         }

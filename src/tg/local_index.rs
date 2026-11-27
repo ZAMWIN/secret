@@ -1,108 +1,165 @@
-//! In-memory full-text index for messages the client has already loaded.
-//!
-//! Tantivy keeps the index off the network path: queries work even when the
-//! account is offline. Only message ids are stored, and the application keeps
-//! the matching snapshots in its own bounded cache.
+//! Bounded offline search over messages already loaded by this session.
 
+use std::collections::VecDeque;
 use std::sync::Mutex;
 
-use anyhow::{Context as _, Result};
+use anyhow::{anyhow, Context as _, Result};
 use tantivy::collector::TopDocs;
-use tantivy::query::QueryParser;
-use tantivy::schema::TantivyDocument;
-use tantivy::schema::{Field, Schema, Value as _, INDEXED, STORED, TEXT};
+use tantivy::query::{BooleanQuery, Occur, QueryParser, TermQuery};
+use tantivy::schema::{
+    Field, IndexRecordOption, Schema, TantivyDocument, Value as _, INDEXED, STORED, STRING, TEXT,
+};
 use tantivy::{Index, IndexWriter, Term};
 
-use super::MessageInfo;
+use super::{MessageInfo, PeerId};
 
-/// Memory budget for the writer; small because the index holds only ids and text.
 const WRITER_BUDGET: usize = 15 * 1024 * 1024;
+const MESSAGE_LIMIT: usize = 2_000;
 
-/// Thread-safe owner of a Tantivy index and its writer.
+/// All methods perform synchronous work and must run on the blocking pool.
 pub struct LocalIndex {
     index: Index,
-    writer: Mutex<IndexWriter<TantivyDocument>>,
-    id_field: Field,
-    text_field: Field,
+    data: Mutex<LocalData>,
+    key: Field,
+    peer: Field,
+    id: Field,
+    text: Field,
+}
+
+struct LocalData {
+    writer: IndexWriter<TantivyDocument>,
+    messages: VecDeque<(PeerId, MessageInfo)>,
 }
 
 impl LocalIndex {
-    /// Create a fresh in-memory index with an `id` and a `text` field.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the writer cannot be opened.
+    /// Create an empty index for a single authenticated session.
     pub fn new() -> Result<Self> {
         let mut schema = Schema::builder();
-        let id_field = schema.add_i64_field("id", INDEXED | STORED);
-        let text_field = schema.add_text_field("text", TEXT | STORED);
+        let key = schema.add_text_field("key", STRING);
+        let peer = schema.add_text_field("peer", STRING);
+        let id = schema.add_i64_field("id", STORED | INDEXED);
+        let text = schema.add_text_field("text", TEXT);
         let index = Index::create_in_ram(schema.build());
         let writer = index
             .writer(WRITER_BUDGET)
             .context("open local index writer")?;
+        let data = Mutex::new(LocalData {
+            writer,
+            messages: VecDeque::new(),
+        });
         Ok(Self {
             index,
-            writer: Mutex::new(writer),
-            id_field,
-            text_field,
+            data,
+            key,
+            peer,
+            id,
+            text,
         })
     }
 
-    /// Add one message. Optimistic bubbles get skipped by the caller.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the document cannot be written or committed.
-    pub fn add(&self, message: &MessageInfo) -> Result<()> {
-        if message.id <= 0 {
-            return Ok(());
+    fn key(&self, peer: PeerId, id: i32) -> Term {
+        Term::from_field_text(self.key, &format!("{}:{id}", peer_key(peer)))
+    }
+
+    /// Upsert a batch, evict old snapshots, and commit once.
+    pub fn remember(&self, peer: PeerId, messages: Vec<MessageInfo>) -> Result<()> {
+        let mut data = self
+            .data
+            .lock()
+            .map_err(|_| anyhow!("local index lock poisoned"))?;
+        let LocalData {
+            writer,
+            messages: cached,
+        } = &mut *data;
+        let mut changed = false;
+        for message in messages.into_iter().filter(|message| message.id > 0) {
+            if let Some(row) = cached
+                .iter()
+                .position(|(p, known)| *p == peer && known.id == message.id)
+            {
+                if cached[row].1.text == message.text {
+                    cached[row].1 = message;
+                    continue;
+                }
+                cached.remove(row);
+                writer.delete_term(self.key(peer, message.id));
+            }
+            let mut document = TantivyDocument::default();
+            document.add_text(self.key, format!("{}:{}", peer_key(peer), message.id));
+            document.add_text(self.peer, peer_key(peer));
+            document.add_i64(self.id, i64::from(message.id));
+            document.add_text(self.text, &message.text);
+            writer
+                .add_document(document)
+                .context("add local index document")?;
+            cached.push_back((peer, message));
+            if cached.len() > MESSAGE_LIMIT {
+                if let Some((old_peer, old)) = cached.pop_front() {
+                    writer.delete_term(self.key(old_peer, old.id));
+                }
+            }
+            changed = true;
         }
-        let mut document = TantivyDocument::default();
-        document.add_i64(self.id_field, i64::from(message.id));
-        document.add_text(self.text_field, &message.text);
-        let mut writer = self.writer.lock().expect("local index writer poisoned");
-        writer
-            .add_document(document)
-            .context("add local index document")?;
-        writer.commit().context("commit local index")?;
+        if changed {
+            writer.commit().context("commit local index batch")?;
+        }
         Ok(())
     }
 
-    /// Remove a deleted message from the index.
-    pub fn remove(&self, msg_id: i32) {
-        let mut writer = self.writer.lock().expect("local index writer poisoned");
-        let _ = writer.delete_term(Term::from_field_i64(self.id_field, i64::from(msg_id)));
-        let _ = writer.commit();
+    /// Delete a message and its snapshot from this chat.
+    pub fn remove(&self, peer: PeerId, id: i32) -> Result<()> {
+        let mut data = self
+            .data
+            .lock()
+            .map_err(|_| anyhow!("local index lock poisoned"))?;
+        data.writer.delete_term(self.key(peer, id));
+        data.writer.commit().context("commit local index removal")?;
+        data.messages
+            .retain(|(p, message)| *p != peer || message.id != id);
+        Ok(())
     }
 
-    /// Return message ids matching `query`, best match first.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the query is malformed or the index cannot be read.
-    pub fn search(&self, query: &str, limit: usize) -> Result<Vec<i32>> {
+    /// Return matching snapshots from the requested chat, best match first.
+    pub fn search(&self, peer: PeerId, query: &str, limit: usize) -> Result<Vec<MessageInfo>> {
+        let data = self
+            .data
+            .lock()
+            .map_err(|_| anyhow!("local index lock poisoned"))?;
         let reader = self.index.reader().context("open local index reader")?;
         let searcher = reader.searcher();
-        let parser = QueryParser::for_index(&self.index, vec![self.text_field]);
+        let parser = QueryParser::for_index(&self.index, vec![self.text]);
         let parsed = parser
             .parse_query(query)
             .context("parse local search query")?;
+        let chat = TermQuery::new(
+            Term::from_field_text(self.peer, &peer_key(peer)),
+            IndexRecordOption::Basic,
+        );
+        let filter = BooleanQuery::new(vec![(Occur::Must, parsed), (Occur::Must, Box::new(chat))]);
         let top = searcher
-            .search(&parsed, &TopDocs::with_limit(limit))
+            .search(&filter, &TopDocs::with_limit(limit))
             .context("search local index")?;
-        let mut ids = Vec::with_capacity(top.len());
+        let mut results = Vec::with_capacity(top.len());
         for (_, address) in top {
             let document = searcher
                 .doc::<TantivyDocument>(address)
                 .context("read local index document")?;
-            if let Some(value) = document.get_first(self.id_field) {
-                if let Some(id) = value.as_i64() {
-                    ids.push(id as i32);
-                }
+            let id = document.get_first(self.id).and_then(|value| value.as_i64());
+            if let Some((_, message)) = data
+                .messages
+                .iter()
+                .find(|(p, message)| *p == peer && id == Some(i64::from(message.id)))
+            {
+                results.push(message.clone());
             }
         }
-        Ok(ids)
+        Ok(results)
     }
+}
+
+fn peer_key(peer: PeerId) -> String {
+    peer.bot_api_dialog_id()
+        .map_or_else(|| "self".into(), |id| id.to_string())
 }
 
 #[cfg(test)]

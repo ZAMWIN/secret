@@ -10,7 +10,10 @@ use anyhow::{bail, Context as _, Result};
 use grammers_client::media::{Downloadable, Media, Photo, PhotoSize};
 use grammers_client::message::Message;
 use grammers_client::Client;
+use tokio::io::AsyncWriteExt as _;
 use tokio::sync::Semaphore;
+
+mod cache;
 
 /// Maximum number of media files downloaded at the same time.
 pub const MAX_CONCURRENT_DOWNLOADS: usize = 3;
@@ -129,6 +132,12 @@ pub fn media_cache_dir() -> Option<PathBuf> {
     Some(dirs::data_dir()?.join("tg-rs").join("media"))
 }
 
+/// Clear the attachment cache, leaving the session and avatars alone.
+pub async fn clear_media_cache() -> Result<usize> {
+    let dir = media_cache_dir().context("no media cache directory")?;
+    cache::clear(&dir).await.context("clear media cache")
+}
+
 /// Download a message's photo or sticker unless it is already cached.
 ///
 /// # Errors
@@ -159,7 +168,7 @@ async fn download_from_media(client: &Client, media: &Media, cache_dir: &Path) -
         Some(thumb) => fetch_to_cache(client, &thumb, &path).await?,
         None => fetch_to_cache(client, media, &path).await?,
     }
-    tracing::info!(path = ?path, file_id = reference.file_id, "downloaded media");
+    tracing::debug!(path = ?path, file_id = reference.file_id, "downloaded media");
     Ok(path)
 }
 
@@ -189,35 +198,26 @@ pub async fn download_full_photo(
     }
     let size = largest_thumb(photo).context("photo has no usable size")?;
     fetch_to_cache(client, &size, &path).await?;
-    tracing::info!(path = ?path, file_id = id, "downloaded full photo");
+    tracing::debug!(path = ?path, file_id = id, "downloaded full photo");
     Ok(path)
 }
 
 /// Fetch one downloadable into a temporary file, then publish it atomically.
-async fn fetch_to_cache<D: Downloadable>(client: &Client, item: &D, path: &Path) -> Result<()> {
-    let _permit = DOWNLOAD_LIMIT
-        .acquire()
-        .await
-        .context("media download semaphore closed")?;
-    if let Some(parent) = path.parent() {
-        tokio::fs::create_dir_all(parent)
-            .await
-            .context("create media cache directory")?;
-    }
-    let mut temp_name = path.as_os_str().to_os_string();
-    temp_name.push(".part");
-    let temp = PathBuf::from(temp_name);
-    fetch(client, item, &temp).await?;
-    tokio::fs::rename(&temp, path)
-        .await
-        .context("publish downloaded media")?;
-    Ok(())
-}
-
-/// Download any grammers downloadable into `path`.
-async fn fetch<D: Downloadable>(client: &Client, item: &D, path: &Path) -> Result<()> {
-    client
-        .download_media(item, path)
-        .await
-        .context("download media")
+pub(super) async fn fetch_to_cache<D: Downloadable>(
+    client: &Client,
+    item: &D,
+    path: &Path,
+) -> Result<()> {
+    cache::populate(path, |temporary| async move {
+        // Unlike download_media's large-file path, the iterator owns all work;
+        // cancelling this future also stops further requests for the file.
+        let mut download = client.iter_download(item);
+        let mut file = tokio::fs::File::create_new(temporary).await?;
+        while let Some(chunk) = download.next().await.context("download media chunk")? {
+            file.write_all(&chunk).await?;
+        }
+        file.flush().await?;
+        Ok(())
+    })
+    .await
 }

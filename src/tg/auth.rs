@@ -106,7 +106,8 @@ pub async fn login(
     let SenderPool { runner, handle, .. } =
         SenderPool::with_configuration(Arc::clone(&session), api_id, connection_params());
     let client = Client::new(handle);
-    let runner_task = tokio::spawn(runner.run());
+    let mut runner_tasks = tokio::task::JoinSet::new();
+    runner_tasks.spawn(runner.run());
 
     let token = client
         .request_login_code(phone, api_hash)
@@ -126,7 +127,7 @@ pub async fn login(
         Err(err) => return Err(err).context("sign in"),
     }
 
-    runner_task.abort();
+    runner_tasks.shutdown().await;
     verify_session_file(session_path)
 }
 

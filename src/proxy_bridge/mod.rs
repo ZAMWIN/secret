@@ -19,7 +19,7 @@ use std::sync::Arc;
 use anyhow::{Context as _, Result};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::task::JoinHandle;
+use tokio::task::{JoinHandle, JoinSet};
 
 pub use config::{from_env, Config};
 
@@ -41,19 +41,23 @@ pub(crate) fn spawn_on(listener: TcpListener, config: Config) -> JoinHandle<()> 
     let config = Arc::new(config);
 
     tokio::spawn(async move {
+        let mut connections = JoinSet::new();
         loop {
-            match listener.accept().await {
-                Ok((stream, _)) => {
-                    let config = Arc::clone(&config);
-                    tokio::spawn(async move {
-                        if let Err(err) = handle(stream, config).await {
-                            tracing::debug!(error = %err, "proxy bridge connection closed");
-                        }
-                    });
-                }
-                Err(err) => {
-                    tracing::warn!(error = %err, "SOCKS5 accept failed");
-                    break;
+            tokio::select! {
+                result = listener.accept() => match result {
+                    Ok((stream, _)) => {
+                        let config = Arc::clone(&config);
+                        connections.spawn(async move { handle(stream, config).await });
+                    }
+                    Err(err) => {
+                        tracing::debug!(error = %err, "SOCKS5 accept failed");
+                        break;
+                    }
+                },
+                Some(result) = connections.join_next() => match result {
+                    Ok(Ok(())) => {}
+                    Ok(Err(err)) => tracing::debug!(error = %err, "proxy bridge connection closed"),
+                    Err(err) => tracing::debug!(error = %err, "proxy bridge task failed"),
                 }
             }
         }
@@ -74,17 +78,13 @@ async fn handle(stream: TcpStream, config: Arc<Config>) -> Result<()> {
     upstream.write_all(&handshake.init).await?;
     let (up, down) = handshake.into_streams();
 
-    let (client_read, client_write) = client.into_split();
-    let (upstream_read, upstream_write) = upstream.into_split();
-    let mut to_proxy = tokio::spawn(pipe(client_read, upstream_write, up));
-    let mut to_client = tokio::spawn(pipe(upstream_read, client_write, down));
+    let (client_read, client_write) = client.split();
+    let (upstream_read, upstream_write) = upstream.split();
 
     let outcome: std::io::Result<()> = tokio::select! {
-        result = &mut to_proxy => result.context("join client->proxy task")?,
-        result = &mut to_client => result.context("join proxy->client task")?,
+        result = pipe(client_read, upstream_write, up) => result,
+        result = pipe(upstream_read, client_write, down) => result,
     };
-    to_proxy.abort();
-    to_client.abort();
     outcome.context("bridge pipe")
 }
 

@@ -4,7 +4,6 @@
 //! gaps. This module only drives `Client::stream_updates` and translates the
 //! resulting updates into plain events for the application layer.
 
-use std::sync::mpsc::Sender as StdSender;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
@@ -48,10 +47,11 @@ pub fn classify(update: Update) -> Option<LiveEvent> {
     match update {
         Update::NewMessage(message) => {
             let info = message_info(&message, 0);
+            let peer = message.peer_id();
             let download = (info.media.is_some() && info.media_path.is_none())
-                .then(|| Box::new(message.clone().into_inner()));
+                .then(|| Box::new(message.into_inner()));
             Some(LiveEvent::NewMessage {
-                peer: message.peer_id(),
+                peer,
                 message: info,
                 download,
             })
@@ -71,7 +71,7 @@ pub fn classify(update: Update) -> Option<LiveEvent> {
 pub async fn stream_once(
     client: Client,
     updates: mpsc::Receiver<UpdatesLike>,
-    events: &StdSender<LiveEvent>,
+    events: &mpsc::Sender<LiveEvent>,
 ) -> Result<()> {
     let mut stream = client
         .stream_updates(updates, UpdatesConfiguration { catch_up: true })
@@ -81,7 +81,7 @@ pub async fn stream_once(
     loop {
         let update = stream.next().await.context("read update")?;
         if let Some(event) = classify(update) {
-            let _ = events.send(event);
+            events.send(event).await.context("update receiver closed")?;
         }
     }
 }

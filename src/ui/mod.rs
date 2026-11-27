@@ -1,5 +1,5 @@
 //! UI layer. Slint renders a snapshot and emits actions; no async and no
-//! network calls happen here. Callbacks only push into a std mpsc channel.
+//! network calls happen here. Callbacks only push into a Tokio mpsc channel.
 
 use std::path::{Path, PathBuf};
 
@@ -54,6 +54,8 @@ pub enum AppEvent {
     },
     /// A background download finished for the message with this id.
     MediaReady {
+        /// Current sidebar row of the chat that requested the media.
+        index: usize,
         /// Server id of the message whose attachment is ready.
         msg_id: i32,
         /// Path of the cached image.
@@ -214,7 +216,10 @@ fn id_or_none(id: i32) -> Option<i32> {
 }
 
 /// Register window callbacks. Each handler does one non-blocking channel send.
-pub fn attach_callbacks(window: &AppWindow, actions: std::sync::mpsc::Sender<UserAction>) {
+pub fn attach_callbacks(
+    window: &AppWindow,
+    actions: tokio::sync::mpsc::UnboundedSender<UserAction>,
+) {
     let tx = actions.clone();
     window.on_submit_phone(move |value| {
         let _ = tx.send(UserAction::SubmitPhone(value.into()));
@@ -381,25 +386,21 @@ pub fn apply_event(window: &slint::Weak<AppWindow>, event: AppEvent) {
         }
 
         AppEvent::Folders(items) => window.set_folders(map_folders(&items)),
-        AppEvent::MediaReady { msg_id, path } => {
+        AppEvent::MediaReady {
+            index,
+            msg_id,
+            path,
+        } => {
             let dialogs = window.get_dialogs();
-            for dialog_row in 0..dialogs.row_count() {
-                let Some(mut dialog) = dialogs.row_data(dialog_row) else {
-                    continue;
-                };
+            if let Some(dialog) = dialogs.row_data(index) {
                 let messages = dialog.messages;
-                let Some(row) = (0..messages.row_count()).find(|&row| {
+                if let Some(row) = (0..messages.row_count()).find(|&row| {
                     messages
                         .row_data(row)
                         .is_some_and(|bubble| bubble.id == msg_id)
-                }) else {
-                    continue;
-                };
-                if set_bubble_image(&messages, row, &path) {
-                    dialog.messages = messages;
-                    dialogs.set_row_data(dialog_row, dialog);
+                }) {
+                    set_bubble_image(&messages, row, &path);
                 }
-                break;
             }
         }
         AppEvent::FullMediaReady { msg_id, path } => {
@@ -810,6 +811,7 @@ mod tests {
             message: message("accepted", true, 0, true),
         };
         let _event = AppEvent::MediaReady {
+            index: 0,
             msg_id: 42,
             path: std::path::PathBuf::from("cache/42.jpg"),
         };
@@ -1278,7 +1280,7 @@ mod tests {
 
     #[test]
     fn window_and_panels_are_responsive() {
-        let markup = include_str!("../../ui/app.slint");
+        let markup = include_str!("../../ui/app.slint").replace("\r\n", "\n");
         assert!(
             markup.contains("min-width: 720px;"),
             "window has a minimum width"
@@ -1315,7 +1317,7 @@ mod tests {
 
     #[test]
     fn slint_feed_stretches_and_composer_stays_at_bottom() {
-        let markup = include_str!("../../ui/app.slint");
+        let markup = include_str!("../../ui/app.slint").replace("\r\n", "\n");
         assert!(
             markup.contains("horizontal-stretch: 1;\n                        vertical-stretch: 1;\n                        if root.chat-search-active"),
             "the message feed must take the remaining height"

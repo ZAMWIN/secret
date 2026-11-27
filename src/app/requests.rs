@@ -4,16 +4,17 @@
 //! the UI as [`AppEvent`] snapshots, and failures stay in the status bar.
 
 use std::path::PathBuf;
-use std::sync::{mpsc, Arc};
+use std::sync::Arc;
 
 use grammers_client::message::Message;
-use tokio::sync::RwLock;
+use tokio::sync::{mpsc::UnboundedSender, RwLock};
 
 use crate::tg::actions;
 use crate::tg::client::{
     get_history, get_profile, list_dialogs, list_folders, new_dialog_iter, optimistic_message,
     send_text as tg_send_text,
 };
+use crate::tg::local_index::LocalIndex;
 use crate::tg::search as tg_search;
 use crate::tg::{downloader, Client, DialogInfo, FolderInfo, MessageInfo, PeerId};
 use crate::ui::AppEvent;
@@ -25,83 +26,111 @@ use super::{
 };
 
 /// Start one background media download; completion returns to the worker.
-fn spawn_download(
+async fn queue_downloads(
+    state: &Arc<RwLock<AppState>>,
+    client: &Client,
+    peer: PeerId,
+    messages: impl IntoIterator<Item = Message>,
+    media: &UnboundedSender<MediaResult>,
+) {
+    let Some(cache_dir) = downloader::media_cache_dir() else {
+        return;
+    };
+    let mut state = state.write().await;
+    if state.selected_peer != Some(peer) {
+        return;
+    }
+    while state.media_tasks.try_join_next().is_some() {}
+    for message in messages {
+        let (client, cache_dir, media) = (client.clone(), cache_dir.clone(), media.clone());
+        state
+            .media_tasks
+            .spawn(download_message(client, peer, message, cache_dir, media));
+    }
+}
+
+async fn download_message(
     client: Client,
+    peer: PeerId,
     message: Message,
     cache_dir: PathBuf,
-    media: mpsc::Sender<MediaResult>,
-    events: mpsc::Sender<AppEvent>,
+    media: UnboundedSender<MediaResult>,
 ) {
-    tokio::spawn(async move {
-        let msg_id = message.id();
-        match downloader::download_media(&client, &message, &cache_dir).await {
+    let msg_id = message.id();
+    match downloader::download_media(&client, &message, &cache_dir).await {
+        Ok(path) => {
+            let _ = media.send(MediaResult {
+                peer,
+                msg_id,
+                path,
+                full: false,
+            });
+        }
+        Err(err) => {
+            tracing::debug!(error = %err, msg_id, "media download failed");
+            return;
+        }
+    }
+    // The preview is visible now; fetch the high-resolution copy in the
+    // background so opening the lightbox never waits for the network.
+    if downloader::message_media_ref(&message)
+        .is_some_and(|media| media.kind == crate::tg::MediaKind::Photo)
+    {
+        match downloader::download_full_photo(&client, &message, &cache_dir).await {
             Ok(path) => {
                 let _ = media.send(MediaResult {
+                    peer,
                     msg_id,
                     path,
-                    full: false,
+                    full: true,
                 });
             }
             Err(err) => {
-                tracing::warn!(error = %err, msg_id, "media download failed");
-                let _ = events.send(AppEvent::Status(format!("Media download failed: {err}")));
-                return;
+                tracing::debug!(error = %err, msg_id, "full photo download failed");
             }
         }
-        // The preview is visible now; fetch the high-resolution copy in the
-        // background so opening the lightbox never waits for the network.
-        if downloader::message_media_ref(&message)
-            .is_some_and(|media| media.kind == crate::tg::MediaKind::Photo)
-        {
-            let full_client = client.clone();
-            let full_events = events.clone();
-            let full_media = media.clone();
-            let full_dir = cache_dir.clone();
-            tokio::spawn(async move {
-                match downloader::download_full_photo(&full_client, &message, &full_dir).await {
-                    Ok(path) => {
-                        let _ = full_media.send(MediaResult {
-                            msg_id,
-                            path,
-                            full: true,
-                        });
-                    }
-                    Err(err) => {
-                        tracing::warn!(error = %err, msg_id, "full photo download failed");
-                        let _ = full_events
-                            .send(AppEvent::Status(format!("Full photo unavailable: {err}")));
-                    }
-                }
-            });
-        }
-    });
+    }
 }
 
 /// Index loaded messages in a blocking task, off the UI and tokio workers.
-async fn index_messages(state: &Arc<RwLock<AppState>>, messages: Vec<MessageInfo>) {
-    let index = state.write().await.local_index();
-    tokio::spawn(async move {
-        let _ = tokio::task::spawn_blocking(move || {
-            for message in &messages {
-                if let Err(err) = index.add(message) {
-                    tracing::warn!(error = %err, "local indexing failed");
-                }
-            }
-        })
-        .await;
-    });
+async fn index_messages(state: &Arc<RwLock<AppState>>, peer: PeerId, messages: Vec<MessageInfo>) {
+    if messages.is_empty() {
+        return;
+    }
+    let existing = state.read().await.local_index.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        let index = match existing {
+            Some(index) => index,
+            None => Arc::new(LocalIndex::new()?),
+        };
+        index.remember(peer, messages)?;
+        Ok::<_, anyhow::Error>(index)
+    })
+    .await;
+    match result {
+        Ok(Ok(index)) => state.write().await.local_index = Some(index),
+        Ok(Err(err)) => tracing::warn!(error = %err, "local indexing failed"),
+        Err(err) => tracing::warn!(error = %err, "local indexing task failed"),
+    }
 }
 
 /// Drop one message from the offline index after a server-side deletion.
-async fn unindex_message(state: &Arc<RwLock<AppState>>, msg_id: i32) {
-    let index = state.write().await.local_index();
-    tokio::spawn(async move {
-        let _ = tokio::task::spawn_blocking(move || index.remove(msg_id)).await;
-    });
+async fn unindex_message(state: &Arc<RwLock<AppState>>, peer: PeerId, msg_id: i32) {
+    let index = state.read().await.local_index.clone();
+    if let Some(index) = index {
+        match tokio::task::spawn_blocking(move || index.remove(peer, msg_id)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => tracing::warn!(error = %err, "local index deletion failed"),
+            Err(err) => tracing::warn!(error = %err, "local index deletion task failed"),
+        }
+    }
 }
 
 /// Switch to the dialog screen and load its real conversation list.
-pub(super) async fn show_dialogs(state: &Arc<RwLock<AppState>>, events: &mpsc::Sender<AppEvent>) {
+pub(super) async fn show_dialogs(
+    state: &Arc<RwLock<AppState>>,
+    events: &UnboundedSender<AppEvent>,
+) {
     let _ = events.send(AppEvent::Screen(3));
     let _ = events.send(AppEvent::Status("Loading dialogs...".into()));
 
@@ -142,7 +171,7 @@ pub(super) async fn show_dialogs(state: &Arc<RwLock<AppState>>, events: &mpsc::S
                 guard.set_folders(folders.clone());
                 guard.resolve_visible_selected();
                 let selected = guard.selected();
-                let visible = guard.visible_dialogs();
+                let visible = guard.visible_dialogs().cloned().collect();
                 (visible, selected)
             };
             let _ = events.send(AppEvent::Folders(folders));
@@ -160,7 +189,7 @@ pub(super) async fn show_dialogs(state: &Arc<RwLock<AppState>>, events: &mpsc::S
 /// Fetch the next page of dialogs when the sidebar is scrolled to the bottom.
 pub(super) async fn load_more_dialogs(
     state: &Arc<RwLock<AppState>>,
-    events: &mpsc::Sender<AppEvent>,
+    events: &UnboundedSender<AppEvent>,
 ) {
     let (iter, client) = {
         let mut guard = state.write().await;
@@ -208,8 +237,8 @@ pub(super) async fn load_more_dialogs(
 pub(super) async fn load_history(
     index: usize,
     state: &Arc<RwLock<AppState>>,
-    events: &mpsc::Sender<AppEvent>,
-    media: &mpsc::Sender<MediaResult>,
+    events: &UnboundedSender<AppEvent>,
+    media: &UnboundedSender<MediaResult>,
 ) {
     let Some(dialog) = state.read().await.dialog(index).cloned() else {
         return;
@@ -237,28 +266,20 @@ pub(super) async fn load_history(
             // Cache and channel each own their snapshot; no shared pointer needed.
             {
                 let mut guard = state.write().await;
+                guard.media_tasks.abort_all();
                 guard.set_open(index, dialog.peer.id, history.messages.clone());
-                guard.remember_local(history.messages.iter());
             }
-            index_messages(state, history.messages.clone()).await;
+            let indexed = history.messages.clone();
+            let _ = events.send(AppEvent::LightboxClose);
             let _ = events.send(AppEvent::Selected(index as i32));
             let _ = events.send(AppEvent::History {
                 index,
                 messages: history.messages,
                 unread: dialog.unread_count,
             });
-            if let Some(cache_dir) = downloader::media_cache_dir() {
-                for message in history.downloads {
-                    spawn_download(
-                        client.clone(),
-                        message,
-                        cache_dir.clone(),
-                        media.clone(),
-                        events.clone(),
-                    );
-                }
-            }
+            queue_downloads(state, &client, dialog.peer.id, history.downloads, media).await;
             let _ = events.send(AppEvent::Status(format!("Loaded {count} messages")));
+            index_messages(state, dialog.peer.id, indexed).await;
         }
         Err(err) => status_error(err, events),
     }
@@ -266,7 +287,7 @@ pub(super) async fn load_history(
 
 /// Translate a cached message change into the smallest set of UI events.
 fn emit_message_change(
-    events: &mpsc::Sender<AppEvent>,
+    events: &UnboundedSender<AppEvent>,
     index: usize,
     delta: DialogDelta,
     change: MessageChange,
@@ -310,7 +331,7 @@ pub(super) async fn send_text(
     reply_to: Option<i32>,
     edit_id: Option<i32>,
     state: &Arc<RwLock<AppState>>,
-    events: &mpsc::Sender<AppEvent>,
+    events: &UnboundedSender<AppEvent>,
 ) {
     let _ = events.send(AppEvent::ClearDraft);
 
@@ -341,23 +362,17 @@ pub(super) async fn send_text(
         match actions::edit_message(&client, &peer_ref, msg_id, body).await {
             Ok(()) => {
                 let rich_text = text_parser::format_markdown(body, &[]);
-                if let Some((row, message)) =
-                    state
-                        .write()
-                        .await
-                        .edit_cached(peer, msg_id, body.into(), rich_text)
-                {
+                let edited = state
+                    .write()
+                    .await
+                    .edit_cached(peer, msg_id, body.into(), rich_text);
+                if let Some((row, message)) = edited {
                     let _ = events.send(AppEvent::ReplaceMessage {
                         index,
                         row,
                         message: message.clone(),
                     });
-                    unindex_message(state, msg_id).await;
-                    state
-                        .write()
-                        .await
-                        .remember_local(std::iter::once(&message));
-                    index_messages(state, vec![message]).await;
+                    index_messages(state, peer, vec![message]).await;
                 }
                 let _ = events.send(AppEvent::Status("Message edited".into()));
                 let _ = events.send(AppEvent::ComposerModeClear);
@@ -384,11 +399,7 @@ pub(super) async fn send_text(
             if let Some((delta, change)) = state.write().await.apply_message(peer, &accepted) {
                 emit_message_change(events, index, delta, change);
             }
-            state
-                .write()
-                .await
-                .remember_local(std::iter::once(&accepted));
-            index_messages(state, vec![accepted]).await;
+            index_messages(state, peer, vec![accepted]).await;
             let _ = events.send(AppEvent::Status("Message sent".into()));
             let _ = events.send(AppEvent::ComposerModeClear);
         }
@@ -411,14 +422,13 @@ pub(super) async fn send_text(
 /// Pick a local file with the native dialog and upload it to the open chat.
 pub(super) async fn pick_attachment(
     state: &Arc<RwLock<AppState>>,
-    events: &mpsc::Sender<AppEvent>,
+    events: &UnboundedSender<AppEvent>,
 ) {
     let selected = {
         let guard = state.read().await;
         guard.selected().and_then(|index| {
             guard
                 .dialog(index)
-                .cloned()
                 .map(|dialog| (index, dialog.peer, dialog.peer.id))
         })
     };
@@ -454,52 +464,46 @@ pub(super) async fn pick_attachment(
 }
 
 /// Copy a message's text to the system clipboard without touching the UI thread.
-pub(super) fn copy_message(
+pub(super) async fn copy_message(
     msg_id: i32,
     state: &Arc<RwLock<AppState>>,
-    events: &mpsc::Sender<AppEvent>,
+    events: &UnboundedSender<AppEvent>,
 ) {
-    let Some(text) = state
-        .try_read()
-        .ok()
-        .and_then(|guard| {
-            guard
-                .messages()
-                .iter()
-                .find(|message| message.id == msg_id)
-                .map(|message| message.text.clone())
-        })
-        .filter(|text| !text.is_empty())
+    let text = state
+        .read()
+        .await
+        .messages()
+        .iter()
+        .find(|message| message.id == msg_id && !message.text.is_empty())
+        .map(|message| message.text.clone());
+    let Some(text) = text
     else {
         let _ = events.send(AppEvent::Status("Nothing to copy".into()));
         return;
     };
-    let clipboard_events = events.clone();
-    tokio::spawn(async move {
-        match tokio::task::spawn_blocking(move || {
-            let mut clipboard = arboard::Clipboard::new()?;
-            clipboard.set_text(text)
-        })
-        .await
-        {
-            Ok(Ok(())) => {
-                let _ = clipboard_events.send(AppEvent::Status("Copied".into()));
-            }
-            Ok(Err(err)) => {
-                let _ = clipboard_events.send(AppEvent::Status(format!("Clipboard error: {err}")));
-            }
-            Err(err) => {
-                let _ = clipboard_events.send(AppEvent::Status(format!("Clipboard error: {err}")));
-            }
+    copy_text(text, events).await;
+}
+
+pub(super) async fn copy_text(text: String, events: &UnboundedSender<AppEvent>) {
+    let outcome = tokio::task::spawn_blocking(move || {
+        let mut clipboard = arboard::Clipboard::new()?;
+        clipboard.set_text(text)
+    })
+    .await;
+    match outcome {
+        Ok(Ok(())) => {
+            let _ = events.send(AppEvent::Status("Copied".into()));
         }
-    });
+        Ok(Err(err)) => status_error(format!("clipboard: {err}"), events),
+        Err(err) => status_error(format!("clipboard task: {err}"), events),
+    }
 }
 
 /// Show the reply banner for one cached message.
 pub(super) fn reply_message(
     msg_id: i32,
     state: &Arc<RwLock<AppState>>,
-    events: &mpsc::Sender<AppEvent>,
+    events: &UnboundedSender<AppEvent>,
 ) {
     let Some(preview) = state.try_read().ok().and_then(|guard| {
         guard
@@ -526,7 +530,7 @@ pub(super) fn reply_message(
 pub(super) fn begin_edit(
     msg_id: i32,
     state: &Arc<RwLock<AppState>>,
-    events: &mpsc::Sender<AppEvent>,
+    events: &UnboundedSender<AppEvent>,
 ) {
     let Some(text) = state.try_read().ok().and_then(|guard| {
         guard
@@ -544,12 +548,12 @@ pub(super) fn begin_edit(
 pub(super) async fn delete_message(
     msg_id: i32,
     state: &Arc<RwLock<AppState>>,
-    events: &mpsc::Sender<AppEvent>,
+    events: &UnboundedSender<AppEvent>,
 ) {
     let selected = {
         let guard = state.read().await;
         guard.selected().and_then(|index| {
-            guard.dialog(index).cloned().map(|dialog| {
+            guard.dialog(index).map(|dialog| {
                 let peer = dialog.peer.id;
                 (index, dialog.peer, peer)
             })
@@ -567,7 +571,7 @@ pub(super) async fn delete_message(
             let row = state.write().await.remove_message_by_id(peer, msg_id);
             if let Some(row) = row {
                 let _ = events.send(AppEvent::DeleteMessage { index, row });
-                unindex_message(state, msg_id).await;
+                unindex_message(state, peer, msg_id).await;
             }
             let _ = events.send(AppEvent::Status("Message deleted".into()));
         }
@@ -579,7 +583,7 @@ pub(super) async fn delete_message(
 pub(super) async fn mark_read(
     index: i32,
     state: &Arc<RwLock<AppState>>,
-    events: &mpsc::Sender<AppEvent>,
+    events: &UnboundedSender<AppEvent>,
 ) {
     let index = match usize::try_from(index) {
         Ok(index) => index,
@@ -607,7 +611,10 @@ pub(super) async fn mark_read(
 }
 
 /// Load the account profile and show the settings screen.
-pub(super) async fn show_settings(state: &Arc<RwLock<AppState>>, events: &mpsc::Sender<AppEvent>) {
+pub(super) async fn show_settings(
+    state: &Arc<RwLock<AppState>>,
+    events: &UnboundedSender<AppEvent>,
+) {
     let Some(client) = state.read().await.client() else {
         status_error("no active Telegram session", events);
         return;
@@ -626,28 +633,20 @@ pub(super) async fn show_settings(state: &Arc<RwLock<AppState>>, events: &mpsc::
 }
 
 /// Remove every cached media file without touching the session database.
-pub(super) async fn clear_cache(events: &mpsc::Sender<AppEvent>) {
-    let Some(dir) = downloader::media_cache_dir() else {
-        status_error("no media cache directory", events);
-        return;
-    };
-    let mut removed = 0;
-    if let Ok(mut entries) = tokio::fs::read_dir(&dir).await {
-        while let Ok(Some(entry)) = entries.next_entry().await {
-            let path = entry.path();
-            if path.is_file() && tokio::fs::remove_file(&path).await.is_ok() {
-                removed += 1;
-            }
+pub(super) async fn clear_cache(events: &UnboundedSender<AppEvent>) {
+    match downloader::clear_media_cache().await {
+        Ok(removed) => {
+            let _ = events.send(AppEvent::Status(format!("Cleared {removed} cached files")));
         }
+        Err(err) => status_error(err, events),
     }
-    let _ = events.send(AppEvent::Status(format!("Cleared {removed} cached files")));
 }
 
 /// Search all chats on the server and replace the sidebar with the results.
 pub(super) async fn search_global(
     query: &str,
     state: &Arc<RwLock<AppState>>,
-    events: &mpsc::Sender<AppEvent>,
+    events: &UnboundedSender<AppEvent>,
 ) {
     let query = query.trim();
     if query.len() < 2 {
@@ -680,8 +679,8 @@ pub(super) async fn search_global(
 pub(super) async fn pick_search_result(
     index: usize,
     state: &Arc<RwLock<AppState>>,
-    events: &mpsc::Sender<AppEvent>,
-    media: &mpsc::Sender<MediaResult>,
+    events: &UnboundedSender<AppEvent>,
+    media: &UnboundedSender<MediaResult>,
 ) {
     let Some(hit) = state.read().await.search_result(index).cloned() else {
         return;
@@ -700,7 +699,7 @@ pub(super) async fn pick_search_result(
             is_pinned: false,
             is_archived: false,
         });
-        guard.visible_dialogs()
+        guard.visible_dialogs().cloned().collect::<Vec<_>>()
     };
     let target = visible
         .iter()
@@ -716,7 +715,7 @@ pub(super) async fn pick_search_result(
 pub(super) async fn local_search(
     query: &str,
     state: &Arc<RwLock<AppState>>,
-    events: &mpsc::Sender<AppEvent>,
+    events: &UnboundedSender<AppEvent>,
 ) {
     let query = query.trim();
     if query.is_empty() {
@@ -735,23 +734,15 @@ pub(super) async fn local_search(
     };
 
     // Offline index first: instant results for everything already downloaded.
-    let (index, cached) = {
-        let mut guard = state.write().await;
-        (guard.local_index(), guard.local_messages().to_vec())
-    };
-    if !cached.is_empty() {
+    let index = state.read().await.local_index.clone();
+    if let Some(index) = index {
         let indexed_query = query.to_owned();
-        let found = tokio::task::spawn_blocking(move || index.search(&indexed_query, 50)).await;
-        if let Ok(Ok(ids)) = found {
-            if !ids.is_empty() {
-                let results = ids
-                    .into_iter()
-                    .filter_map(|id| cached.iter().find(|message| message.id == id).cloned())
-                    .collect::<Vec<_>>();
-                if !results.is_empty() {
-                    let _ = events.send(AppEvent::ChatSearch(results));
-                    return;
-                }
+        let found =
+            tokio::task::spawn_blocking(move || index.search(peer.id, &indexed_query, 50)).await;
+        if let Ok(Ok(results)) = found {
+            if !results.is_empty() {
+                let _ = events.send(AppEvent::ChatSearch(results));
+                return;
             }
         }
     }
@@ -776,8 +767,8 @@ pub(super) async fn handle_live_message(
     message: MessageInfo,
     download: Option<Box<Message>>,
     state: &Arc<RwLock<AppState>>,
-    events: &mpsc::Sender<AppEvent>,
-    media: &mpsc::Sender<MediaResult>,
+    events: &UnboundedSender<AppEvent>,
+    media: &UnboundedSender<MediaResult>,
 ) {
     let result = state.write().await.apply_message(peer, &message);
     let Some((delta, change)) = result else {
@@ -786,29 +777,18 @@ pub(super) async fn handle_live_message(
     };
     let index = delta.from.unwrap_or(0);
     let indexing = match &change {
-        MessageChange::Append(snapshot) => Some((snapshot.clone(), false)),
-        MessageChange::Replace { message, .. } => Some((message.clone(), true)),
+        MessageChange::Append(snapshot) => Some(snapshot.clone()),
+        MessageChange::Replace { message, .. } => Some(message.clone()),
         MessageChange::None => None,
     };
     emit_message_change(events, index, delta, change);
-    if let Some((snapshot, replacing)) = indexing {
-        if replacing {
-            unindex_message(state, snapshot.id).await;
-        }
-        state
-            .write()
-            .await
-            .remember_local(std::iter::once(&snapshot));
-        index_messages(state, vec![snapshot]).await;
+    if let Some(snapshot) = indexing {
+        index_messages(state, peer, vec![snapshot]).await;
     }
 
-    if let (Some(message), Some(cache_dir)) =
-        (download.map(|boxed| *boxed), downloader::media_cache_dir())
-    {
-        let client = state.read().await.client();
-        if let Some(client) = client {
-            spawn_download(client, message, cache_dir, media.clone(), events.clone());
-        }
+    let client = state.read().await.client();
+    if let (Some(message), Some(client)) = (download, client) {
+        queue_downloads(state, &client, peer, [*message], media).await;
     }
 }
 
@@ -816,7 +796,7 @@ pub(super) async fn handle_live_message(
 pub(super) async fn select_folder(
     folder: i32,
     state: &Arc<RwLock<AppState>>,
-    events: &mpsc::Sender<AppEvent>,
+    events: &UnboundedSender<AppEvent>,
 ) {
     let (visible, selected, messages, unread, title) = {
         let mut guard = state.write().await;
@@ -827,7 +807,7 @@ pub(super) async fn select_folder(
             .and_then(|index| guard.dialog(index))
             .map_or(0, |dialog| dialog.unread_count);
         (
-            guard.visible_dialogs(),
+            guard.visible_dialogs().cloned().collect(),
             guard.selected(),
             guard.messages().to_vec(),
             unread,
@@ -850,7 +830,9 @@ pub(super) async fn select_folder(
         }
         None => {
             let _ = events.send(AppEvent::Selected(-1));
-            state.write().await.close_chat();
+            let mut guard = state.write().await;
+            guard.media_tasks.abort_all();
+            guard.close_chat();
         }
     }
 }

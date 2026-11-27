@@ -2,6 +2,7 @@
 
 use super::LocalIndex;
 use crate::tg::MessageInfo;
+use crate::tg::PeerId;
 
 fn message(id: i32, text: &str) -> MessageInfo {
     MessageInfo {
@@ -22,28 +23,58 @@ fn message(id: i32, text: &str) -> MessageInfo {
 #[test]
 fn indexing_searching_and_deleting_round_trips() {
     let index = LocalIndex::new().expect("in-memory index");
-    index.add(&message(1, "hello rust")).expect("index first");
+    let peer = PeerId::user(1).expect("test peer");
+    let other = PeerId::user(2).expect("another peer");
     index
-        .add(&message(2, "goodbye world"))
-        .expect("index second");
+        .remember(
+            peer,
+            vec![
+                message(1, "hello rust"),
+                message(2, "goodbye world"),
+                message(-3, "optimistic draft"),
+            ],
+        )
+        .expect("index first chat");
     index
-        .add(&message(-3, "optimistic draft"))
-        .expect("skip optimistic");
+        .remember(other, vec![message(1, "hello rust")])
+        .expect("index second chat with the same message ID");
 
-    assert_eq!(index.search("rust", 10).expect("search rust"), vec![1]);
-    let both = index.search("hello OR world", 10).expect("search both");
+    assert_eq!(
+        index.search(peer, "rust", 10).expect("search rust")[0].id,
+        1
+    );
+    let both = index
+        .search(peer, "hello OR world", 10)
+        .expect("search both");
     assert_eq!(both.len(), 2);
 
-    index.remove(1);
+    index
+        .remember(peer, vec![message(1, "edited")])
+        .expect("replace old text");
     assert!(index
-        .search("rust", 10)
+        .search(peer, "rust", 10)
+        .expect("search after edit")
+        .is_empty());
+    index.remove(peer, 1).expect("delete edited message");
+    assert!(index
+        .search(peer, "edited", 10)
         .expect("search after delete")
         .is_empty());
+    assert_eq!(
+        index
+            .search(other, "rust", 10)
+            .expect("other chat remains")
+            .len(),
+        1
+    );
 }
 
 #[test]
 fn malformed_query_does_not_panic() {
     let index = LocalIndex::new().expect("in-memory index");
-    index.add(&message(7, "plain text")).expect("index");
-    assert!(index.search("", 10).is_ok());
+    let peer = PeerId::user(1).expect("test peer");
+    index
+        .remember(peer, vec![message(7, "plain text")])
+        .expect("index");
+    assert!(index.search(peer, "", 10).is_ok());
 }
