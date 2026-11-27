@@ -7,11 +7,13 @@ use std::sync::{mpsc, Arc};
 
 use tokio::sync::RwLock;
 
-use crate::tg::client::{get_history, list_dialogs, send_text as tg_send_text};
+use crate::tg::client::{get_history, list_dialogs, optimistic_message, send_text as tg_send_text};
 use crate::tg::{MessageInfo, PeerId};
 use crate::ui::AppEvent;
 
-use super::{status_error, AppState, Folder, DIALOG_LIMIT, HISTORY_LIMIT};
+use super::{
+    status_error, AppState, DialogDelta, Folder, MessageChange, DIALOG_LIMIT, HISTORY_LIMIT,
+};
 
 /// Switch to the dialog screen and load its real conversation list.
 pub(super) async fn show_dialogs(state: &Arc<RwLock<AppState>>, events: &mpsc::Sender<AppEvent>) {
@@ -54,6 +56,8 @@ pub(super) async fn load_history(
     let Some(dialog) = state.read().await.dialog(index).cloned() else {
         return;
     };
+    // A previous chat's feed must never be appended to by the next load.
+    state.write().await.clear_messages();
     let _ = events.send(AppEvent::Status("Loading history...".into()));
 
     let Some(client) = state.read().await.client() else {
@@ -84,11 +88,44 @@ pub(super) async fn load_history(
     }
 }
 
-/// Send the composer text to the open chat, then refresh its history.
-///
-/// The refresh is deliberately simple: an optimistic bubble keyed by
-/// `random_id` belongs to the next stage. Here the accepted server message
-/// simply reappears with the rest of the history.
+/// Translate a cached message change into the smallest set of UI events.
+fn emit_message_change(
+    events: &mpsc::Sender<AppEvent>,
+    index: usize,
+    delta: DialogDelta,
+    change: MessageChange,
+) {
+    if delta.open_chat && delta.from.is_some() {
+        match change {
+            MessageChange::Append(message) => {
+                let _ = events.send(AppEvent::AppendMessage { index, message });
+            }
+            MessageChange::Replace { row, message } => {
+                let _ = events.send(AppEvent::ReplaceMessage {
+                    index,
+                    row,
+                    message,
+                });
+            }
+            MessageChange::None => {}
+        }
+    }
+    if let (Some(from), Some(to)) = (delta.from, delta.to) {
+        let _ = events.send(AppEvent::DialogMoved {
+            from,
+            to,
+            preview: delta.preview,
+            unread: delta.unread,
+        });
+    }
+    if delta.selected_changed {
+        let index = delta.selected.map_or(-1, |index| index as i32);
+        let _ = events.send(AppEvent::Selected(index));
+    }
+}
+
+/// Send the composer text optimistically, then replace the bubble with the
+/// accepted server message instead of refetching the whole history.
 pub(super) async fn send_text(
     index: Option<usize>,
     text: &str,
@@ -105,20 +142,44 @@ pub(super) async fn send_text(
     if body.is_empty() {
         return;
     }
-    let Some(dialog) = state.read().await.dialog(index).cloned() else {
+    let Some((peer_ref, peer, read_outbox_max_id)) = state
+        .read()
+        .await
+        .dialog(index)
+        .map(|dialog| (dialog.peer, dialog.peer.id, dialog.read_outbox_max_id))
+    else {
         status_error("selected chat is unavailable", events);
         return;
     };
-    let _ = events.send(AppEvent::Status("Sending...".into()));
-
     let Some(client) = state.read().await.client() else {
         status_error("no active Telegram session", events);
         return;
     };
+    let _ = events.send(AppEvent::Status("Sending...".into()));
 
-    match tg_send_text(&client, &dialog.peer, body).await {
-        Ok(()) => load_history(index, state, events).await,
-        Err(err) => status_error(err, events),
+    let random_id = rand::random::<i64>();
+    let optimistic = optimistic_message(body, random_id);
+    if let Some((delta, change)) = state.write().await.apply_message(peer, &optimistic) {
+        emit_message_change(events, index, delta, change);
+    }
+
+    match tg_send_text(&client, &peer_ref, body, read_outbox_max_id).await {
+        Ok(mut accepted) => {
+            accepted.random_id = random_id;
+            if let Some((delta, change)) = state.write().await.apply_message(peer, &accepted) {
+                emit_message_change(events, index, delta, change);
+            }
+            let _ = events.send(AppEvent::Status("Message sent".into()));
+        }
+        Err(err) => {
+            let messages = {
+                let mut guard = state.write().await;
+                guard.remove_message(peer, random_id);
+                guard.messages().to_vec()
+            };
+            let _ = events.send(AppEvent::History { index, messages });
+            status_error(err, events);
+        }
     }
 }
 
@@ -132,34 +193,13 @@ pub(super) async fn handle_live_message(
     state: &Arc<RwLock<AppState>>,
     events: &mpsc::Sender<AppEvent>,
 ) {
-    let delta = {
-        let mut guard = state.write().await;
-        guard.apply_live_message(peer, &message)
-    };
-    let Some(delta) = delta else {
-        // Unknown peer: not in the cached dialog list yet. Wait for the next
-        // explicit dialog load rather than hammering the server.
+    let result = state.write().await.apply_message(peer, &message);
+    let Some((delta, change)) = result else {
+        // Unknown peer: wait for the next explicit dialog load.
         return;
     };
-
-    if delta.open_chat {
-        if let Some(index) = delta.from {
-            // The cache keeps the message; the UI channel takes the owned copy.
-            let _ = events.send(AppEvent::AppendMessage { index, message });
-        }
-    }
-    if let (Some(from), Some(to)) = (delta.from, delta.to) {
-        let _ = events.send(AppEvent::DialogMoved {
-            from,
-            to,
-            preview: delta.preview,
-            unread: delta.unread,
-        });
-    }
-    if delta.selected_changed {
-        let index = delta.selected.map_or(-1, |index| index as i32);
-        let _ = events.send(AppEvent::Selected(index));
-    }
+    let index = delta.from.unwrap_or(0);
+    emit_message_change(events, index, delta, change);
 }
 
 /// Switch folders and repaint the sidebar from the cached dialog list.

@@ -50,6 +50,12 @@ pub struct MessageInfo {
     pub date: i32,
     /// Localized label for `date` (clock, yesterday, weekday or full date).
     pub date_label: String,
+    /// Server message id; negative for optimistic local messages.
+    pub id: i32,
+    /// Local nonce correlating an optimistic bubble with its server copy.
+    pub random_id: i64,
+    /// Unix time in milliseconds when this snapshot was created.
+    pub sent_at_ms: i64,
     /// Whether a read receipt exists (meaningful for outgoing messages only).
     pub is_read: bool,
 }
@@ -148,6 +154,7 @@ pub fn message_info(message: &Message, read_outbox_max_id: i32) -> MessageInfo {
     message_snapshot(
         message_text(message),
         message_entities(message),
+        message.id(),
         date_timestamp(message),
         message.outgoing(),
         message_is_read(message, read_outbox_max_id),
@@ -166,6 +173,7 @@ fn message_entities(message: &Message) -> &[tl::enums::MessageEntity] {
 fn message_snapshot(
     text: String,
     entities: &[tl::enums::MessageEntity],
+    id: i32,
     date: i32,
     is_outgoing: bool,
     is_read: bool,
@@ -176,17 +184,50 @@ fn message_snapshot(
         is_outgoing,
         date,
         date_label: date_format::format_date(date),
+        id,
+        random_id: 0,
+        sent_at_ms: chrono::Utc::now().timestamp_millis(),
         is_read,
     }
 }
 
-/// Send a plain-text message and wait for the server to accept it.
-pub async fn send_text(client: &Client, peer: &PeerRef, text: &str) -> Result<()> {
-    client
+/// Build the optimistic bubble shown before the server answers.
+///
+/// `random_id` is our local nonce; grammers generates and resolves its own
+/// wire random id, so the nonce is used only to match the accepted copy.
+pub fn optimistic_message(text: &str, random_id: i64) -> MessageInfo {
+    let now = chrono::Utc::now();
+    let date = now.timestamp() as i32;
+    let magnitude = (random_id.unsigned_abs() % u64::from(i32::MAX as u32)).max(1);
+    MessageInfo {
+        text: text.to_owned(),
+        rich_text: text_parser::format_markdown(text, &[]),
+        is_outgoing: true,
+        date,
+        date_label: date_format::format_date(date),
+        id: -(magnitude as i32),
+        random_id,
+        sent_at_ms: now.timestamp_millis(),
+        is_read: false,
+    }
+}
+
+/// Send a plain-text message and return the accepted server message.
+///
+/// # Errors
+///
+/// Returns an error when the MTProto request fails.
+pub async fn send_text(
+    client: &Client,
+    peer: &PeerRef,
+    text: &str,
+    read_outbox_max_id: i32,
+) -> Result<MessageInfo> {
+    let sent = client
         .send_message(*peer, text)
         .await
-        .context("send message")
-        .map(drop)
+        .context("send message")?;
+    Ok(message_info(&sent, read_outbox_max_id))
 }
 
 /// Read the unread counter out of the raw dialog entry.
@@ -291,7 +332,7 @@ mod tests {
 
     use super::{
         avatar_file, display_text, is_archived, is_pinned, media_label, message_snapshot,
-        outgoing_is_read, read_outbox_max_id, unread_count, MediaLabel,
+        optimistic_message, outgoing_is_read, read_outbox_max_id, unread_count, MediaLabel,
     };
 
     fn raw_dialog(
@@ -388,9 +429,19 @@ mod tests {
             length: 4,
         }
         .into();
-        let snapshot = message_snapshot("bold text".into(), &[entity], 1, false, true);
+        let snapshot = message_snapshot("bold text".into(), &[entity], 7, 1, false, true);
         assert_eq!(snapshot.text, "bold text");
         assert_eq!(snapshot.rich_text, "**bold** text");
+        assert_eq!(snapshot.id, 7);
         assert!(!snapshot.date_label.is_empty());
+    }
+
+    #[test]
+    fn optimistic_message_has_a_negative_id_and_the_local_nonce() {
+        let bubble = optimistic_message("hello", 123);
+        assert!(bubble.id < 0);
+        assert_eq!(bubble.random_id, 123);
+        assert!(bubble.is_outgoing);
+        assert_eq!(bubble.text, "hello");
     }
 }

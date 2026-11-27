@@ -34,6 +34,15 @@ pub enum AppEvent {
         /// Incoming or outgoing message from the update stream.
         message: MessageInfo,
     },
+    /// Replace one bubble, e.g. an optimistic copy by its server version.
+    ReplaceMessage {
+        /// Row index in the dialog list.
+        index: usize,
+        /// Bubble index inside that row's message model.
+        row: usize,
+        /// Accepted message snapshot.
+        message: MessageInfo,
+    },
     /// Move one existing sidebar row, updating only its fields.
     DialogMoved {
         /// Previous index of the row.
@@ -158,6 +167,20 @@ pub fn apply_event(window: &slint::Weak<AppWindow>, event: AppEvent) {
                 scroll_feed_to_bottom(&window);
             }
         }
+        AppEvent::ReplaceMessage {
+            index,
+            row,
+            message,
+        } => {
+            let model = window.get_dialogs();
+            if let Some(mut dialog) = model.row_data(index) {
+                if dialog.messages.row_data(row).is_some() {
+                    dialog.messages.set_row_data(row, map_one_message(&message));
+                    dialog.preview = message.text.as_str().into();
+                    model.set_row_data(index, dialog);
+                }
+            }
+        }
         AppEvent::History { index, messages } => {
             let model = window.get_dialogs();
             if let Some(mut row) = model.row_data(index) {
@@ -272,6 +295,9 @@ mod tests {
             is_outgoing: outgoing,
             date,
             date_label: "12:34".into(),
+            id: 1,
+            random_id: 0,
+            sent_at_ms: 0,
             is_read,
         }
     }
@@ -286,6 +312,11 @@ mod tests {
         let _event = AppEvent::AppendMessage {
             index: 0,
             message: message("live", false, 0, true),
+        };
+        let _event = AppEvent::ReplaceMessage {
+            index: 0,
+            row: 1,
+            message: message("accepted", true, 0, true),
         };
         let _event = AppEvent::DialogMoved {
             from: 1,
