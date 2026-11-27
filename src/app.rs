@@ -1,6 +1,7 @@
 //! Application layer: owns the UI event loop and drives login steps in tokio.
 //! The UI never calls grammers; it only exchanges channel messages.
 
+use std::path::Path;
 use std::sync::{mpsc, Arc};
 use std::time::Duration;
 
@@ -11,6 +12,7 @@ use tokio::sync::RwLock;
 mod requests;
 
 use crate::tg::auth::resolve_session_path;
+use crate::tg::updates::{self, LiveEvent, UpdatesLike, RECONNECT_DELAY};
 use crate::tg::{AuthSession, AuthStep, Client, DialogInfo};
 use crate::ui::{self, AppEvent, AppWindow, UserAction};
 
@@ -30,6 +32,8 @@ pub struct AppState {
     dialogs: Vec<DialogInfo>,
     /// Row currently open in the chat pane, if any.
     selected: Option<usize>,
+    /// The live update task is only spawned once per session.
+    updates_started: bool,
 }
 
 impl AppState {
@@ -62,6 +66,21 @@ impl AppState {
     fn selected(&self) -> Option<usize> {
         self.selected
     }
+
+    /// Mark the live stream as started; returns `false` if already started.
+    fn mark_updates_started(&mut self) -> bool {
+        if self.updates_started {
+            return false;
+        }
+        self.updates_started = true;
+        true
+    }
+
+    /// Clone the client and take the one-shot updates receiver together.
+    async fn client_and_updates(&self) -> Option<(Client, tokio::sync::mpsc::Receiver<UpdatesLike>)> {
+        let session = self.session.as_ref()?;
+        Some((session.client(), session.take_updates().await?))
+    }
 }
 
 /// Create the window, start the 50 ms polling timer, and drive login steps
@@ -69,6 +88,7 @@ impl AppState {
 pub async fn run(api_id: i32, api_hash: &str) -> Result<()> {
     let (action_tx, action_rx) = mpsc::channel::<UserAction>();
     let (event_tx, event_rx) = mpsc::channel::<AppEvent>();
+    let (live_tx, live_rx) = mpsc::channel::<LiveEvent>();
 
     let window = AppWindow::new().context("create main window")?;
     ui::attach_callbacks(&window, action_tx);
@@ -94,6 +114,8 @@ pub async fn run(api_id: i32, api_hash: &str) -> Result<()> {
             &api_hash,
             &session_path,
             action_rx,
+            live_rx,
+            live_tx,
             event_tx,
             worker_state,
         )
@@ -112,8 +134,10 @@ pub async fn run(api_id: i32, api_hash: &str) -> Result<()> {
 async fn drive_login(
     api_id: i32,
     api_hash: &str,
-    session_path: &std::path::Path,
+    session_path: &Path,
     actions: mpsc::Receiver<UserAction>,
+    live: mpsc::Receiver<LiveEvent>,
+    live_tx: mpsc::Sender<LiveEvent>,
     events: mpsc::Sender<AppEvent>,
     state: Arc<RwLock<AppState>>,
 ) -> Result<()> {
@@ -133,25 +157,62 @@ async fn drive_login(
     state.write().await.remember(Arc::clone(&auth));
 
     match step {
-        Some(AuthStep::LoggedIn) => requests::show_dialogs(&state, &events).await,
+        Some(AuthStep::LoggedIn) => {
+            requests::show_dialogs(&state, &events).await;
+            spawn_updates_once(api_id, api_hash, session_path, &state, live_tx.clone()).await;
+        }
         _ => {
             let _ = events.send(AppEvent::Status("Enter your phone number".into()));
         }
     }
 
     loop {
+        while let Ok(event) = live.try_recv() {
+            match event {
+                LiveEvent::StreamFailed(err) => status_error(format!("updates: {err}"), &events),
+                // Handled by the next stage once the UI can append bubbles.
+                LiveEvent::NewMessage { .. } | LiveEvent::DialogsChanged => {}
+            }
+        }
         match actions.try_recv() {
             Ok(UserAction::SubmitPhone(phone)) => {
                 let _ = events.send(AppEvent::Status("Requesting code...".into()));
-                report(auth.submit_phone(&phone).await, &events, &state).await;
+                report(
+                    auth.submit_phone(&phone).await,
+                    &events,
+                    &state,
+                    api_id,
+                    api_hash,
+                    session_path,
+                    &live_tx,
+                )
+                .await;
             }
             Ok(UserAction::SubmitCode(code)) => {
                 let _ = events.send(AppEvent::Status("Checking code...".into()));
-                report(auth.submit_code(&code).await, &events, &state).await;
+                report(
+                    auth.submit_code(&code).await,
+                    &events,
+                    &state,
+                    api_id,
+                    api_hash,
+                    session_path,
+                    &live_tx,
+                )
+                .await;
             }
             Ok(UserAction::SubmitPassword(password)) => {
                 let _ = events.send(AppEvent::Status("Checking password...".into()));
-                report(auth.submit_password(&password).await, &events, &state).await;
+                report(
+                    auth.submit_password(&password).await,
+                    &events,
+                    &state,
+                    api_id,
+                    api_hash,
+                    session_path,
+                    &live_tx,
+                )
+                .await;
             }
             Ok(UserAction::BackToPhone) => {
                 let _ = events.send(AppEvent::Screen(0));
@@ -179,6 +240,10 @@ async fn report(
     result: Result<AuthStep>,
     events: &mpsc::Sender<AppEvent>,
     state: &Arc<RwLock<AppState>>,
+    api_id: i32,
+    api_hash: &str,
+    session_path: &Path,
+    live: &mpsc::Sender<LiveEvent>,
 ) {
     match result {
         Ok(step) => match step {
@@ -190,9 +255,74 @@ async fn report(
                 let _ = events.send(AppEvent::Screen(2));
                 let _ = events.send(AppEvent::Status("2FA password required".into()));
             }
-            AuthStep::LoggedIn => requests::show_dialogs(state, events).await,
+            AuthStep::LoggedIn => {
+                requests::show_dialogs(state, events).await;
+                spawn_updates_once(api_id, api_hash, session_path, state, live.clone()).await;
+            }
         },
         Err(err) => status_error(err, events),
+    }
+}
+
+/// Start the live update task once, after dialogs have cached the peers.
+async fn spawn_updates_once(
+    api_id: i32,
+    api_hash: &str,
+    session_path: &Path,
+    state: &Arc<RwLock<AppState>>,
+    live: mpsc::Sender<LiveEvent>,
+) {
+    if !state.write().await.mark_updates_started() {
+        return;
+    }
+    let task_state = Arc::clone(state);
+    let api_hash = api_hash.to_owned();
+    let session_path = session_path.to_path_buf();
+    tokio::spawn(async move {
+        updates_loop(api_id, &api_hash, &session_path, task_state, live).await;
+    });
+}
+
+/// Run the stream, then reconnect with a fixed backoff whenever it fails.
+async fn updates_loop(
+    api_id: i32,
+    api_hash: &str,
+    session_path: &Path,
+    state: Arc<RwLock<AppState>>,
+    live: mpsc::Sender<LiveEvent>,
+) {
+    loop {
+        let pair = {
+            let guard = state.read().await;
+            guard.client_and_updates().await
+        };
+
+        match pair {
+            Some((client, receiver)) => {
+                if let Err(err) = updates::stream_once(client, receiver, &live).await {
+                    let _ = live.send(LiveEvent::StreamFailed(err.to_string()));
+                    reconnect_session(api_id, api_hash, session_path, &state).await;
+                    tokio::time::sleep(RECONNECT_DELAY).await;
+                }
+            }
+            None => {
+                reconnect_session(api_id, api_hash, session_path, &state).await;
+                tokio::time::sleep(RECONNECT_DELAY).await;
+            }
+        }
+    }
+}
+
+/// Rebuild the sender pool so the update stream gets a fresh receiver.
+async fn reconnect_session(
+    api_id: i32,
+    api_hash: &str,
+    session_path: &Path,
+    state: &Arc<RwLock<AppState>>,
+) {
+    match AuthSession::connect(api_id, api_hash, session_path).await {
+        Ok(auth) => state.write().await.remember(Arc::new(auth)),
+        Err(err) => tracing::warn!(error = %err, "update stream reconnect failed"),
     }
 }
 
@@ -215,6 +345,14 @@ mod tests {
         assert!(state.session.is_none());
         assert!(state.dialogs.is_empty());
         assert_eq!(state.selected(), None);
+        assert!(!state.updates_started);
+    }
+
+    #[test]
+    fn update_task_starts_only_once() {
+        let mut state = AppState::default();
+        assert!(state.mark_updates_started());
+        assert!(!state.mark_updates_started());
     }
 
     #[test]

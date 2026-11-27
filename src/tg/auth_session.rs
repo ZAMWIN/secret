@@ -13,8 +13,9 @@ use anyhow::{bail, Context as _, Result};
 use grammers_client::client::{LoginToken, PasswordToken};
 use grammers_client::sender::SenderPool;
 use grammers_client::session::storages::SqliteSession;
+use grammers_client::session::updates::UpdatesLike;
 use grammers_client::{Client, SignInError};
-use tokio::sync::Mutex;
+use tokio::sync::{mpsc, Mutex};
 use tokio::task::JoinHandle;
 
 use super::auth::{connection_params, prepare_session_file, verify_session_file};
@@ -97,6 +98,9 @@ pub struct AuthSession {
     api_hash: String,
     runner: JoinHandle<()>,
     state: Mutex<FlowState>,
+    /// The single updates receiver from the sender pool. It is taken once by
+    /// the live update stream; a reconnect rebuilds the whole session.
+    updates: Mutex<Option<mpsc::Receiver<UpdatesLike>>>,
 }
 
 impl AuthSession {
@@ -112,8 +116,12 @@ impl AuthSession {
                 .await
                 .context("open sqlite session")?,
         );
-        let SenderPool { runner, handle, .. } =
-            SenderPool::with_configuration(Arc::clone(&session), api_id, connection_params());
+        let SenderPool {
+            runner,
+            handle,
+            updates,
+            ..
+        } = SenderPool::with_configuration(Arc::clone(&session), api_id, connection_params());
         let client = Client::new(handle);
         let runner = tokio::spawn(runner.run());
 
@@ -134,6 +142,7 @@ impl AuthSession {
                 login_token: None,
                 password_token: None,
             }),
+            updates: Mutex::new(Some(updates)),
         })
     }
 
@@ -149,6 +158,14 @@ impl AuthSession {
     /// dropping the session (which would abort the network runner).
     pub fn client(&self) -> Client {
         self.client.clone()
+    }
+
+    /// Take the one-shot updates receiver for `Client::stream_updates`.
+    ///
+    /// Returns `None` on a second call: the receiver can only be consumed once
+    /// per sender pool. Callers must reconnect to obtain a fresh one.
+    pub async fn take_updates(&self) -> Option<mpsc::Receiver<UpdatesLike>> {
+        self.updates.lock().await.take()
     }
 
     /// Request a login code for `phone`. Never logs the phone number.

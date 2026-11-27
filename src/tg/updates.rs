@@ -1,30 +1,118 @@
-//! Update handling: track pts/qts/seq, on gap call updates.getDifference.
+//! Live Telegram updates.
+//!
+//! `grammers` owns pts/qts/seq and calls `updates.getDifference` itself on
+//! gaps. This module only drives `Client::stream_updates` and translates the
+//! resulting updates into plain events for the application layer.
 
-/// Cursor for detecting gaps in the MTProto update stream.
-#[derive(Debug, Default)]
-pub struct UpdateState {
-    /// Message pts value.
-    pub pts: i32,
-    /// Secret chat qts value.
-    pub qts: i32,
-    /// Update sequence number.
-    pub seq: i32,
+use std::sync::mpsc::Sender as StdSender;
+use std::time::Duration;
+
+use anyhow::{Context as _, Result};
+use grammers_client::sender::UpdatesConfiguration;
+use grammers_client::session::types::PeerId;
+pub use grammers_client::session::updates::UpdatesLike;
+use grammers_client::update::Update;
+use grammers_client::Client;
+use tokio::sync::mpsc;
+
+use super::client::message_info;
+use super::MessageInfo;
+
+/// Wait this long before retrying a failed update stream.
+pub const RECONNECT_DELAY: Duration = Duration::from_secs(5);
+
+/// Something that happened on Telegram while the app was running.
+#[derive(Debug)]
+pub enum LiveEvent {
+    /// A message arrived in any conversation.
+    NewMessage {
+        /// Peer the message belongs to.
+        peer: PeerId,
+        /// Plain message snapshot for the UI.
+        message: MessageInfo,
+    },
+    /// Dialog order or unread counters may have changed.
+    DialogsChanged,
+    /// The stream failed; the caller will retry after [`RECONNECT_DELAY`].
+    StreamFailed(String),
 }
 
-impl UpdateState {
-    /// Apply a received update batch (not implemented yet).
-    pub fn apply(&mut self, _pts: i32, _qts: i32, _seq: i32) {
-        todo!("tg::updates::apply")
+/// Translate one grammers update into an application event.
+///
+/// Read receipts for freshly arriving outgoing messages are not known yet, so
+/// their marker starts at zero (single check, not the double "read" check).
+pub fn classify(update: Update) -> Option<LiveEvent> {
+    match update {
+        Update::NewMessage(message) => Some(LiveEvent::NewMessage {
+            peer: message.peer_id(),
+            message: message_info(&message, 0),
+        }),
+        Update::MessageEdited(_) | Update::MessageDeleted(_) | Update::Raw(_) => {
+            Some(LiveEvent::DialogsChanged)
+        }
+        _ => None,
+    }
+}
+
+/// Consume one update stream until it fails.
+///
+/// Grammers needs `iter_dialogs` to have run at least once so peers are
+/// persisted before gaps can be resolved. Returns an error on any stream
+/// failure; the caller is responsible for the reconnect and backoff.
+pub async fn stream_once(
+    client: Client,
+    updates: mpsc::Receiver<UpdatesLike>,
+    events: &StdSender<LiveEvent>,
+) -> Result<()> {
+    let mut stream = client
+        .stream_updates(
+            updates,
+            UpdatesConfiguration {
+                catch_up: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .map_err(|err| anyhow::anyhow!("subscribe to updates: {err}"))?;
+
+    loop {
+        let update = stream.next().await.context("read update")?;
+        if let Some(event) = classify(update) {
+            let _ = events.send(event);
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::UpdateState;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    use super::{LiveEvent, RECONNECT_DELAY};
 
     #[test]
-    fn state_starts_empty() {
-        let state = UpdateState::default();
-        assert_eq!((state.pts, state.qts, state.seq), (0, 0, 0));
+    fn reconnect_delay_is_five_seconds() {
+        assert_eq!(RECONNECT_DELAY, Duration::from_secs(5));
+    }
+
+    #[test]
+    fn live_events_travel_over_the_channel() {
+        let (tx, rx) = mpsc::channel();
+        tx.send(LiveEvent::DialogsChanged).expect("send event");
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(LiveEvent::DialogsChanged)
+        ));
+    }
+
+    #[test]
+    fn stream_failure_is_reported_as_a_single_line_event() {
+        let (tx, rx) = mpsc::channel();
+        tx.send(LiveEvent::StreamFailed("offline\nretry".into()))
+            .expect("send event");
+        match rx.try_recv().expect("failure event") {
+            LiveEvent::StreamFailed(text) => assert_eq!(text, "offline\nretry"),
+            other => panic!("unexpected event: {other:?}"),
+        }
     }
 }

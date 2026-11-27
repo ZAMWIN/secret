@@ -70,17 +70,24 @@ pub async fn get_history(
     let mut result = Vec::new();
 
     while let Some(message) = messages.next().await.context("fetch history")? {
-        result.push(MessageInfo {
-            text: message_text(&message),
-            is_outgoing: message.outgoing(),
-            date: date_timestamp(&message),
-            is_read: message_is_read(&message, read_outbox_max_id),
-        });
+        result.push(message_info(&message, read_outbox_max_id));
     }
 
     // grammers yields newest-first; the chat pane renders top-to-bottom.
     result.reverse();
     Ok(result)
+}
+
+/// Build a plain message snapshot from a grammers message.
+///
+/// Used both by history requests and by the live update stream.
+pub fn message_info(message: &Message, read_outbox_max_id: i32) -> MessageInfo {
+    MessageInfo {
+        text: message_text(message),
+        is_outgoing: message.outgoing(),
+        date: date_timestamp(message),
+        is_read: message_is_read(message, read_outbox_max_id),
+    }
 }
 
 /// Send a plain-text message and wait for the server to accept it.
