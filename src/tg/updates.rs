@@ -8,6 +8,7 @@ use std::sync::mpsc::Sender as StdSender;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
+use grammers_client::message::Message;
 use grammers_client::sender::UpdatesConfiguration;
 use grammers_client::session::types::PeerId;
 pub use grammers_client::session::updates::UpdatesLike;
@@ -30,6 +31,8 @@ pub enum LiveEvent {
         peer: PeerId,
         /// Plain message snapshot for the UI.
         message: MessageInfo,
+        /// Opaque grammers message kept for a background media download.
+        download: Option<Message>,
     },
     /// Dialog order or unread counters may have changed.
     DialogsChanged,
@@ -43,10 +46,16 @@ pub enum LiveEvent {
 /// their marker starts at zero (single check, not the double "read" check).
 pub fn classify(update: Update) -> Option<LiveEvent> {
     match update {
-        Update::NewMessage(message) => Some(LiveEvent::NewMessage {
-            peer: message.peer_id(),
-            message: message_info(&message, 0),
-        }),
+        Update::NewMessage(message) => {
+            let info = message_info(&message, 0);
+            let download = (info.media.is_some() && info.media_path.is_none())
+                .then(|| message.clone().into_inner());
+            Some(LiveEvent::NewMessage {
+                peer: message.peer_id(),
+                message: info,
+                download,
+            })
+        }
         Update::MessageEdited(_) | Update::MessageDeleted(_) => Some(LiveEvent::DialogsChanged),
         // Raw updates (typing, read receipts, service events) arrive in bursts;
         // none of the fields we cache can be updated from them, so ignore them.

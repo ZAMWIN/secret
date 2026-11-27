@@ -1,7 +1,7 @@
 //! Application layer: owns the UI event loop and drives login steps in tokio.
 //! The UI never calls grammers; it only exchanges channel messages.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Arc};
 use std::time::Duration;
 
@@ -327,6 +327,15 @@ impl AppState {
         ))
     }
 
+    /// Attach a finished download to the cached bubble with `msg_id`.
+    fn set_media_path(&mut self, msg_id: i32, path: &Path) -> bool {
+        let Some(message) = self.messages.iter_mut().find(|m| m.id == msg_id) else {
+            return false;
+        };
+        message.media_path = Some(path.to_path_buf());
+        true
+    }
+
     /// Drop an optimistic bubble the server refused to accept.
     fn remove_message(&mut self, peer: PeerId, random_id: i64) {
         if self.selected_peer != Some(peer) {
@@ -357,6 +366,7 @@ pub async fn run(api_id: i32, api_hash: &str) -> Result<()> {
     let (action_tx, action_rx) = mpsc::channel::<UserAction>();
     let (event_tx, event_rx) = mpsc::channel::<AppEvent>();
     let (live_tx, live_rx) = mpsc::channel::<LiveEvent>();
+    let (media_tx, media_rx) = mpsc::channel::<(i32, PathBuf)>();
 
     let window = AppWindow::new().context("create main window")?;
     ui::attach_callbacks(&window, action_tx);
@@ -382,8 +392,17 @@ pub async fn run(api_id: i32, api_hash: &str) -> Result<()> {
     let shutdown_state = Arc::clone(&state);
     let worker_state = Arc::clone(&state);
     let worker = tokio::spawn(async move {
-        if let Err(err) =
-            drive_login(ctx, action_rx, live_rx, live_tx, event_tx, worker_state).await
+        if let Err(err) = drive_login(
+            ctx,
+            action_rx,
+            live_rx,
+            media_rx,
+            live_tx,
+            event_tx,
+            media_tx,
+            worker_state,
+        )
+        .await
         {
             tracing::error!(error = %err, "gui login task failed");
         }
@@ -402,8 +421,10 @@ async fn drive_login(
     ctx: WorkerContext,
     actions: mpsc::Receiver<UserAction>,
     live: mpsc::Receiver<LiveEvent>,
+    media: mpsc::Receiver<(i32, PathBuf)>,
     live_tx: mpsc::Sender<LiveEvent>,
     events: mpsc::Sender<AppEvent>,
+    media_tx: mpsc::Sender<(i32, PathBuf)>,
     state: Arc<RwLock<AppState>>,
 ) -> Result<()> {
     let status = if ctx.session_path.is_file() {
@@ -481,7 +502,7 @@ async fn drive_login(
                     let _ = events.send(AppEvent::Status("Enter your phone number".into()));
                 }
                 UserAction::PickDialog(index) => {
-                    requests::load_history(index, &state, &events).await;
+                    requests::load_history(index, &state, &events, &media_tx).await;
                 }
                 UserAction::SendText(text) => {
                     let index = state.read().await.selected();
@@ -497,14 +518,33 @@ async fn drive_login(
         // batch so the loop always comes back to the action channel.
         for _ in 0..LIVE_BATCH {
             match live.try_recv() {
-                Ok(LiveEvent::NewMessage { peer, message }) => {
-                    requests::handle_live_message(peer, message, &state, &events).await;
+                Ok(LiveEvent::NewMessage {
+                    peer,
+                    message,
+                    download,
+                }) => {
+                    requests::handle_live_message(
+                        peer, message, download, &state, &events, &media_tx,
+                    )
+                    .await;
                 }
                 // Edited/deleted updates carry no fields we cache. Never
                 // refetch dialogs here: that caused the request spam.
                 Ok(LiveEvent::DialogsChanged) => {}
                 Ok(LiveEvent::StreamFailed(err)) => {
                     status_error(format!("updates: {err}"), &events);
+                }
+                Err(_) => break,
+            }
+        }
+
+        // Finished downloads are applied to the cache first, so switching
+        // folders and back still shows the image instead of "Loading...".
+        for _ in 0..LIVE_BATCH {
+            match media.try_recv() {
+                Ok((msg_id, path)) => {
+                    state.write().await.set_media_path(msg_id, &path);
+                    let _ = events.send(AppEvent::MediaReady { msg_id, path });
                 }
                 Err(_) => break,
             }
@@ -624,6 +664,7 @@ mod tests {
         status_error, AppState, DialogInfo, FolderInfo, MessageChange, MessageInfo, PeerId,
         ARCHIVE_FOLDER_ID, UI_POLL_INTERVAL,
     };
+    use crate::tg::{MediaKind, MediaRef};
     use crate::ui::AppEvent;
 
     fn dialog(id: i64, title: &str) -> DialogInfo {
@@ -940,5 +981,26 @@ mod tests {
 
         assert_eq!(state.messages().len(), 1);
         assert_eq!(state.messages()[0].text, "fresh history");
+    }
+
+    #[test]
+    fn media_ready_updates_the_cached_bubble() {
+        let mut state = AppState::default();
+        state.set_dialogs(vec![dialog(1, "Alice")]);
+        let peer = PeerId::user(1).expect("valid peer");
+        let mut with_media = message_at("photo", false, 5, 0, 0);
+        with_media.media = Some(MediaRef {
+            file_id: 42,
+            kind: MediaKind::Photo,
+        });
+        state.set_open(0, peer, vec![with_media]);
+
+        let path = std::path::PathBuf::from("cache/42.jpg");
+        assert!(state.set_media_path(5, &path));
+        assert_eq!(
+            state.messages()[0].media_path.as_deref(),
+            Some(path.as_path())
+        );
+        assert!(!state.set_media_path(9, &path));
     }
 }

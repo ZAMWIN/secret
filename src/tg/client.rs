@@ -214,23 +214,39 @@ async fn load_avatar(client: &Client, peer: &Peer, id: PeerId) -> Option<Vec<u8>
     tokio::fs::read(&path).await.ok()
 }
 
+/// One loaded chat history and the media that still needs downloading.
+pub struct History {
+    /// Messages in chronological order.
+    pub messages: Vec<MessageInfo>,
+    /// Opaque grammers messages with a supported photo or sticker.
+    pub downloads: Vec<Message>,
+}
+
 /// Fetch up to `limit` messages from `peer`, oldest first.
 pub async fn get_history(
     client: &Client,
     peer: &PeerRef,
     read_outbox_max_id: i32,
     limit: usize,
-) -> Result<Vec<MessageInfo>> {
+) -> Result<History> {
     let mut messages = client.iter_messages(*peer).limit(limit);
     let mut result = Vec::new();
+    let mut downloads = Vec::new();
 
     while let Some(message) = messages.next().await.context("fetch history")? {
-        result.push(message_info(&message, read_outbox_max_id));
+        let info = message_info(&message, read_outbox_max_id);
+        if info.media.is_some() && info.media_path.is_none() {
+            downloads.push(message.clone());
+        }
+        result.push(info);
     }
 
     // grammers yields newest-first; the chat pane renders top-to-bottom.
     result.reverse();
-    Ok(result)
+    Ok(History {
+        messages: result,
+        downloads,
+    })
 }
 
 /// Build a plain message snapshot from a grammers message.

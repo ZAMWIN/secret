@@ -3,19 +3,39 @@
 //! Runs on the tokio worker: network calls happen here, results are pushed to
 //! the UI as [`AppEvent`] snapshots, and failures stay in the status bar.
 
+use std::path::PathBuf;
 use std::sync::{mpsc, Arc};
 
+use grammers_client::message::Message;
 use tokio::sync::RwLock;
 
 use crate::tg::client::{
     get_history, list_dialogs, list_folders, optimistic_message, send_text as tg_send_text,
 };
-use crate::tg::{FolderInfo, MessageInfo, PeerId};
+use crate::tg::{downloader, Client, FolderInfo, MessageInfo, PeerId};
 use crate::ui::AppEvent;
 
 use super::{
     status_error, AppState, DialogDelta, MessageChange, ALL_FOLDER_ID, DIALOG_LIMIT, HISTORY_LIMIT,
 };
+
+/// Start one background media download; completion returns to the worker.
+fn spawn_download(
+    client: Client,
+    message: Message,
+    cache_dir: PathBuf,
+    media: mpsc::Sender<(i32, PathBuf)>,
+) {
+    tokio::spawn(async move {
+        let msg_id = message.id();
+        match downloader::download_media(&client, &message, &cache_dir).await {
+            Ok(path) => {
+                let _ = media.send((msg_id, path));
+            }
+            Err(err) => tracing::warn!(error = %err, msg_id, "media download failed"),
+        }
+    });
+}
 
 /// Switch to the dialog screen and load its real conversation list.
 pub(super) async fn show_dialogs(state: &Arc<RwLock<AppState>>, events: &mpsc::Sender<AppEvent>) {
@@ -72,6 +92,7 @@ pub(super) async fn load_history(
     index: usize,
     state: &Arc<RwLock<AppState>>,
     events: &mpsc::Sender<AppEvent>,
+    media: &mpsc::Sender<(i32, PathBuf)>,
 ) {
     let Some(dialog) = state.read().await.dialog(index).cloned() else {
         return;
@@ -93,15 +114,23 @@ pub(super) async fn load_history(
     )
     .await
     {
-        Ok(messages) => {
-            let count = messages.len();
+        Ok(history) => {
+            let count = history.messages.len();
             // Cache and channel each own their snapshot; no shared pointer needed.
             state
                 .write()
                 .await
-                .set_open(index, dialog.peer.id, messages.clone());
+                .set_open(index, dialog.peer.id, history.messages.clone());
             let _ = events.send(AppEvent::Selected(index as i32));
-            let _ = events.send(AppEvent::History { index, messages });
+            let _ = events.send(AppEvent::History {
+                index,
+                messages: history.messages,
+            });
+            if let Some(cache_dir) = downloader::media_cache_dir() {
+                for message in history.downloads {
+                    spawn_download(client.clone(), message, cache_dir.clone(), media.clone());
+                }
+            }
             let _ = events.send(AppEvent::Status(format!("Loaded {count} messages")));
         }
         Err(err) => status_error(err, events),
@@ -210,8 +239,10 @@ pub(super) async fn send_text(
 pub(super) async fn handle_live_message(
     peer: PeerId,
     message: MessageInfo,
+    download: Option<Message>,
     state: &Arc<RwLock<AppState>>,
     events: &mpsc::Sender<AppEvent>,
+    media: &mpsc::Sender<(i32, PathBuf)>,
 ) {
     let result = state.write().await.apply_message(peer, &message);
     let Some((delta, change)) = result else {
@@ -220,6 +251,13 @@ pub(super) async fn handle_live_message(
     };
     let index = delta.from.unwrap_or(0);
     emit_message_change(events, index, delta, change);
+
+    if let (Some(message), Some(cache_dir)) = (download, downloader::media_cache_dir()) {
+        let client = state.read().await.client();
+        if let Some(client) = client {
+            spawn_download(client, message, cache_dir, media.clone());
+        }
+    }
 }
 
 /// Switch folders and repaint the sidebar from the cached dialog list.

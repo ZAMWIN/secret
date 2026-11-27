@@ -1,6 +1,8 @@
 //! UI layer. Slint renders a snapshot and emits actions; no async and no
 //! network calls happen here. Callbacks only push into a std mpsc channel.
 
+use std::path::PathBuf;
+
 use slint::{Model as _, ModelRc, VecModel};
 
 use crate::tg::{DialogInfo, FolderInfo, MessageInfo};
@@ -44,6 +46,13 @@ pub enum AppEvent {
         row: usize,
         /// Accepted message snapshot.
         message: MessageInfo,
+    },
+    /// A background download finished for the message with this id.
+    MediaReady {
+        /// Server id of the message whose attachment is ready.
+        msg_id: i32,
+        /// Path of the cached image.
+        path: PathBuf,
     },
     /// Move one existing sidebar row, updating only its fields.
     DialogMoved {
@@ -141,6 +150,28 @@ pub fn apply_event(window: &slint::Weak<AppWindow>, event: AppEvent) {
         AppEvent::ClearDraft => window.set_draft("".into()),
         AppEvent::Dialogs(items) => window.set_dialogs(map_dialogs(&items)),
         AppEvent::Folders(items) => window.set_folders(map_folders(&items)),
+        AppEvent::MediaReady { msg_id, path } => {
+            let dialogs = window.get_dialogs();
+            for dialog_row in 0..dialogs.row_count() {
+                let Some(mut dialog) = dialogs.row_data(dialog_row) else {
+                    continue;
+                };
+                let messages = dialog.messages;
+                let Some(row) = (0..messages.row_count()).find(|&row| {
+                    messages
+                        .row_data(row)
+                        .is_some_and(|bubble| bubble.id == msg_id)
+                }) else {
+                    continue;
+                };
+                let mut bubble = messages.row_data(row).expect("bubble row");
+                bubble.image_path = path.to_string_lossy().into_owned().into();
+                messages.set_row_data(row, bubble);
+                dialog.messages = messages;
+                dialogs.set_row_data(dialog_row, dialog);
+                break;
+            }
+        }
         AppEvent::DialogMoved {
             from,
             to,
@@ -234,7 +265,9 @@ pub fn map_messages(items: &[MessageInfo]) -> ModelRc<ChatMessage> {
 /// Map one protocol message into a Slint chat bubble.
 pub fn map_one_message(message: &MessageInfo) -> ChatMessage {
     ChatMessage {
+        id: message.id,
         text: message.text.as_str().into(),
+        image_path: "".into(),
         rich_text: styled_text(message),
         is_outgoing: message.is_outgoing,
         time: message.date_label.as_str().into(),
@@ -343,6 +376,10 @@ mod tests {
             index: 0,
             row: 1,
             message: message("accepted", true, 0, true),
+        };
+        let _event = AppEvent::MediaReady {
+            msg_id: 42,
+            path: std::path::PathBuf::from("cache/42.jpg"),
         };
         let _event = AppEvent::DialogMoved {
             from: 1,
