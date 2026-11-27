@@ -95,8 +95,9 @@ pub struct DialogPage {
 }
 
 /// Create a paged iterator over the account's dialogs.
-pub fn new_dialog_iter(client: &Client, page_size: usize) -> DialogIter {
-    client.iter_dialogs().limit(page_size)
+pub fn new_dialog_iter(client: &Client) -> DialogIter {
+    // Grammers batches RPCs internally; its .limit() caps the entire cursor.
+    client.iter_dialogs()
 }
 
 /// Fetch the next page of dialogs from an iterator kept by the caller.
@@ -112,10 +113,10 @@ pub async fn list_dialogs(
     iter: &mut DialogIter,
     count: usize,
 ) -> Result<DialogPage> {
-    let mut result: Vec<(DialogInfo, i32)> = Vec::new();
+    let mut result = Vec::with_capacity(count);
     let mut exhausted = false;
 
-    for _ in 0..count {
+    while result.len() < count {
         match iter.next().await.context("fetch dialogs")? {
             Some(dialog) => {
                 if let Some(info) = dialog_info(client, &dialog).await {
@@ -705,5 +706,13 @@ mod tests {
             filters: vec![tl::enums::DialogFilter::Default],
         });
         assert!(folders.is_empty());
+    }
+
+    #[test]
+    fn fetching_full_dialog_pages_does_not_cap_the_cursor() {
+        let app = include_str!("../app.rs");
+        assert!(app.contains("const DIALOG_LIMIT: usize = 100;"));
+        let client = include_str!("client.rs");
+        assert!(!client.contains(concat!("client.iter_dialogs()", ".limit(")));
     }
 }

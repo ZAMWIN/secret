@@ -21,6 +21,8 @@ pub enum AppEvent {
     Dialogs(Vec<DialogInfo>),
     /// Append the next page of dialogs without rebuilding existing bubbles.
     DialogsAppend(Vec<DialogInfo>),
+    /// Release the sidebar's page request and indicate whether the cursor has more.
+    DialogsPageFinished(bool),
     /// Replace the sidebar buttons with the user's chat filters.
     Folders(Vec<FolderInfo>),
     /// Attach loaded message history to the dialog row at `index`.
@@ -383,6 +385,10 @@ pub fn apply_event(window: &slint::Weak<AppWindow>, event: AppEvent) {
             for item in &items {
                 let _ = model.push_row(map_dialog(item));
             }
+        }
+        AppEvent::DialogsPageFinished(more) => {
+            window.set_has_more_dialogs(more);
+            window.set_dialogs_loading(false);
         }
 
         AppEvent::Folders(items) => window.set_folders(map_folders(&items)),

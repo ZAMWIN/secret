@@ -139,7 +139,7 @@ pub(super) async fn show_dialogs(
         return;
     };
 
-    let mut iter = new_dialog_iter(&client, DIALOG_LIMIT);
+    let mut iter = new_dialog_iter(&client);
     let (dialogs_result, folders_result) = tokio::join!(
         list_dialogs(&client, &mut iter, DIALOG_LIMIT),
         list_folders(&client)
@@ -176,6 +176,7 @@ pub(super) async fn show_dialogs(
             };
             let _ = events.send(AppEvent::Folders(folders));
             let _ = events.send(AppEvent::Dialogs(visible.0));
+            let _ = events.send(AppEvent::DialogsPageFinished(!exhausted));
             if let Some(index) = visible.1 {
                 let _ = events.send(AppEvent::Selected(index as i32));
             }
@@ -194,6 +195,7 @@ pub(super) async fn load_more_dialogs(
     let (iter, client) = {
         let mut guard = state.write().await;
         if guard.dialogs_loading || guard.dialogs_exhausted {
+            let _ = events.send(AppEvent::DialogsPageFinished(!guard.dialogs_exhausted));
             return;
         }
         guard.dialogs_loading = true;
@@ -201,15 +203,18 @@ pub(super) async fn load_more_dialogs(
     };
     let Some(mut iter) = iter else {
         state.write().await.dialogs_loading = false;
+        let _ = events.send(AppEvent::DialogsPageFinished(false));
         return;
     };
     let Some(client) = client else {
         state.write().await.put_dialog_iter(iter, false);
+        let _ = events.send(AppEvent::DialogsPageFinished(true));
         return;
     };
 
     match list_dialogs(&client, &mut iter, DIALOG_LIMIT).await {
         Ok(page) => {
+            let exhausted = page.exhausted;
             let added = {
                 let mut guard = state.write().await;
                 guard.put_dialog_iter(iter, page.exhausted);
@@ -219,7 +224,8 @@ pub(super) async fn load_more_dialogs(
             if !added.is_empty() {
                 let _ = events.send(AppEvent::DialogsAppend(added));
             }
-            let suffix = if state.read().await.dialogs_exhausted {
+            let _ = events.send(AppEvent::DialogsPageFinished(!exhausted));
+            let suffix = if exhausted {
                 ""
             } else {
                 " (scroll for more)"
@@ -228,6 +234,7 @@ pub(super) async fn load_more_dialogs(
         }
         Err(err) => {
             state.write().await.put_dialog_iter(iter, false);
+            let _ = events.send(AppEvent::DialogsPageFinished(true));
             status_error(err, events);
         }
     }
