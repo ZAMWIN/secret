@@ -62,7 +62,7 @@ export component DarkInput inherits Rectangle {
     callback edited(string);
     callback accepted(string);
 
-    height: root.multiline ? 64px : 42px;
+    min-height: root.multiline ? 64px : 42px;
     border-radius: 6px;
     background: TelegramTheme.sidebar;
     border-width: 1px;

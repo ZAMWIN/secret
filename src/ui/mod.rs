@@ -93,6 +93,13 @@ pub fn attach_callbacks(window: &AppWindow, actions: std::sync::mpsc::Sender<Use
     });
 }
 
+/// Jump the chat feed to its newest bubble. The Flickable clamps the offset,
+/// so a large negative value always lands at the bottom of the content.
+fn scroll_feed_to_bottom(window: &AppWindow) {
+    window.set_feed_scroll(0.0);
+    window.set_feed_scroll(-1_000_000.0);
+}
+
 /// Apply one queued event to the window; called by the Slint polling timer.
 pub fn apply_event(window: &slint::Weak<AppWindow>, event: AppEvent) {
     let Some(window) = window.upgrade() else {
@@ -110,6 +117,7 @@ pub fn apply_event(window: &slint::Weak<AppWindow>, event: AppEvent) {
                 let _ = row.messages.push_row(map_one_message(&message));
                 row.preview = message.text.as_str().into();
                 model.set_row_data(index, row);
+                scroll_feed_to_bottom(&window);
             }
         }
         AppEvent::History { index, messages } => {
@@ -117,6 +125,7 @@ pub fn apply_event(window: &slint::Weak<AppWindow>, event: AppEvent) {
             if let Some(mut row) = model.row_data(index) {
                 row.messages = map_messages(&messages);
                 model.set_row_data(index, row);
+                scroll_feed_to_bottom(&window);
             }
         }
     }
@@ -319,6 +328,24 @@ mod tests {
         assert!(!long.contains('\n'));
         let model = map_messages(&[message(&long, true, 3_661, true)]);
         assert_eq!(model.row_data(0).expect("bubble").text.as_str(), long);
+    }
+
+    #[test]
+    fn slint_feed_stretches_and_composer_stays_at_bottom() {
+        let markup = include_str!("../../ui/app.slint");
+        assert!(
+            markup.contains("feed := ListView {\n                        vertical-stretch: 1;"),
+            "the message feed must take the remaining height"
+        );
+        assert!(
+            markup.contains("content-y <=> root.feed-scroll;"),
+            "auto-scroll must be wired to the feed"
+        );
+        let widgets = include_str!("../../ui/widgets.slint");
+        assert!(
+            widgets.contains("min-height: root.multiline ? 64px : 42px;"),
+            "the composer must not have a fixed height"
+        );
     }
 
     #[test]
