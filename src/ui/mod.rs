@@ -711,20 +711,13 @@ pub fn map_messages_with_unread(items: &[MessageInfo], unread: i32) -> ModelRc<C
             .len()
             .saturating_sub(usize::try_from(unread).unwrap_or(usize::MAX))
     });
-    let mut previous_day = slint::SharedString::default();
-    let rows = items
-        .iter()
-        .enumerate()
-        .map(|(index, message)| {
-            let mut bubble = map_one_message(message);
-            if bubble.day_key != previous_day {
-                bubble.day = bubble.day_key.clone();
-            }
-            previous_day = bubble.day_key.clone();
-            bubble.unread_before = unread_from == Some(index);
-            bubble
-        })
-        .collect::<Vec<_>>();
+    let mut rows = Vec::with_capacity(items.len());
+    for (index, message) in items.iter().enumerate() {
+        let mut bubble = map_one_message(message);
+        bubble.unread_before = unread_from == Some(index);
+        history::decorate(rows.last(), &mut bubble);
+        rows.push(bubble);
+    }
     ModelRc::new(VecModel::from(rows))
 }
 
@@ -748,6 +741,15 @@ pub fn map_one_message(message: &MessageInfo) -> ChatMessage {
         day: "".into(),
         day_key: date_format::format_day_separator(message.date).into(),
         unread_before: false,
+        sender_key: if message.is_outgoing {
+            "self".into()
+        } else {
+            message.sender.map_or_else(Default::default, |peer| {
+                crate::tg::client::chat_key(peer).into()
+            })
+        },
+        timestamp: message.date,
+        grouped: false,
     }
 }
 
@@ -874,6 +876,7 @@ mod tests {
             text: text.into(),
             rich_text: text.into(),
             is_outgoing: outgoing,
+            sender: None,
             date,
             date_label: "12:34".into(),
             id: 1,
@@ -1370,7 +1373,7 @@ mod tests {
             "focus request must reach the composer"
         );
         assert!(
-            markup.contains("min(msg-body.preferred-width"),
+            markup.contains("max(msg-body.preferred-width, metadata.preferred-width)"),
             "bubble width must follow the text"
         );
         assert!(markup.contains("msg.time"), "timestamp must be rendered");

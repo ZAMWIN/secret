@@ -20,6 +20,9 @@ export struct ChatMessage {
     day: string,
     day-key: string,
     unread-before: bool,
+    sender-key: string,
+    timestamp: int,
+    grouped: bool,
 }
 
 export struct SearchResultItem {
@@ -508,6 +511,7 @@ export component AppWindow inherits Window {
                                 alignment: start;
                                 for msg[index] in root.feed-messages : VerticalLayout {
                                     spacing: 4px;
+                                    padding-top: index > 0 && !msg.grouped ? 4px : 0px;
                                     property <length> row-edge: self.y + self.height + root.feed-padding;
                                     property <length> tail-edge: index == root.feed-messages.length - 1 ? self.row-edge : 0px;
                                     function remember-tail() {
@@ -542,7 +546,7 @@ export component AppWindow inherits Window {
                                             Rectangle { height: 1px; background: TelegramTheme.divider; }
                                         }
                                     }
-                                    HorizontalLayout {
+                                    message-line := HorizontalLayout {
                                     spacing: 4px;
                                     Rectangle { horizontal-stretch: msg.is-outgoing ? 1 : 0; }
                                     ContextMenuArea {
@@ -568,10 +572,11 @@ export component AppWindow inherits Window {
                                             }
                                         }
                                         Rectangle {
-                                        // Grow with the text or image, but never wider than 70% of the pane.
+                                        // Measure against the feed row; the context menu has no independent width.
+                                        property <length> max-bubble-width: min(560px, message-line.width * 0.7);
                                         width: msg.has-media
-                                            ? min(msg.is-sticker ? 144px : 324px, parent.width * 0.7)
-                                            : min(msg-body.preferred-width + 24px, parent.width * 0.7);
+                                            ? min(msg.is-sticker ? 144px : 324px, self.max-bubble-width)
+                                            : min(max(msg-body.preferred-width, metadata.preferred-width) + 16px, self.max-bubble-width);
                                         min-height: 36px;
                                         horizontal-stretch: 0;
                                         background: msg.is-outgoing ? TelegramTheme.outgoing : TelegramTheme.incoming;
@@ -608,13 +613,15 @@ export component AppWindow inherits Window {
                                                 }
                                             }
                                             msg-body := StyledText {
+                                                min-width: 0px;
+                                                horizontal-stretch: 1;
                                                 text: msg.rich-text;
                                                 default-color: TelegramTheme.text;
                                                 default-font-size: 14px * TelegramTheme.font-scale;
                                                 link-color: TelegramTheme.accent;
                                                 selectable: true;
                                             }
-                                            HorizontalLayout {
+                                            metadata := HorizontalLayout {
                                                 spacing: 6px;
                                                 Rectangle { horizontal-stretch: 1; }
                                                 Text {
@@ -643,6 +650,18 @@ export component AppWindow inherits Window {
                             width: 180px;
                             label: root.older-loading ? "Loading…" : "Load older messages";
                             clicked => { root.request-older-page(); }
+                        }
+                        if root.selected >= 0 && !root.chat-search-active && root.feed-scroll > root.feed-bottom-offset + 48px : PrimaryButton {
+                            x: parent.width - self.width - 12px;
+                            y: parent.height - self.height - 10px;
+                            width: 118px;
+                            label: "Jump to latest";
+                            clicked => {
+                                root.feed-anchor-id = 0;
+                                root.feed-follow-end = true;
+                                root.feed-scroll = root.feed-bottom-offset;
+                                if !root.feed-chat.is-empty { root.feed_bottom_reached(root.feed-chat); }
+                            }
                         }
                     }
                     if root.reply-to-id > 0 || root.editing-id > 0 : Rectangle {

@@ -26,10 +26,8 @@ fn prepend_rows(model: &ModelRc<ChatMessage>, older: ModelRc<ChatMessage>) {
         return;
     };
     if let Some(mut first) = model.row_data(0) {
-        if first.day_key == last.day_key {
-            first.day = "".into();
-            model.set_row_data(0, first);
-        }
+        decorate(Some(&last), &mut first);
+        model.set_row_data(0, first);
     }
     for (index, bubble) in older.iter().enumerate() {
         let _ = model.insert_row(index, bubble);
@@ -46,19 +44,19 @@ fn last_row(model: &ModelRc<ChatMessage>) -> Option<ChatMessage> {
 /// Append a row, leaving Slint to follow the tail if the reader is there.
 pub(super) fn append(model: &ModelRc<ChatMessage>, message: &MessageInfo) {
     let mut bubble = map_one_message(message);
-    if !last_row(model).is_some_and(|last| last.day_key == bubble.day_key) {
-        bubble.day = bubble.day_key.clone();
-    }
+    decorate(last_row(model).as_ref(), &mut bubble);
     let _ = model.push_row(bubble);
 }
 
-/// Preserve existing markers when an optimistic bubble is confirmed or edited.
+/// Recompute layout at and after an updated row, keeping its unread boundary.
 pub(super) fn replace(model: &ModelRc<ChatMessage>, row: usize, message: &MessageInfo) {
     if let Some(existing) = model.row_data(row) {
         let mut bubble = map_one_message(message);
-        bubble.day = existing.day;
         bubble.unread_before = existing.unread_before;
-        model.set_row_data(row, bubble);
+        decorate_row(model, row, bubble);
+        if let Some(next) = model.row_data(row + 1) {
+            decorate_row(model, row + 1, next);
+        }
     }
 }
 
@@ -69,17 +67,38 @@ pub(super) fn remove(model: &ModelRc<ChatMessage>, row: usize) {
     };
     let _ = model.remove_row(row);
     if let Some(mut next) = model.row_data(row) {
-        if removed.day_key == next.day_key && !removed.day.is_empty() {
-            next.day = removed.day;
-        }
         next.unread_before |= removed.unread_before;
-        model.set_row_data(row, next);
+        decorate_row(model, row, next);
     }
+}
+
+fn decorate_row(model: &ModelRc<ChatMessage>, row: usize, mut bubble: ChatMessage) {
+    let previous = row.checked_sub(1).and_then(|index| model.row_data(index));
+    decorate(previous.as_ref(), &mut bubble);
+    model.set_row_data(row, bubble);
+}
+
+pub(super) fn decorate(previous: Option<&ChatMessage>, bubble: &mut ChatMessage) {
+    bubble.day = if previous.is_some_and(|row| row.day_key == bubble.day_key) {
+        Default::default()
+    } else {
+        bubble.day_key.clone()
+    };
+    bubble.grouped = previous.is_some_and(|row| has_group(row, bubble));
+}
+
+fn has_group(previous: &ChatMessage, next: &ChatMessage) -> bool {
+    const MAX_GAP_SECS: u32 = 5 * 60;
+    !next.unread_before
+        && previous.day_key == next.day_key
+        && !next.sender_key.is_empty()
+        && previous.sender_key == next.sender_key
+        && previous.timestamp.abs_diff(next.timestamp) <= MAX_GAP_SECS
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{prepend_rows, ChatMessage, ModelRc};
+    use super::{has_group, prepend_rows, ChatMessage, ModelRc};
     use slint::{Model as _, VecModel};
 
     #[test]
@@ -100,6 +119,32 @@ mod tests {
         assert_eq!(first.day, "Today");
         assert!(second.day.is_empty());
         assert!(second.unread_before);
+    }
+
+    #[test]
+    fn group_breaks_at_unread_day_sender_or_time_boundary() {
+        let previous = ChatMessage {
+            sender_key: "42".into(),
+            day_key: "Today".into(),
+            timestamp: 1_000,
+            ..Default::default()
+        };
+        let mut next = ChatMessage {
+            timestamp: 1_300,
+            ..previous.clone()
+        };
+        assert!(has_group(&previous, &next));
+        next.unread_before = true;
+        assert!(!has_group(&previous, &next));
+        next.unread_before = false;
+        next.timestamp += 1;
+        assert!(!has_group(&previous, &next));
+        next.timestamp -= 1;
+        next.sender_key = "23".into();
+        assert!(!has_group(&previous, &next));
+        next.sender_key = previous.sender_key.clone();
+        next.day_key = "Tomorrow".into();
+        assert!(!has_group(&previous, &next));
     }
 
     #[test]
@@ -133,6 +178,7 @@ mod tests {
                 renderer.render(&mut pixels, size.width as usize);
             });
             slint::platform::update_timers_and_animations();
+            pixels
         };
         let message = |id, text: &str| crate::tg::MessageInfo {
             id,
@@ -140,6 +186,7 @@ mod tests {
             rich_text: text.into(),
             date: 1_700_000_000,
             is_outgoing: false,
+            sender: None,
             date_label: "10:00".into(),
             random_id: 0,
             sent_at_ms: 0,
@@ -147,6 +194,29 @@ mod tests {
             media: None,
             media_path: None,
         };
+        window.set_feed_messages(super::map_messages(&[message(1, "Short")]));
+        let short_width = bubble_width(&draw(), 820);
+        let short_row = window.get_feed_content_height();
+        let wrapping_text = "A sentence with no embedded line breaks. ".repeat(17);
+        window.set_feed_messages(super::map_messages(&[message(1, &wrapping_text)]));
+        let long_width = bubble_width(&draw(), 820);
+        assert!(short_width > 0 && short_width < long_width);
+        assert!(
+            long_width < 340,
+            "bubble must stay within the chat pane: {long_width}px"
+        );
+        let narrow = window.get_feed_content_height();
+        assert!(
+            narrow > short_row + 2.0 * 14.0,
+            "long text should wrap into multiple lines"
+        );
+        window.window().set_size(PhysicalSize::new(1260, 500));
+        draw();
+        assert!(
+            window.get_feed_content_height() < narrow,
+            "a wider pane should need fewer lines"
+        );
+        window.window().set_size(PhysicalSize::new(820, 500));
         let messages: Vec<_> = (10..30).map(|id| message(id, "Recent message")).collect();
         window.set_feed_follow_end(true);
         window.set_feed_messages(super::map_messages(&messages));
@@ -207,11 +277,49 @@ mod tests {
         super::append(&model, &message(32, "New while reading"));
         draw();
         assert_eq!(window.get_feed_scroll(), anchor);
-        scroll(-window.get_feed_content_height());
+        let bottom_clicks = Rc::new(std::cell::Cell::new(0));
+        let bottom_events = Rc::clone(&bottom_clicks);
+        window.on_feed_bottom_reached(move |chat| {
+            assert_eq!(chat, "fixture-chat");
+            bottom_events.set(bottom_events.get() + 1);
+        });
+        use slint::platform::PointerEventButton;
+        let position = LogicalPosition::new(749.0, 377.0);
+        window.window().dispatch_event(WindowEvent::PointerPressed {
+            position,
+            button: PointerEventButton::Left,
+        });
+        window
+            .window()
+            .dispatch_event(WindowEvent::PointerReleased {
+                position,
+                button: PointerEventButton::Left,
+            });
         assert_eq!(window.get_feed_scroll(), window.get_feed_bottom_offset());
+        assert_eq!(bottom_clicks.get(), 1);
         super::append(&model, &message(33, "New while following"));
         super::append(&model, &message(34, "Another message in the same frame"));
         draw();
         assert_eq!(window.get_feed_scroll(), window.get_feed_bottom_offset());
+    }
+
+    fn bubble_width(pixels: &[slint::Rgb8Pixel], window_width: usize) -> usize {
+        // Longest run of the incoming bubble's exact fill color. The fixture
+        // contains no other items with this color in either sidebar or header.
+        let fill = slint::Rgb8Pixel {
+            r: 0x18,
+            g: 0x25,
+            b: 0x33,
+        };
+        pixels
+            .chunks_exact(window_width)
+            .map(|row| {
+                row.split(|pixel| *pixel != fill)
+                    .map(<[_]>::len)
+                    .max()
+                    .unwrap_or(0)
+            })
+            .max()
+            .unwrap_or(0)
     }
 }

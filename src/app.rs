@@ -1120,6 +1120,7 @@ mod tests {
             text: text.into(),
             rich_text: text.into(),
             is_outgoing: outgoing,
+            sender: None,
             date: 0,
             date_label: String::new(),
             is_read: false,

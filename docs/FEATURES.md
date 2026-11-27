@@ -27,5 +27,5 @@ the behavior named in the verification column has offline coverage.
 | F18 Unread | Chat-list badges and feed marker; no rail/title/taskbar aggregation. | Auto: cache unread and feed marker; Manual-pending |
 | F19 Keyboard | Enter/Shift+Enter, Esc, j/k navigation; no Ctrl+F or Up shortcut. | Manual-pending |
 | F20 Log out | Confirmation in settings, invalidation attempt, session removal, return to login; no mock end-to-end path. | Manual-pending |
-| History and layout | Older history cursor and measured prepend anchor, tabular Slint layout. Bubble width/wrap and time labels have regressions. | Auto: prepend and conditional follow; Manual-pending |
+| History and layout | Bubbles size to content within the pane, show a local clock, and group consecutive messages from the same sender. Older pages stay anchored, and the reader can jump to the latest message. | Auto: headless width/height, prepend, conditional follow and jump; sender/day/unread grouping; Manual-pending |
 | Performance | Bounded update queue and blocking-pool Tantivy. No RSS reporting, full cache budgets or stress workload. | Pending |

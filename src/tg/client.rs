@@ -73,6 +73,8 @@ pub struct MessageInfo {
     pub rich_text: String,
     /// `true` when the current user sent the message.
     pub is_outgoing: bool,
+    /// Sender identity for grouping consecutive bubbles, when Telegram includes it.
+    pub sender: Option<PeerId>,
     /// Unix timestamp of the message, taken from the TL `date` field.
     pub date: i32,
     /// Localized label for `date` (clock, yesterday, weekday or full date).
@@ -367,6 +369,7 @@ pub fn message_info(message: &Message, read_outbox_max_id: i32) -> MessageInfo {
         id: message.id(),
         date: date_timestamp(message),
         is_outgoing: message.outgoing(),
+        sender: message.sender_id(),
         is_read: message_is_read(message, read_outbox_max_id),
     })
 }
@@ -388,6 +391,7 @@ struct SnapshotParts<'a> {
     id: i32,
     date: i32,
     is_outgoing: bool,
+    sender: Option<PeerId>,
     is_read: bool,
 }
 
@@ -401,6 +405,7 @@ fn message_snapshot(parts: SnapshotParts<'_>) -> MessageInfo {
         id,
         date,
         is_outgoing,
+        sender,
         is_read,
     } = parts;
     let media_path = media.as_ref().and_then(|reference| {
@@ -411,6 +416,7 @@ fn message_snapshot(parts: SnapshotParts<'_>) -> MessageInfo {
         rich_text: text_parser::format_markdown(caption, entities),
         text,
         is_outgoing,
+        sender,
         date,
         date_label: date_format::format_date(date),
         id,
@@ -434,6 +440,7 @@ pub fn optimistic_message(text: &str, random_id: i64) -> MessageInfo {
         text: text.to_owned(),
         rich_text: text_parser::format_markdown(text, &[]),
         is_outgoing: true,
+        sender: None,
         date,
         date_label: date_format::format_date(date),
         id: -(magnitude as i32),
@@ -671,6 +678,7 @@ mod tests {
             id: 7,
             date: 1,
             is_outgoing: false,
+            sender: None,
             is_read: true,
         });
         assert_eq!(snapshot.text, "bold text");

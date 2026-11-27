@@ -9,6 +9,7 @@ fn message(id: i32, text: &str) -> MessageInfo {
         text: text.into(),
         rich_text: text.into(),
         is_outgoing: false,
+        sender: None,
         date: 0,
         date_label: String::new(),
         id,
