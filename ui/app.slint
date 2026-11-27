@@ -7,6 +7,7 @@ export struct ChatMessage {
     id: int,
     text: string,
     image: image,
+    image-failed: bool,
     has-media: bool,
     is-sticker: bool,
     rich-text: styled-text,
@@ -336,12 +337,17 @@ export component AppWindow inherits Window {
                                         VerticalLayout {
                                             padding: 8px;
                                             spacing: 4px;
-                                            if msg.has-media && msg.image.width <= 0 : Text {
+                                            if msg.has-media && msg.image-failed : Text {
+                                                text: msg.is-sticker ? "[Sticker]" : "[Media]";
+                                                color: TelegramTheme.secondary;
+                                                font-size: 12px;
+                                            }
+                                            if msg.has-media && !msg.image-failed && msg.image.width <= 0 : Text {
                                                 text: "Loading...";
                                                 color: TelegramTheme.secondary;
                                                 font-size: 12px;
                                             }
-                                            if msg.has-media && msg.image.width > 0 : Image {
+                                            if msg.has-media && !msg.image-failed && msg.image.width > 0 : Image {
                                                 source: msg.image;
                                                 width: msg.is-sticker ? 120px : min(msg.image.width * 1px, 300px);
                                                 height: msg.is-sticker ? 120px : min(msg.image.height * 1px, 300px);

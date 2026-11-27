@@ -263,11 +263,12 @@ pub fn map_messages(items: &[MessageInfo]) -> ModelRc<ChatMessage> {
 
 /// Map one protocol message into a Slint chat bubble.
 pub fn map_one_message(message: &MessageInfo) -> ChatMessage {
-    let image = bubble_image(message.media_path.as_deref());
+    let loaded = bubble_image(message.media_path.as_deref());
     ChatMessage {
         id: message.id,
         text: message.text.as_str().into(),
-        image,
+        image: loaded.image,
+        image_failed: loaded.failed,
         has_media: message.media.is_some(),
         is_sticker: message
             .media
@@ -289,15 +290,45 @@ fn styled_text(message: &MessageInfo) -> slint::StyledText {
         .unwrap_or_else(|_| slint::StyledText::from_plain_text(&message.text))
 }
 
-/// Load a cached file into a Slint image; undecodable files render nothing.
-fn load_bubble_image(path: &Path) -> slint::Image {
-    slint::Image::load_from_path(path).unwrap_or_default()
+/// A decoded bubble image and whether decoding failed.
+struct BubbleImage {
+    image: slint::Image,
+    failed: bool,
 }
 
-/// Image for a bubble, or an empty image while the media is not on disk yet.
-fn bubble_image(path: Option<&Path>) -> slint::Image {
-    path.filter(|path| path.is_file())
-        .map_or_else(slint::Image::default, load_bubble_image)
+/// Load a cached file into a Slint image, reporting formats we cannot decode.
+fn load_bubble_image(path: &Path) -> Option<slint::Image> {
+    match slint::Image::load_from_path(path) {
+        Ok(image) if image.size().width > 0 => Some(image),
+        Ok(_) => {
+            tracing::warn!(path = ?path, "chat image has no pixels");
+            None
+        }
+        Err(err) => {
+            tracing::warn!(error = %err, path = ?path, "cannot decode chat image");
+            None
+        }
+    }
+}
+
+/// Image for a bubble; `failed` distinguishes a bad file from a pending one.
+fn bubble_image(path: Option<&Path>) -> BubbleImage {
+    let Some(path) = path.filter(|path| path.is_file()) else {
+        return BubbleImage {
+            image: slint::Image::default(),
+            failed: false,
+        };
+    };
+    match load_bubble_image(path) {
+        Some(image) => BubbleImage {
+            image,
+            failed: false,
+        },
+        None => BubbleImage {
+            image: slint::Image::default(),
+            failed: true,
+        },
+    }
 }
 
 /// Apply a finished download to one bubble without passing a path to Slint.
@@ -305,7 +336,9 @@ fn set_bubble_image(messages: &ModelRc<ChatMessage>, row: usize, path: &Path) ->
     let Some(mut bubble) = messages.row_data(row) else {
         return false;
     };
-    bubble.image = load_bubble_image(path);
+    let loaded = load_bubble_image(path);
+    bubble.image_failed = loaded.is_none();
+    bubble.image = loaded.unwrap_or_default();
     messages.set_row_data(row, bubble);
     true
 }
@@ -510,7 +543,25 @@ mod tests {
         let bubble = model.row_data(0).expect("bubble");
         let size = bubble.image.size();
         assert_eq!((size.width, size.height), (1, 1));
+        assert!(!bubble.image_failed);
         assert!(!super::set_bubble_image(&model, 5, &path));
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn undecodable_sticker_falls_back_to_a_text_placeholder() {
+        let dir = std::env::temp_dir().join(format!("tg-rs-webp-{}", rand::random::<u64>()));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let path = dir.join("animated.webp");
+        // Animated WebP starts with RIFF but Slint decodes only still frames.
+        std::fs::write(&path, b"RIFF\x1a\x00\x00\x00WEBPVP8X").expect("write webp");
+
+        let model = map_messages(&[message("sticker", false, 0, true)]);
+        assert!(super::set_bubble_image(&model, 0, &path));
+        let bubble = model.row_data(0).expect("bubble");
+        assert_eq!(bubble.image, slint::Image::default());
+        assert!(bubble.image_failed);
 
         std::fs::remove_dir_all(&dir).ok();
     }
@@ -646,6 +697,10 @@ mod tests {
         assert!(
             markup.contains("Loading..."),
             "pending media needs a placeholder"
+        );
+        assert!(
+            markup.contains("msg.is-sticker ? \"[Sticker]\" : \"[Media]\""),
+            "undecodable media needs a text fallback"
         );
         assert!(
             markup.contains("msg.is-sticker ? 120px"),
