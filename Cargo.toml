@@ -27,6 +27,8 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 dotenvy = "0.15"
 dirs = "5"
 slint = "1"
+# Local-time date labels; already present in the lockfile via other crates.
+chrono = "0.4"
 
 [build-dependencies]
 slint-build = "1"

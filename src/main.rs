@@ -7,6 +7,7 @@ mod app;
 mod proxy_bridge;
 mod tg;
 mod ui;
+mod utils;
 
 #[tokio::main]
 async fn main() -> ExitCode {
