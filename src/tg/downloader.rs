@@ -92,6 +92,7 @@ pub async fn download_media(client: &Client, msg: &Message, cache_dir: &Path) ->
 async fn download_from_media(client: &Client, media: &Media, cache_dir: &Path) -> Result<PathBuf> {
     let reference = media_ref(media).context("unsupported media kind")?;
     if let Some(path) = cached_media_path(cache_dir, reference.file_id, reference.kind) {
+        tracing::debug!(path = ?path, "media cache hit");
         return Ok(path);
     }
     let path = cache_path(cache_dir, reference.file_id, reference.kind);
@@ -111,5 +112,6 @@ async fn download_from_media(client: &Client, media: &Media, cache_dir: &Path) -
     tokio::fs::rename(&temp, &path)
         .await
         .context("publish downloaded media")?;
+    tracing::info!(path = ?path, file_id = reference.file_id, "downloaded media");
     Ok(path)
 }
