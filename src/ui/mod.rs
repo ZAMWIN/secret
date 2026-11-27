@@ -34,10 +34,12 @@ pub enum AppEvent {
         /// Incoming or outgoing message from the update stream.
         message: MessageInfo,
     },
-    /// Move one existing sidebar row to the top, updating only its fields.
+    /// Move one existing sidebar row, updating only its fields.
     DialogMoved {
         /// Previous index of the row.
         from: usize,
+        /// New index of the row.
+        to: usize,
         /// New preview text.
         preview: String,
         /// New unread count.
@@ -60,6 +62,8 @@ pub enum UserAction {
     PickDialog(usize),
     /// The user submitted a message from the composer.
     SendText(String),
+    /// The user picked a sidebar folder (`all`, `personal`, `groups`, `news`, `archived`).
+    SelectFolder(String),
 }
 
 /// Empty or whitespace-only drafts never become send actions.
@@ -100,6 +104,11 @@ pub fn attach_callbacks(window: &AppWindow, actions: std::sync::mpsc::Sender<Use
             let _ = tx.send(UserAction::SendText(value.into()));
         }
     });
+
+    let tx = actions.clone();
+    window.on_select_folder(move |value| {
+        let _ = tx.send(UserAction::SelectFolder(value.into()));
+    });
 }
 
 /// Jump the chat feed to its newest bubble. The Flickable clamps the offset,
@@ -122,6 +131,7 @@ pub fn apply_event(window: &slint::Weak<AppWindow>, event: AppEvent) {
         AppEvent::Dialogs(items) => window.set_dialogs(map_dialogs(&items)),
         AppEvent::DialogMoved {
             from,
+            to,
             preview,
             unread,
         } => {
@@ -129,11 +139,11 @@ pub fn apply_event(window: &slint::Weak<AppWindow>, event: AppEvent) {
             if let Some(mut row) = model.row_data(from) {
                 row.preview = preview.into();
                 row.unread = unread;
-                if from > 0 {
+                if from != to {
                     // Move just this row: the whole model (and the cached
                     // bubbles of the open chat) stays intact.
                     let _ = model.remove_row(from);
-                    let _ = model.insert_row(0, row);
+                    let _ = model.insert_row(to, row);
                 } else {
                     model.set_row_data(from, row);
                 }
@@ -268,6 +278,7 @@ mod tests {
         let _event = AppEvent::Status("ready".into());
         let _action = UserAction::PickDialog(0);
         let _action = UserAction::SendText("hello".into());
+        let _action = UserAction::SelectFolder("archived".into());
         let _event = AppEvent::ClearDraft;
         let _event = AppEvent::AppendMessage {
             index: 0,
@@ -275,6 +286,7 @@ mod tests {
         };
         let _event = AppEvent::DialogMoved {
             from: 1,
+            to: 0,
             preview: "live".into(),
             unread: 3,
         };

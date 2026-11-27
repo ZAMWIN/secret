@@ -11,7 +11,7 @@ use crate::tg::client::{get_history, list_dialogs, send_text as tg_send_text};
 use crate::tg::{MessageInfo, PeerId};
 use crate::ui::AppEvent;
 
-use super::{status_error, AppState, DIALOG_LIMIT, HISTORY_LIMIT};
+use super::{status_error, AppState, Folder, DIALOG_LIMIT, HISTORY_LIMIT};
 
 /// Switch to the dialog screen and load its real conversation list.
 pub(super) async fn show_dialogs(state: &Arc<RwLock<AppState>>, events: &mpsc::Sender<AppEvent>) {
@@ -27,8 +27,18 @@ pub(super) async fn show_dialogs(state: &Arc<RwLock<AppState>>, events: &mpsc::S
         Ok(dialogs) => {
             let count = dialogs.len();
             // One copy for the cache, one owned copy for the UI channel.
-            state.write().await.set_dialogs(dialogs.clone());
-            let _ = events.send(AppEvent::Dialogs(dialogs));
+            let visible = {
+                let mut guard = state.write().await;
+                guard.set_dialogs(dialogs);
+                guard.resolve_visible_selected();
+                let selected = guard.selected();
+                let visible = guard.visible_dialogs();
+                (visible, selected)
+            };
+            let _ = events.send(AppEvent::Dialogs(visible.0));
+            if let Some(index) = visible.1 {
+                let _ = events.send(AppEvent::Selected(index as i32));
+            }
             let _ = events.send(AppEvent::Status(format!("Loaded {count} dialogs")));
         }
         Err(err) => status_error(err, events),
@@ -133,20 +143,54 @@ pub(super) async fn handle_live_message(
     };
 
     if delta.open_chat {
-        // The cache keeps the message; the UI channel takes the owned copy.
-        let _ = events.send(AppEvent::AppendMessage {
-            index: delta.from,
-            message,
+        if let Some(index) = delta.from {
+            // The cache keeps the message; the UI channel takes the owned copy.
+            let _ = events.send(AppEvent::AppendMessage { index, message });
+        }
+    }
+    if let (Some(from), Some(to)) = (delta.from, delta.to) {
+        let _ = events.send(AppEvent::DialogMoved {
+            from,
+            to,
+            preview: delta.preview,
+            unread: delta.unread,
         });
     }
-    let _ = events.send(AppEvent::DialogMoved {
-        from: delta.from,
-        preview: delta.preview,
-        unread: delta.unread,
-    });
     if delta.selected_changed {
-        if let Some(index) = delta.selected {
+        let index = delta.selected.map_or(-1, |index| index as i32);
+        let _ = events.send(AppEvent::Selected(index));
+    }
+}
+
+/// Switch folders and repaint the sidebar from the cached dialog list.
+pub(super) async fn select_folder(
+    folder: Folder,
+    state: &Arc<RwLock<AppState>>,
+    events: &mpsc::Sender<AppEvent>,
+) {
+    let (visible, selected, messages) = {
+        let mut guard = state.write().await;
+        guard.set_folder(folder);
+        guard.resolve_visible_selected();
+        (
+            guard.visible_dialogs(),
+            guard.selected(),
+            guard.messages().to_vec(),
+        )
+    };
+
+    let _ = events.send(AppEvent::Dialogs(visible));
+    let _ = events.send(AppEvent::Status(folder.label().into()));
+    match selected {
+        Some(index) => {
             let _ = events.send(AppEvent::Selected(index as i32));
+            if !messages.is_empty() {
+                let _ = events.send(AppEvent::History { index, messages });
+            }
+        }
+        None => {
+            let _ = events.send(AppEvent::Selected(-1));
+            state.write().await.close_chat();
         }
     }
 }

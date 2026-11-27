@@ -13,7 +13,7 @@ mod requests;
 
 use crate::tg::auth::resolve_session_path;
 use crate::tg::updates::{self, LiveEvent, RECONNECT_DELAY};
-use crate::tg::{AuthSession, AuthStep, Client, DialogInfo, MessageInfo, PeerId};
+use crate::tg::{AuthSession, AuthStep, Client, DialogInfo, MessageInfo, PeerId, PeerKind};
 use crate::ui::{self, AppEvent, AppWindow, UserAction};
 
 /// How many conversations and messages to load per request.
@@ -23,6 +23,59 @@ const HISTORY_LIMIT: usize = 50;
 const LIVE_BATCH: usize = 64;
 /// One frame at ~60 fps: live snapshots reach Slint without busy-polling.
 const UI_POLL_INTERVAL: Duration = Duration::from_millis(16);
+
+/// Sidebar filter selected by the user.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Folder {
+    /// Every conversation outside the archive.
+    #[default]
+    All,
+    /// Private conversations with users.
+    Personal,
+    /// Small group chats.
+    Groups,
+    /// Channels and megagroups.
+    News,
+    /// Archived conversations only.
+    Archived,
+}
+
+impl Folder {
+    /// Parse the identifier sent by a Slint folder callback.
+    pub fn from_action(value: &str) -> Self {
+        match value {
+            "personal" => Self::Personal,
+            "groups" => Self::Groups,
+            "news" => Self::News,
+            "archived" => Self::Archived,
+            _ => Self::All,
+        }
+    }
+
+    /// Status-bar label for this folder.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::All => "All chats",
+            Self::Personal => "Personal",
+            Self::Groups => "Groups",
+            Self::News => "News",
+            Self::Archived => "Archived chats",
+        }
+    }
+
+    /// Whether `dialog` belongs in this folder.
+    pub fn matches(self, dialog: &DialogInfo) -> bool {
+        if dialog.is_archived != (self == Self::Archived) {
+            return false;
+        }
+        match self {
+            Self::All | Self::Archived => true,
+            Self::Personal => dialog.peer.id.kind() == PeerKind::User,
+            Self::Groups => dialog.peer.id.kind() == PeerKind::Chat,
+            Self::News => dialog.peer.id.kind() == PeerKind::Channel,
+        }
+    }
+}
 
 /// Owned connection inputs shared by the login worker and the update task.
 #[derive(Debug, Clone)]
@@ -35,8 +88,10 @@ struct WorkerContext {
 /// Minimal UI delta produced by one live message.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DialogDelta {
-    /// Sidebar index the changed dialog occupied before the move.
-    pub from: usize,
+    /// Visible sidebar index before the move, if the chat is in this folder.
+    pub from: Option<usize>,
+    /// Visible sidebar index after the move.
+    pub to: Option<usize>,
     /// Preview of the last message after the update.
     pub preview: String,
     /// Unread counter after the update.
@@ -57,8 +112,10 @@ pub struct DialogDelta {
 #[derive(Default)]
 pub struct AppState {
     session: Option<Arc<AuthSession>>,
-    /// Dialog snapshot used to resolve a clicked row to its peer.
+    /// All conversations, sorted; the folder filter is applied when rendering.
     dialogs: Vec<DialogInfo>,
+    /// Currently selected sidebar folder.
+    folder: Folder,
     /// Row currently open in the chat pane, if any.
     selected: Option<usize>,
     /// Peer of the open chat; survives dialog-list reordering.
@@ -92,14 +149,52 @@ impl AppState {
         self.dialogs = dialogs;
     }
 
-    /// Look up the dialog behind a clicked row.
+    /// Look up a dialog in the currently visible folder by row index.
     fn dialog(&self, index: usize) -> Option<&DialogInfo> {
-        self.dialogs.get(index)
+        self.dialogs
+            .iter()
+            .filter(|dialog| self.folder.matches(dialog))
+            .nth(index)
+    }
+
+    /// Conversations shown in the selected folder.
+    fn visible_dialogs(&self) -> Vec<DialogInfo> {
+        self.dialogs
+            .iter()
+            .filter(|dialog| self.folder.matches(dialog))
+            .cloned()
+            .collect()
+    }
+
+    /// Change the active sidebar folder.
+    fn set_folder(&mut self, folder: Folder) {
+        self.folder = folder;
+    }
+
+    /// Re-resolve the open chat's row after a folder or list change.
+    fn resolve_visible_selected(&mut self) {
+        self.selected = self.selected_peer.and_then(|peer| {
+            self.visible_dialogs()
+                .iter()
+                .position(|dialog| dialog.peer.id == peer)
+        });
     }
 
     /// Currently open dialog row.
     fn selected(&self) -> Option<usize> {
         self.selected
+    }
+
+    /// Cached messages of the open chat.
+    fn messages(&self) -> &[MessageInfo] {
+        &self.messages
+    }
+
+    /// Forget the open chat when it is filtered out of the current folder.
+    fn close_chat(&mut self) {
+        self.selected = None;
+        self.selected_peer = None;
+        self.messages.clear();
     }
 
     /// Record the chat that was just opened and its loaded history.
@@ -116,6 +211,10 @@ impl AppState {
     /// delta the UI needs to apply incrementally.
     fn apply_live_message(&mut self, peer: PeerId, message: &MessageInfo) -> Option<DialogDelta> {
         let from = self.dialogs.iter().position(|d| d.peer.id == peer)?;
+        let visible_from = self
+            .visible_dialogs()
+            .iter()
+            .position(|d| d.peer.id == peer);
         let open_chat = self.selected_peer == Some(peer);
 
         let preview = message.text.clone();
@@ -141,15 +240,16 @@ impl AppState {
             self.dialogs.insert(insert_at.min(self.dialogs.len()), dialog);
         }
         let old_selected = self.selected;
-        let selected = self.selected_peer.and_then(|peer| {
-            self.dialogs
-                .iter()
-                .position(|dialog| dialog.peer.id == peer)
-        });
-        self.selected = selected;
+        self.resolve_visible_selected();
+        let selected = self.selected;
+        let visible_to = self
+            .visible_dialogs()
+            .iter()
+            .position(|dialog| dialog.peer.id == peer);
 
         Some(DialogDelta {
-            from,
+            from: visible_from,
+            to: visible_to,
             preview,
             unread,
             open_chat,
@@ -309,6 +409,9 @@ async fn drive_login(
                     let index = state.read().await.selected();
                     requests::send_text(index, &text, &state, &events).await;
                 }
+                UserAction::SelectFolder(name) => {
+                    requests::select_folder(Folder::from_action(&name), &state, &events).await;
+                }
             }
         }
 
@@ -439,7 +542,9 @@ mod tests {
 
     use grammers_client::session::types::{PeerAuth, PeerRef};
 
-    use super::{status_error, AppState, DialogInfo, MessageInfo, PeerId, UI_POLL_INTERVAL};
+    use super::{
+        status_error, AppState, DialogInfo, Folder, MessageInfo, PeerId, UI_POLL_INTERVAL,
+    };
     use crate::ui::AppEvent;
 
     fn dialog(id: i64, title: &str) -> DialogInfo {
@@ -498,7 +603,8 @@ mod tests {
         let delta = state
             .apply_live_message(PeerId::user(2).unwrap(), &message("from phone", false))
             .expect("cached dialog");
-        assert_eq!(delta.from, 1);
+        assert_eq!(delta.from, Some(1));
+        assert_eq!(delta.to, Some(0));
         assert!(!delta.open_chat);
         assert!(!delta.selected_changed);
         assert_eq!(delta.unread, 1);
@@ -561,6 +667,36 @@ mod tests {
             .is_none());
         assert_eq!(state.dialogs.len(), 1);
         assert_eq!(state.dialogs[0].title, "Alice");
+    }
+
+    #[test]
+    fn folders_filter_archived_chats_and_peer_kinds() {
+        let mut state = AppState::default();
+        let mut archived = dialog(2, "Archived");
+        archived.is_archived = true;
+        state.set_dialogs(vec![dialog(1, "Alice"), archived]);
+
+        assert_eq!(state.visible_dialogs().len(), 1);
+        assert_eq!(state.dialog(0).map(|d| d.title.as_str()), Some("Alice"));
+
+        state.set_folder(Folder::Archived);
+        assert_eq!(state.visible_dialogs()[0].title, "Archived");
+
+        state.set_folder(Folder::Personal);
+        assert_eq!(state.visible_dialogs().len(), 1);
+        state.set_folder(Folder::Groups);
+        assert!(state.visible_dialogs().is_empty());
+        state.set_folder(Folder::News);
+        assert!(state.visible_dialogs().is_empty());
+    }
+
+    #[test]
+    fn folder_actions_are_parsed() {
+        assert_eq!(Folder::from_action("archived"), Folder::Archived);
+        assert_eq!(Folder::from_action("personal"), Folder::Personal);
+        assert_eq!(Folder::from_action("groups"), Folder::Groups);
+        assert_eq!(Folder::from_action("news"), Folder::News);
+        assert_eq!(Folder::from_action("unknown"), Folder::All);
     }
 
     #[test]
