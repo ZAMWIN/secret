@@ -22,6 +22,15 @@ pub struct RealTg {
 }
 
 impl RealTg {
+    /// Create an adapter for account operations that do not need the update receiver.
+    pub fn account(client: Client) -> Self {
+        Self {
+            client,
+            peers: HashMap::new(),
+            raw: None,
+        }
+    }
+
     /// Supply the update receiver once, after persisting the session and peers.
     pub fn new(
         client: Client,
@@ -56,6 +65,14 @@ impl TgClient for RealTg {
                 .await?
                 .id,
         )
+    }
+
+    async fn sign_out(&self) -> Result<()> {
+        self.client
+            .sign_out()
+            .await
+            .context("sign out of Telegram")?;
+        Ok(())
     }
 }
 

@@ -15,6 +15,7 @@ mod attachments;
 mod conversations;
 mod drafts;
 mod history;
+mod logout;
 mod organization;
 mod outbox;
 mod requests;
@@ -703,6 +704,9 @@ async fn drive_login(
     state.write().await.remember(Arc::clone(&auth));
     let mut older_page = tokio::task::JoinSet::new();
     let mut profile_task = tokio::task::JoinSet::new();
+    let mut peer_profile = tokio::task::JoinSet::new();
+    let mut profile_target = None;
+    let mut profile_presence = None;
     let mut sends = tokio::task::JoinSet::new();
     let mut typing = typing::Typing::default();
     let mut typing_jobs = tokio::task::JoinSet::new();
@@ -905,6 +909,9 @@ async fn drive_login(
                     let _ = events.send(AppEvent::Typing(String::new()));
                     sends.shutdown().await;
                     profile_task.shutdown().await;
+                    peer_profile.shutdown().await;
+                    profile_target = None;
+                    profile_presence = None;
                     older_page.shutdown().await;
                     let mut guard = state.write().await;
                     let updates = guard.updates_task.take();
@@ -919,9 +926,11 @@ async fn drive_login(
                     while media.try_recv().is_ok() {}
                     let session = state.read().await.session();
                     let active = session.as_deref().unwrap_or(&auth);
-                    if let Err(err) = active.client().sign_out().await {
+                    let account = tg_rs::transport::RealTg::account(active.client());
+                    if let Err(err) = logout::invalidate(&account).await {
                         tracing::debug!(error = %err, "sign out request failed");
                     }
+                    drop(account);
                     *state.write().await = AppState::default();
                     state.write().await.unread_dirty = true;
                     drafts.clear();
@@ -942,13 +951,9 @@ async fn drive_login(
                     let _ = events.send(AppEvent::SearchCleared);
                     let _ = events.send(AppEvent::ChatSearchClear);
                     let _ = events.send(AppEvent::LightboxClose);
-                    match tokio::fs::remove_file(&ctx.session_path).await {
-                        Ok(()) => {}
-                        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-                        Err(err) => {
-                            status_error(format!("could not remove local session: {err}"), &events);
-                            return Ok(());
-                        }
+                    if let Err(err) = logout::remove_local(&ctx.session_path).await {
+                        status_error(err, &events);
+                        return Ok(());
                     }
                     match AuthSession::connect(ctx.api_id, &ctx.api_hash, &ctx.session_path).await {
                         Ok(fresh) => {
@@ -963,10 +968,35 @@ async fn drive_login(
                     }
                 }
                 UserAction::ClearCache => {
+                    let mut guard = state.write().await;
+                    guard.cancel_full_photo();
+                    let mut downloads = std::mem::take(&mut guard.media_tasks);
+                    drop(guard);
+                    downloads.shutdown().await;
+                    while media.try_recv().is_ok() {}
+                    let _ = events.send(AppEvent::LightboxClose);
                     requests::clear_cache(&events).await;
                     settings::show_cache_size(&events).await;
                 }
                 UserAction::CopyProfileId(id) => requests::copy_text(id, &events).await,
+                UserAction::OpenPeerProfile(chat) => {
+                    let guard = state.read().await;
+                    let selected = guard.selected().and_then(|index| guard.dialog(index));
+                    let target = selected.filter(|dialog| crate::tg::client::chat_key(dialog.peer.id) == chat)
+                        .map(|dialog| dialog.peer).zip(guard.client());
+                    drop(guard);
+                    if let Some((peer, client)) = target {
+                        peer_profile.shutdown().await;
+                        profile_target = Some(peer.id);
+                        profile_presence = None;
+                        peer_profile.spawn(async move { crate::tg::profile::get(&client, peer).await });
+                    }
+                }
+                UserAction::ClosePeerProfile => {
+                    profile_target = None;
+                    profile_presence = None;
+                    peer_profile.shutdown().await;
+                }
                 UserAction::SavePreferences(preferences) => {
                     if let Err(err) = preferences.save().await {
                         status_error(err, &events);
@@ -1137,6 +1167,12 @@ async fn drive_login(
             if typing.expire(tokio::time::Instant::now()) {
                 let _ = events.send(AppEvent::Typing(String::new()));
             }
+            if let Some(presence @ crate::tg::profile::Presence::OnlineUntil(_)) = profile_presence {
+                if presence.label(chrono::Utc::now().timestamp()) == "Offline" {
+                    profile_presence = Some(crate::tg::profile::Presence::Offline);
+                    let _ = events.send(AppEvent::PeerPresence("Offline".into()));
+                }
+            }
         }
         Some(_) = typing_jobs.join_next() => {}
         Some(page) = older_page.join_next() => {
@@ -1152,6 +1188,26 @@ async fn drive_login(
         Some(result) = profile_task.join_next() => {
             if let Err(err) = result {
                 status_error(err, &events);
+            }
+        }
+        Some(result) = peer_profile.join_next() => {
+            match result {
+                Ok(Ok(profile)) => {
+                    let presence = profile_presence.get_or_insert(profile.presence);
+                    let _ = events.send(AppEvent::PeerProfile(profile));
+                    let _ = events.send(AppEvent::PeerPresence(presence.label(chrono::Utc::now().timestamp()).into()));
+                }
+                Ok(Err(error)) => {
+                    if let Some(peer) = profile_target {
+                        let _ = events.send(AppEvent::PeerProfile(crate::tg::profile::PeerProfile {
+                            id: crate::tg::client::chat_key(peer), name: "Profile unavailable".into(),
+                            username: String::new(), photo: None, presence: crate::tg::profile::Presence::Unknown,
+                        }));
+                    }
+                    status_error(error, &events);
+                }
+                Err(error) if !error.is_cancelled() => status_error(error, &events),
+                Err(_) => {}
             }
         }
 
@@ -1189,6 +1245,12 @@ async fn drive_login(
                         let _ = events.send(AppEvent::Typing(crate::tg::client::chat_key(peer)));
                     } else if !active && typing.cancel(peer) {
                         let _ = events.send(AppEvent::Typing(String::new()));
+                    }
+                }
+                LiveEvent::Presence { peer, status } => {
+                    if profile_target == Some(peer) {
+                        profile_presence = Some(status);
+                        let _ = events.send(AppEvent::PeerPresence(status.label(chrono::Utc::now().timestamp()).into()));
                     }
                 }
                 LiveEvent::StreamFailed(err) => {

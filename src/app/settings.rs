@@ -1,15 +1,17 @@
 //! Preferences and account settings actions handled by the application worker.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result};
+use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::tg::downloader;
 use crate::ui::AppEvent;
 
 /// Local display preferences shared by the worker and the UI.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
 pub(crate) struct Preferences {
     pub dark: bool,
     pub font_percent: i32,
@@ -48,42 +50,43 @@ impl Preferences {
         preferences
     }
 
-    fn encode(self) -> String {
-        format!(
-            "dark={}\nfont_percent={}\nvim={}\n",
-            self.dark, self.font_percent, self.vim
-        )
+    pub(super) async fn load() -> Result<Self> {
+        Self::load_from(&directory()?).await
     }
 
-    pub(super) async fn load() -> Result<Self> {
-        match tokio::fs::read_to_string(path()?).await {
-            Ok(contents) => Ok(Self::parse(&contents)),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+    async fn load_from(directory: &Path) -> Result<Self> {
+        match tokio::fs::read(directory.join("preferences.json")).await {
+            Ok(bytes) => {
+                let saved: Self = serde_json::from_slice(&bytes).context("decode preferences")?;
+                Ok(Self::new(saved.dark, saved.font_percent, saved.vim))
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                Self::load_legacy(directory).await
+            }
             Err(err) => Err(err).context("read preferences"),
         }
     }
 
+    async fn load_legacy(directory: &Path) -> Result<Self> {
+        match tokio::fs::read_to_string(directory.join("preferences")).await {
+            Ok(contents) => Ok(Self::parse(&contents)),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(err) => Err(err).context("read legacy preferences"),
+        }
+    }
+
     pub(super) async fn save(self) -> Result<()> {
-        let path = path()?;
-        tokio::fs::create_dir_all(path.parent().context("preferences directory missing")?).await?;
-        let temporary = path.with_extension(format!("{:016x}.tmp", rand::random::<u64>()));
-        let result = async {
-            tokio::fs::write(&temporary, self.encode()).await?;
-            tokio::fs::rename(&temporary, path).await
-        }
-        .await;
-        if result.is_err() {
-            let _ = tokio::fs::remove_file(temporary).await;
-        }
-        result.context("save preferences")
+        self.save_to(&directory()?).await
+    }
+
+    async fn save_to(self, directory: &Path) -> Result<()> {
+        let path = directory.join("preferences.json");
+        super::drafts::replace_file(&path, &serde_json::to_vec(&self)?).await
     }
 }
 
-fn path() -> Result<PathBuf> {
-    Ok(dirs::data_dir()
-        .context("no data dir")?
-        .join("tg-rs")
-        .join("preferences"))
+fn directory() -> Result<PathBuf> {
+    Ok(dirs::data_dir().context("no data dir")?.join("tg-rs"))
 }
 
 /// Measure disk usage for the Advanced page after opening or clearing it.
@@ -112,7 +115,10 @@ mod tests {
     #[test]
     fn preferences_round_trip_and_validate_old_or_partial_files() {
         let preferences = Preferences::new(false, 130, false);
-        assert_eq!(Preferences::parse(&preferences.encode()), preferences);
+        assert_eq!(
+            Preferences::parse("dark=false\nfont_percent=130\nvim=false"),
+            preferences
+        );
         assert_eq!(
             Preferences::parse("font_percent=400\nvim=bad"),
             Preferences::new(true, 150, true)
@@ -121,5 +127,29 @@ mod tests {
             Preferences::parse("font_percent=5\ndark=false"),
             Preferences::new(false, 80, true)
         );
+    }
+
+    #[tokio::test]
+    async fn json_preserves_legacy_preferences_and_is_replaced_in_place() -> anyhow::Result<()> {
+        let dir = std::env::temp_dir().join(format!("tg-rs-prefs-{:016x}", rand::random::<u64>()));
+        tokio::fs::create_dir(&dir).await?;
+        tokio::fs::write(
+            dir.join("preferences"),
+            "dark=false\nfont_percent=135\nvim=false\n",
+        )
+        .await?;
+        let previous = Preferences::load_from(&dir).await?;
+        assert_eq!(previous, Preferences::new(false, 135, false));
+        previous.save_to(&dir).await?;
+        let next = Preferences::new(true, 80, false);
+        next.save_to(&dir).await?;
+        assert_eq!(Preferences::load_from(&dir).await?, next);
+        let saved = tokio::fs::read(dir.join("preferences.json")).await?;
+        let value: serde_json::Value = serde_json::from_slice(&saved)?;
+        assert_eq!(value["font_percent"], 80);
+        tokio::fs::remove_file(dir.join("preferences.json")).await?;
+        tokio::fs::remove_file(dir.join("preferences")).await?;
+        tokio::fs::remove_dir(dir).await?;
+        Ok(())
     }
 }

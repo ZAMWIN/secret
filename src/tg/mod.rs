@@ -7,6 +7,7 @@ pub mod auth_session;
 pub mod client;
 pub mod downloader;
 pub mod local_index;
+pub mod profile;
 pub mod search;
 pub mod updates;
 

@@ -21,11 +21,11 @@ the behavior named in the verification column has offline coverage.
 | F12 Emoji picker | Five quick choices append to the composer. Windows prefers FemtoVG for color glyphs via system font fallback. | Auto: Unicode through styled-text conversion; Windows color rendering Manual-pending |
 | F13 Drafts | Per-chat text in atomically replaced JSON; normal drafts are kept while editing. | Auto: round-trip, edit preservation; Manual-pending |
 | F14 Typing | Throttled outgoing activity and a chat-level indicator that expires or clears on message/cancel. | Auto: throttle and expiry; Manual-pending |
-| F15 Presence | No online/last-seen information. | Pending |
-| F16 Peer profile | Only current account details via settings. | Pending |
-| F17 Settings | My Account, Chat Settings, Advanced, Help; theme/font/Vim preferences use key/value storage; cache size and clear actions. | Auto: preferences round-trip; Manual-pending |
+| F15 Presence | An open peer profile displays Telegram-provided availability, updates live, and expires online status locally. Hidden presence stays blank. | Auto: hidden/expired status fixtures; Manual-pending |
+| F16 Peer profile | Open Profile from the chat header for avatar, name, public username and copyable ID. | Manual-pending |
+| F17 Settings | My Account, Chat Settings, Advanced, Help; theme/font/Vim preferences use atomically replaced JSON with legacy read compatibility. Advanced reports and clears media cache. | Auto: JSON replacement and legacy migration; Manual-pending |
 | F18 Unread | Chat-list badges and feed marker, per-folder totals, and inbox totals in the title and Windows taskbar overlay. Totals cover loaded conversations. | Auto: totals, feed marker, overlay bitmap; Manual-pending |
 | F19 Keyboard | Enter/Shift+Enter, Esc, j/k navigation, Up to edit, Ctrl+F to focus search in the open chat. | Manual-pending |
-| F20 Log out | Confirmation in settings, invalidation attempt, session removal, return to login; no mock end-to-end path. | Manual-pending |
+| F20 Log out | Confirmation in settings, bounded remote invalidation attempt, local session removal and return to login. | Auto: MockTg invalidation and fixture session removal; Manual-pending |
 | History and layout | Bubbles size to content within the pane, show a local clock, and group consecutive messages from the same sender. Older pages stay anchored, and the reader can jump to the latest message. | Auto: headless width/height, prepend, conditional follow and jump; sender/day/unread grouping; Manual-pending |
 | Performance | Bounded update queue and blocking-pool Tantivy. No RSS reporting, full cache budgets or stress workload. | Pending |

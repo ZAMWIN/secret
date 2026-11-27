@@ -51,6 +51,10 @@ pub enum LiveEvent {
         peer: PeerId,
         active: bool,
     },
+    Presence {
+        peer: PeerId,
+        status: super::profile::Presence,
+    },
     /// The stream failed; the caller will retry after [`RECONNECT_DELAY`].
     StreamFailed(String),
 }
@@ -110,6 +114,10 @@ pub fn classify(update: Update) -> Option<LiveEvent> {
             tl::enums::Update::UserTyping(update) => {
                 typing(PeerId::user(update.user_id), &update.action)
             }
+            tl::enums::Update::UserStatus(update) => Some(LiveEvent::Presence {
+                peer: PeerId::user(update.user_id)?,
+                status: (&update.status).into(),
+            }),
             tl::enums::Update::ChatUserTyping(update) => {
                 typing(PeerId::chat(update.chat_id), &update.action)
             }

@@ -43,6 +43,9 @@ pub trait TgClient: Send + Sync + 'static {
     fn take_events(&mut self) -> Option<mpsc::Receiver<TgEvent>>;
 
     fn send(&self, text: SentText) -> impl Future<Output = anyhow::Result<i32>> + Send;
+
+    /// Invalidate the current authorization with Telegram.
+    fn sign_out(&self) -> impl Future<Output = anyhow::Result<()>> + Send;
 }
 
 #[cfg(test)]

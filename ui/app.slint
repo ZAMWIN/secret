@@ -205,6 +205,21 @@ export component AppWindow inherits Window {
     in-out property <string> profile-id: "";
     in-out property <string> profile-phone: "";
     in-out property <image> profile-photo;
+    in-out property <bool> peer-profile-open;
+    in-out property <string> peer-profile-name;
+    in-out property <string> peer-profile-letter;
+    in-out property <string> peer-profile-username;
+    in-out property <string> peer-profile-id;
+    in-out property <image> peer-profile-photo;
+    in-out property <string> peer-presence;
+    callback open_peer_profile(string);
+    callback close_peer_profile();
+    changed feed-chat => {
+        if root.peer-profile-open {
+            root.peer-profile-open = false;
+            root.close_peer_profile();
+        }
+    }
     in-out property <string> cache-size: "…";
     in-out property <bool> dark-mode <=> TelegramTheme.dark;
     in-out property <int> font-percent <=> TelegramTheme.font-percent;
@@ -510,6 +525,19 @@ export component AppWindow inherits Window {
                                 vertical-alignment: center;
                                 horizontal-stretch: 1;
                                 overflow: elide;
+                            }
+                            if root.selected >= 0 : GhostButton {
+                                label: "Profile";
+                                clicked => {
+                                    root.peer-profile-name = "Loading…";
+                                    root.peer-profile-username = "";
+                                    root.peer-profile-id = "";
+                                    root.peer-profile-letter = "";
+                                    root.peer-profile-photo = @image-url("");
+                                    root.peer-presence = "";
+                                    root.peer-profile-open = true;
+                                    root.open_peer_profile(root.feed-chat);
+                                }
                             }
                             if root.selected >= 0 : DarkInput {
                                 width: clamp(root.width * 0.22, 138px, 220px);
@@ -1020,7 +1048,45 @@ export component AppWindow inherits Window {
              }
          }
 
-         // Conditional layer: a plain-Rectangle sibling paints above the feed.
+        if root.peer-profile-open && root.screen == 3 : Rectangle {
+            width: 100%;
+            height: 100%;
+            background: rgba(0, 0, 0, 0.64);
+            TouchArea {
+                clicked => {
+                    root.peer-profile-open = false;
+                    root.close_peer_profile();
+                }
+            }
+            Rectangle {
+                width: min(parent.width - 32px, 390px);
+                height: 255px;
+                background: TelegramTheme.sidebar;
+                border-radius: 10px;
+                TouchArea { }
+                VerticalLayout {
+                    padding: 16px;
+                    spacing: 8px;
+                    Avatar { width: 60px; height: 60px; letter: root.peer-profile-letter; photo: root.peer-profile-photo; }
+                    Text { text: root.peer-profile-name; color: TelegramTheme.text; font-weight: 600; overflow: elide; }
+                    if !root.peer-profile-username.is-empty : Text { text: "@" + root.peer-profile-username; color: TelegramTheme.accent; overflow: elide; }
+                    if !root.peer-presence.is-empty : Text { text: root.peer-presence; color: TelegramTheme.secondary; }
+                    if !root.peer-profile-id.is-empty : GhostButton {
+                        label: "Copy ID: " + root.peer-profile-id;
+                        clicked => { root.copy_profile_id(root.peer-profile-id); }
+                    }
+                    GhostButton {
+                        label: "Close";
+                        clicked => {
+                            root.peer-profile-open = false;
+                            root.close_peer_profile();
+                        }
+                    }
+                }
+            }
+        }
+
+          // Conditional layer: a plain-Rectangle sibling paints above the feed.
         if root.lightbox-open : Rectangle {
             x: 0px;
             y: 0px;
@@ -1069,7 +1135,11 @@ export component AppWindow inherits Window {
 
         // Vim keys are handled here; focused TextInputs consume their own keys.
         key-pressed(ev) => {
-            if root.screen == 4 && ev.text == Key.Escape {
+            if root.peer-profile-open && ev.text == Key.Escape {
+                root.peer-profile-open = false;
+                root.close_peer_profile();
+                accept
+            } else if root.screen == 4 && ev.text == Key.Escape {
                 root.close_settings();
                 accept
             } else if root.screen != 3 {

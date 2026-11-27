@@ -1,5 +1,7 @@
 //! Channel-backed transport with deterministic completions and live fixtures.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use anyhow::Context as _;
 use tokio::sync::{mpsc, oneshot};
 
@@ -17,6 +19,7 @@ pub struct MockSend {
 pub struct MockTg {
     sends: mpsc::Sender<MockSend>,
     events: Option<mpsc::Receiver<TgEvent>>,
+    sign_outs: AtomicUsize,
 }
 
 impl MockTg {
@@ -28,14 +31,24 @@ impl MockTg {
             Self {
                 sends,
                 events: Some(events),
+                sign_outs: AtomicUsize::new(0),
             },
             requests,
             updates,
         )
     }
+
+    /// Report the number of invalidation requests made by the test workflow.
+    pub fn sign_out_count(&self) -> usize {
+        self.sign_outs.load(Ordering::Relaxed)
+    }
 }
 
 impl TgClient for MockTg {
+    async fn sign_out(&self) -> anyhow::Result<()> {
+        self.sign_outs.fetch_add(1, Ordering::Relaxed);
+        Ok(())
+    }
     fn take_events(&mut self) -> Option<mpsc::Receiver<TgEvent>> {
         self.events.take()
     }

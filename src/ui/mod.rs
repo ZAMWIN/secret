@@ -151,6 +151,8 @@ pub enum AppEvent {
     Profile(ProfileInfo),
     /// Drop the profile snapshot when the account signs out.
     ProfileCleared,
+    PeerProfile(crate::tg::profile::PeerProfile),
+    PeerPresence(String),
     /// Apply locally stored appearance and keyboard settings.
     Preferences(Preferences),
     /// Display the current size of the media cache.
@@ -297,6 +299,8 @@ pub enum UserAction {
     ClearCache,
     /// Copy the Telegram account's numeric ID.
     CopyProfileId(String),
+    OpenPeerProfile(String),
+    ClosePeerProfile,
     /// Persist appearance and keyboard settings locally.
     SavePreferences(Preferences),
     /// The sidebar search box changed.
@@ -481,6 +485,14 @@ pub fn attach_callbacks(
     let tx = actions.clone();
     window.on_open_settings(move || {
         let _ = tx.send(UserAction::OpenSettings);
+    });
+    let tx = actions.clone();
+    window.on_open_peer_profile(move |chat| {
+        let _ = tx.send(UserAction::OpenPeerProfile(chat.into()));
+    });
+    let tx = actions.clone();
+    window.on_close_peer_profile(move || {
+        let _ = tx.send(UserAction::ClosePeerProfile);
     });
 
     let tx = actions.clone();
@@ -831,6 +843,16 @@ pub fn apply_event(window: &slint::Weak<AppWindow>, event: AppEvent) {
             window.set_profile_phone("".into());
             window.set_profile_photo(slint::Image::default());
         }
+        AppEvent::PeerProfile(profile) => {
+            if window.get_feed_chat().as_str() == profile.id && window.get_peer_profile_open() {
+                window.set_peer_profile_name(profile.name.clone().into());
+                window.set_peer_profile_letter(avatar(&profile.name).into());
+                window.set_peer_profile_username(profile.username.into());
+                window.set_peer_profile_id(profile.id.into());
+                window.set_peer_profile_photo(avatar_image(profile.photo.as_deref()));
+            }
+        }
+        AppEvent::PeerPresence(status) => window.set_peer_presence(status.into()),
         AppEvent::Preferences(preferences) => {
             window.set_dark_mode(preferences.dark);
             window.set_font_percent(preferences.font_percent);

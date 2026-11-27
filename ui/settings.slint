@@ -27,9 +27,10 @@ export component SettingsPanel inherits Rectangle {
     callback preferences-edited;
 
     property <int> page: 0;
+    property <bool> confirm-logout;
     property <[string]> pages: ["My Account", "Chat Settings", "Advanced", "Help"];
     background: TelegramTheme.bg;
-    changed page => { scroll.content-y = 0px; }
+    changed page => { scroll.content-y = 0px; root.confirm-logout = false; }
 
     HorizontalLayout {
         Rectangle {
@@ -74,19 +75,23 @@ export component SettingsPanel inherits Rectangle {
                         SettingText { text: root.account-id.is-empty ? "ID: —" : "ID: " + root.account-id; vertical-alignment: center; }
                         Button { text: "Copy ID"; enabled: !root.account-id.is-empty; clicked => { root.copy-id(root.account-id); } }
                     }
-                    GhostButton { width: 100px; label: "Log Out"; label-color: TelegramTheme.danger; clicked => { root.log-out(); } }
+                    if !root.confirm-logout : GhostButton {
+                        width: 100px; label: "Log Out"; label-color: TelegramTheme.danger;
+                        clicked => { root.confirm-logout = true; }
+                    }
+                    if root.confirm-logout : VerticalLayout {
+                        SettingText { text: "Log out of this device? Local drafts will be cleared."; }
+                        HorizontalLayout {
+                            alignment: start;
+                            spacing: 8px;
+                            Button { text: "Cancel"; clicked => { root.confirm-logout = false; } }
+                            Button { text: "Log Out"; clicked => { root.confirm-logout = false; root.log-out(); } }
+                        }
+                    }
                 }
 
                 if root.page == 1 : VerticalLayout {
                     spacing: 10px;
-                    SettingText { text: "Appearance and keyboard navigation are in Advanced."; }
-                    Button { text: "Open Advanced"; horizontal-stretch: 0; clicked => { root.page = 2; } }
-                    SettingText { text: "Press Enter to send a message, or Shift+Enter for a new line."; }
-                    SettingText { text: "Use the search field in the chat header to search the current conversation."; }
-                }
-
-                if root.page == 2 : VerticalLayout {
-                    spacing: 14px;
                     CheckBox {
                         text: "Dark theme";
                         checked <=> root.dark;
@@ -109,6 +114,10 @@ export component SettingsPanel inherits Rectangle {
                         checked <=> root.vim;
                         toggled => { root.preferences-edited(); }
                     }
+                }
+
+                if root.page == 2 : VerticalLayout {
+                    spacing: 14px;
                     SettingText { text: "Media cache: " + root.cache-size; }
                     Button { text: "Clear Cache"; horizontal-stretch: 0; clicked => { root.clear-cache(); } }
                 }
