@@ -12,6 +12,10 @@ state; background reconnect shares the session through `Arc<RwLock<_>>`.
 workflow must be usable and offline-testable before the legacy path is removed.
 The [feature matrix](docs/FEATURES.md) records what is actually available.
 
+The feature-gated core lives in `src/app/v2/` and `src/tg/transport/`. It
+currently supports in-memory history snapshots and text-send deltas. It can
+be exercised on its own using `cargo test --features v2 --lib`.
+
 ## Target data flow
 
 1. Slint emits `UserAction` over Tokio mpsc. A single application event loop

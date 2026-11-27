@@ -13,3 +13,4 @@ behavioral comparisons and tests of the original ports.
 | Existing raw Telegram calls | Adapter | Purpose |
 | --- | --- | --- |
 | `messages.getDialogFilters` | `src/tg/client.rs` | Fetch server-defined folders |
+| `messages.sendMessage` | `src/tg/transport/real.rs` | Pass the Store's nonce and read `UpdateMessageID`; the grammers convenience method generates its own nonce |
