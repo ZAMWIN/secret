@@ -65,6 +65,7 @@ async fn handle(stream: TcpStream, config: Arc<Config>) -> Result<()> {
     let mut client = stream;
     let request = socks5::accept(&mut client).await?;
     let dc = dc::dc_id(request.destination.ip());
+    tracing::debug!(destination = %request.destination, dc, "selected MTProxy DC");
 
     let mut upstream = TcpStream::connect(config.upstream)
         .await
