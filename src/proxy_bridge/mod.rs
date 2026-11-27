@@ -88,7 +88,11 @@ async fn handle(stream: TcpStream, config: Arc<Config>) -> Result<()> {
 }
 
 /// Copy bytes from `reader` to `writer`, applying the stream cipher in place.
-async fn pipe<R, W>(mut reader: R, mut writer: W, mut cipher: obfuscated::CipherStream) -> std::io::Result<()>
+async fn pipe<R, W>(
+    mut reader: R,
+    mut writer: W,
+    mut cipher: obfuscated::CipherStream,
+) -> std::io::Result<()>
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,

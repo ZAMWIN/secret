@@ -1,7 +1,7 @@
 //! Application layer: owns the UI event loop and drives login steps in tokio.
 //! The UI never calls grammers; it only exchanges channel messages.
 
-use std::path::Path;
+use std::path::PathBuf;
 use std::sync::{mpsc, Arc};
 use std::time::Duration;
 
@@ -23,6 +23,14 @@ const HISTORY_LIMIT: usize = 50;
 const LIVE_BATCH: usize = 64;
 /// One frame at ~60 fps: live snapshots reach Slint without busy-polling.
 const UI_POLL_INTERVAL: Duration = Duration::from_millis(16);
+
+/// Owned connection inputs shared by the login worker and the update task.
+#[derive(Debug, Clone)]
+struct WorkerContext {
+    api_id: i32,
+    api_hash: String,
+    session_path: PathBuf,
+}
 
 /// Minimal UI delta produced by one live message.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,6 +67,8 @@ pub struct AppState {
     messages: Vec<MessageInfo>,
     /// The live update task is only spawned once per session.
     updates_started: bool,
+    /// Handle kept so the task can be stopped when the window closes.
+    updates_task: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl AppState {
@@ -142,6 +152,11 @@ impl AppState {
         })
     }
 
+    /// Remember the update task so shutdown can abort it.
+    fn set_updates_task(&mut self, handle: tokio::task::JoinHandle<()>) {
+        self.updates_task = Some(handle);
+    }
+
     /// Mark the live stream as started; returns `false` if already started.
     fn mark_updates_started(&mut self) -> bool {
         if self.updates_started {
@@ -150,7 +165,6 @@ impl AppState {
         self.updates_started = true;
         true
     }
-
 }
 
 /// Create the window, start the 50 ms polling timer, and drive login steps
@@ -175,21 +189,17 @@ pub async fn run(api_id: i32, api_hash: &str) -> Result<()> {
         std::env::var("TG_SESSION_PATH").ok().as_deref(),
         &dirs::data_dir().context("no data dir")?,
     );
+    let ctx = WorkerContext {
+        api_id,
+        api_hash: api_hash.to_owned(),
+        session_path,
+    };
     let state = Arc::new(RwLock::new(AppState::default()));
-    let api_hash = api_hash.to_owned();
+    let shutdown_state = Arc::clone(&state);
     let worker_state = Arc::clone(&state);
     let worker = tokio::spawn(async move {
-        if let Err(err) = drive_login(
-            api_id,
-            &api_hash,
-            &session_path,
-            action_rx,
-            live_rx,
-            live_tx,
-            event_tx,
-            worker_state,
-        )
-        .await
+        if let Err(err) =
+            drive_login(ctx, action_rx, live_rx, live_tx, event_tx, worker_state).await
         {
             tracing::error!(error = %err, "gui login task failed");
         }
@@ -197,27 +207,28 @@ pub async fn run(api_id: i32, api_hash: &str) -> Result<()> {
 
     window.run().context("run slint event loop")?;
     worker.abort();
+    if let Some(handle) = shutdown_state.write().await.updates_task.take() {
+        handle.abort();
+    }
     Ok(())
 }
 
 /// Connect, restore an existing session when possible, then consume UI actions.
 async fn drive_login(
-    api_id: i32,
-    api_hash: &str,
-    session_path: &Path,
+    ctx: WorkerContext,
     actions: mpsc::Receiver<UserAction>,
     live: mpsc::Receiver<LiveEvent>,
     live_tx: mpsc::Sender<LiveEvent>,
     events: mpsc::Sender<AppEvent>,
     state: Arc<RwLock<AppState>>,
 ) -> Result<()> {
-    let status = if session_path.is_file() {
+    let status = if ctx.session_path.is_file() {
         "Restoring session..."
     } else {
         "Connecting to Telegram..."
     };
     let _ = events.send(AppEvent::Status(status.into()));
-    let auth = AuthSession::connect(api_id, api_hash, session_path).await?;
+    let auth = AuthSession::connect(ctx.api_id, &ctx.api_hash, &ctx.session_path).await?;
     let step = auth.current_step().await;
 
     // Never drop the session after this point: it owns the network runner and
@@ -229,7 +240,7 @@ async fn drive_login(
     match step {
         Some(AuthStep::LoggedIn) => {
             requests::show_dialogs(&state, &events).await;
-            spawn_updates_once(api_id, api_hash, session_path, &state, live_tx.clone()).await;
+            spawn_updates_once(ctx.clone(), &state, live_tx.clone()).await;
         }
         _ => {
             let _ = events.send(AppEvent::Status("Enter your phone number".into()));
@@ -254,9 +265,7 @@ async fn drive_login(
                         auth.submit_phone(&phone).await,
                         &events,
                         &state,
-                        api_id,
-                        api_hash,
-                        session_path,
+                        &ctx,
                         &live_tx,
                     )
                     .await;
@@ -267,9 +276,7 @@ async fn drive_login(
                         auth.submit_code(&code).await,
                         &events,
                         &state,
-                        api_id,
-                        api_hash,
-                        session_path,
+                        &ctx,
                         &live_tx,
                     )
                     .await;
@@ -280,9 +287,7 @@ async fn drive_login(
                         auth.submit_password(&password).await,
                         &events,
                         &state,
-                        api_id,
-                        api_hash,
-                        session_path,
+                        &ctx,
                         &live_tx,
                     )
                     .await;
@@ -331,9 +336,7 @@ async fn report(
     result: Result<AuthStep>,
     events: &mpsc::Sender<AppEvent>,
     state: &Arc<RwLock<AppState>>,
-    api_id: i32,
-    api_hash: &str,
-    session_path: &Path,
+    ctx: &WorkerContext,
     live: &mpsc::Sender<LiveEvent>,
 ) {
     match result {
@@ -348,7 +351,7 @@ async fn report(
             }
             AuthStep::LoggedIn => {
                 requests::show_dialogs(state, events).await;
-                spawn_updates_once(api_id, api_hash, session_path, state, live.clone()).await;
+                spawn_updates_once(ctx.clone(), state, live.clone()).await;
             }
         },
         Err(err) => status_error(err, events),
@@ -357,9 +360,7 @@ async fn report(
 
 /// Start the live update task once, after dialogs have cached the peers.
 async fn spawn_updates_once(
-    api_id: i32,
-    api_hash: &str,
-    session_path: &Path,
+    ctx: WorkerContext,
     state: &Arc<RwLock<AppState>>,
     live: mpsc::Sender<LiveEvent>,
 ) {
@@ -367,18 +368,15 @@ async fn spawn_updates_once(
         return;
     }
     let task_state = Arc::clone(state);
-    let api_hash = api_hash.to_owned();
-    let session_path = session_path.to_path_buf();
-    tokio::spawn(async move {
-        updates_loop(api_id, &api_hash, &session_path, task_state, live).await;
+    let handle = tokio::spawn(async move {
+        updates_loop(ctx, task_state, live).await;
     });
+    state.write().await.set_updates_task(handle);
 }
 
 /// Run the stream, then reconnect with a fixed backoff whenever it fails.
 async fn updates_loop(
-    api_id: i32,
-    api_hash: &str,
-    session_path: &Path,
+    ctx: WorkerContext,
     state: Arc<RwLock<AppState>>,
     live: mpsc::Sender<LiveEvent>,
 ) {
@@ -390,7 +388,10 @@ async fn updates_loop(
         let pair = match session {
             Some(session) => {
                 let client = session.client();
-                session.take_updates().await.map(|receiver| (client, receiver))
+                session
+                    .take_updates()
+                    .await
+                    .map(|receiver| (client, receiver))
             }
             None => None,
         };
@@ -399,12 +400,12 @@ async fn updates_loop(
             Some((client, receiver)) => {
                 if let Err(err) = updates::stream_once(client, receiver, &live).await {
                     let _ = live.send(LiveEvent::StreamFailed(err.to_string()));
-                    reconnect_session(api_id, api_hash, session_path, &state).await;
+                    reconnect_session(&ctx, &state).await;
                     tokio::time::sleep(RECONNECT_DELAY).await;
                 }
             }
             None => {
-                reconnect_session(api_id, api_hash, session_path, &state).await;
+                reconnect_session(&ctx, &state).await;
                 tokio::time::sleep(RECONNECT_DELAY).await;
             }
         }
@@ -412,13 +413,8 @@ async fn updates_loop(
 }
 
 /// Rebuild the sender pool so the update stream gets a fresh receiver.
-async fn reconnect_session(
-    api_id: i32,
-    api_hash: &str,
-    session_path: &Path,
-    state: &Arc<RwLock<AppState>>,
-) {
-    match AuthSession::connect(api_id, api_hash, session_path).await {
+async fn reconnect_session(ctx: &WorkerContext, state: &Arc<RwLock<AppState>>) {
+    match AuthSession::connect(ctx.api_id, &ctx.api_hash, &ctx.session_path).await {
         Ok(auth) => state.write().await.remember(Arc::new(auth)),
         Err(err) => tracing::warn!(error = %err, "update stream reconnect failed"),
     }
@@ -437,9 +433,7 @@ mod tests {
 
     use grammers_client::session::types::{PeerAuth, PeerRef};
 
-    use super::{
-        status_error, AppState, DialogInfo, MessageInfo, PeerId, UI_POLL_INTERVAL,
-    };
+    use super::{status_error, AppState, DialogInfo, MessageInfo, PeerId, UI_POLL_INTERVAL};
     use crate::ui::AppEvent;
 
     fn dialog(id: i64, title: &str) -> DialogInfo {
@@ -471,6 +465,7 @@ mod tests {
         assert!(state.dialogs.is_empty());
         assert_eq!(state.selected(), None);
         assert!(!state.updates_started);
+        assert!(state.updates_task.is_none());
         assert!(state.session().is_none());
     }
 

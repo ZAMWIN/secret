@@ -111,10 +111,14 @@ pub fn build(secret: &[u8; 16], dc_id: i16) -> Handshake {
 /// True when the first four bytes could be mistaken for a probe by a censor.
 fn looks_like_probe(init: &[u8; INIT_LEN]) -> bool {
     const PREFIXES: [&[u8; 4]; 7] = [
-        b"HEAD", b"POST", b"GET ", b"OPTI", b"\xee\xee\xee\xee", b"\xdd\xdd\xdd\xdd",
+        b"HEAD",
+        b"POST",
+        b"GET ",
+        b"OPTI",
+        b"\xee\xee\xee\xee",
+        b"\xdd\xdd\xdd\xdd",
         b"\x16\x03\x01\x02",
     ];
     let head: &[u8; 4] = init[..4].try_into().expect("four bytes");
     PREFIXES.iter().any(|prefix| prefix == &head)
 }
-

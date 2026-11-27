@@ -125,7 +125,11 @@ impl AuthSession {
         let client = Client::new(handle);
         let runner = tokio::spawn(runner.run());
 
-        let phase = if client.is_authorized().await.context("check authorization")? {
+        let phase = if client
+            .is_authorized()
+            .await
+            .context("check authorization")?
+        {
             Phase::Done
         } else {
             Phase::PhoneRequired
@@ -257,10 +261,7 @@ mod tests {
 
     #[test]
     fn code_chooses_password_step_only_when_required() {
-        assert_eq!(
-            Phase::CodeRequired.after_code(false).unwrap(),
-            Phase::Done
-        );
+        assert_eq!(Phase::CodeRequired.after_code(false).unwrap(), Phase::Done);
         assert_eq!(
             Phase::CodeRequired.after_code(true).unwrap(),
             Phase::PasswordRequired
@@ -270,7 +271,10 @@ mod tests {
 
     #[test]
     fn password_completes_the_flow() {
-        assert_eq!(Phase::PasswordRequired.after_password().unwrap(), Phase::Done);
+        assert_eq!(
+            Phase::PasswordRequired.after_password().unwrap(),
+            Phase::Done
+        );
         assert!(Phase::CodeRequired.after_password().is_err());
     }
 

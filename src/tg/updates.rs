@@ -65,13 +65,7 @@ pub async fn stream_once(
     events: &StdSender<LiveEvent>,
 ) -> Result<()> {
     let mut stream = client
-        .stream_updates(
-            updates,
-            UpdatesConfiguration {
-                catch_up: true,
-                ..Default::default()
-            },
-        )
+        .stream_updates(updates, UpdatesConfiguration { catch_up: true })
         .await
         .map_err(|err| anyhow::anyhow!("subscribe to updates: {err}"))?;
 
@@ -99,10 +93,7 @@ mod tests {
     fn live_events_travel_over_the_channel() {
         let (tx, rx) = mpsc::channel();
         tx.send(LiveEvent::DialogsChanged).expect("send event");
-        assert!(matches!(
-            rx.try_recv(),
-            Ok(LiveEvent::DialogsChanged)
-        ));
+        assert!(matches!(rx.try_recv(), Ok(LiveEvent::DialogsChanged)));
     }
 
     #[test]

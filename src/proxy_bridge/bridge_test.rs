@@ -62,7 +62,10 @@ async fn fake_proxy(listener: TcpListener, secret: [u8; 16]) {
     let mut plain_init = init;
     CipherStream::new(&init[8..56], &secret).apply(&mut plain_init);
     assert_eq!(&plain_init[56..60], &TAG_INTERMEDIATE);
-    assert_eq!(i16::from_le_bytes(plain_init[60..62].try_into().unwrap()), 2);
+    assert_eq!(
+        i16::from_le_bytes(plain_init[60..62].try_into().unwrap()),
+        2
+    );
 
     let mut up = CipherStream::new(&init[8..56], &secret);
     up.skip_init();

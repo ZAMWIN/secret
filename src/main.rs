@@ -4,7 +4,6 @@ use std::io::{self, BufRead as _, Write as _};
 use std::process::ExitCode;
 
 mod app;
-mod error;
 mod proxy_bridge;
 mod tg;
 mod ui;
@@ -72,8 +71,9 @@ async fn run_login() -> anyhow::Result<()> {
     let phone = match args.iter().position(|arg| arg == "--phone") {
         Some(index) => args
             .get(index + 1)
+            .map(String::as_str)
             .ok_or_else(|| anyhow::anyhow!("--phone requires a phone number"))?
-            .clone(),
+            .to_owned(),
         None => {
             print!("Phone number (international format): ");
             io::stdout().flush()?;

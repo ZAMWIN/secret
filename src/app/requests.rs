@@ -26,6 +26,7 @@ pub(super) async fn show_dialogs(state: &Arc<RwLock<AppState>>, events: &mpsc::S
     match list_dialogs(&client, DIALOG_LIMIT).await {
         Ok(dialogs) => {
             let count = dialogs.len();
+            // One copy for the cache, one owned copy for the UI channel.
             state.write().await.set_dialogs(dialogs.clone());
             let _ = events.send(AppEvent::Dialogs(dialogs));
             let _ = events.send(AppEvent::Status(format!("Loaded {count} dialogs")));
@@ -60,6 +61,7 @@ pub(super) async fn load_history(
     {
         Ok(messages) => {
             let count = messages.len();
+            // Cache and channel each own their snapshot; no shared pointer needed.
             state
                 .write()
                 .await
@@ -131,6 +133,7 @@ pub(super) async fn handle_live_message(
     };
 
     if delta.open_chat {
+        // The cache keeps the message; the UI channel takes the owned copy.
         let _ = events.send(AppEvent::AppendMessage {
             index: delta.from,
             message,

@@ -2,7 +2,9 @@
 //! `cargo run -- --login`; no network calls are made here.
 
 // The crate is binary-only, so include the module under test instead of
-// importing a library crate that does not exist.
+// importing a library crate that does not exist. The login helpers are used
+// through the binary, not this test crate, so they are dead code here only.
+#[allow(dead_code)]
 #[path = "../src/tg/auth.rs"]
 mod auth;
 

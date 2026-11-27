@@ -20,7 +20,11 @@ pub async fn accept<S: AsyncRead + AsyncWrite + Unpin>(stream: &mut S) -> Result
         .read_exact(&mut greeting)
         .await
         .context("read SOCKS greeting")?;
-    ensure!(greeting[0] == 5, "unsupported SOCKS version {}", greeting[0]);
+    ensure!(
+        greeting[0] == 5,
+        "unsupported SOCKS version {}",
+        greeting[0]
+    );
 
     let mut methods = vec![0u8; greeting[1] as usize];
     stream
@@ -52,7 +56,10 @@ pub async fn accept<S: AsyncRead + AsyncWrite + Unpin>(stream: &mut S) -> Result
         }
         3 => {
             let mut len = [0u8; 1];
-            stream.read_exact(&mut len).await.context("read domain length")?;
+            stream
+                .read_exact(&mut len)
+                .await
+                .context("read domain length")?;
             let mut name = vec![0u8; len[0] as usize];
             stream.read_exact(&mut name).await.context("read domain")?;
             let name = std::str::from_utf8(&name).context("SOCKS domain is not UTF-8")?;
@@ -67,7 +74,10 @@ pub async fn accept<S: AsyncRead + AsyncWrite + Unpin>(stream: &mut S) -> Result
     };
 
     let mut port = [0u8; 2];
-    stream.read_exact(&mut port).await.context("read SOCKS port")?;
+    stream
+        .read_exact(&mut port)
+        .await
+        .context("read SOCKS port")?;
     // Reply with an unspecified IPv4 bind address; tokio-socks only checks
     // the status byte before handing the stream to the MTProto transport.
     stream

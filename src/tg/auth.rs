@@ -65,14 +65,15 @@ pub(crate) fn verify_session_file(path: &Path) -> Result<()> {
 /// bridge. The transport is forced to `intermediate`: the obfuscated2 init in
 /// the bridge already carries its tag, so the data stream must not repeat it.
 pub(crate) fn connection_params() -> ConnectionParams {
-    let mut params = ConnectionParams::default();
-    params.proxy_url = normalize_proxy_url(std::env::var("TG_PROXY_URL").ok());
-    params.transport = Box::new(|| {
-        let mut transport = Intermediate::new();
-        let _ = transport.init_tag();
-        Box::new(transport) as Box<dyn Transport + Send>
-    });
-    params
+    ConnectionParams {
+        proxy_url: normalize_proxy_url(std::env::var("TG_PROXY_URL").ok()),
+        transport: Box::new(|| {
+            let mut transport = Intermediate::new();
+            let _ = transport.init_tag();
+            Box::new(transport) as Box<dyn Transport + Send>
+        }),
+        ..Default::default()
+    }
 }
 
 /// Ignore empty or whitespace-only proxy URLs rather than failing at connect.
@@ -132,15 +133,10 @@ pub async fn login(
 /// Interactive wrapper: read code/password from stdin and log in.
 ///
 /// Returns the path of the persisted session so the next stage can reopen it.
-pub async fn login_interactive(
-    api_id: i32,
-    api_hash: &str,
-    phone: &str,
-) -> Result<PathBuf> {
-    let session_path = resolve_session_path(
-        std::env::var("TG_SESSION_PATH").ok().as_deref(),
-        &dirs::data_dir().expect("no data dir"),
-    );
+pub async fn login_interactive(api_id: i32, api_hash: &str, phone: &str) -> Result<PathBuf> {
+    let data_dir = dirs::data_dir().context("no data dir")?;
+    let session_path =
+        resolve_session_path(std::env::var("TG_SESSION_PATH").ok().as_deref(), &data_dir);
 
     let code_provider = || {
         print!("Code: ");

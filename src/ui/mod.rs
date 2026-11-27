@@ -342,7 +342,10 @@ mod tests {
         assert_eq!(top.preview.as_str(), "new preview");
         assert_eq!(top.unread, 4);
         assert_eq!(top.messages.row_count(), 1);
-        assert_eq!(top.messages.row_data(0).unwrap().text.as_str(), "kept history");
+        assert_eq!(
+            top.messages.row_data(0).unwrap().text.as_str(),
+            "kept history"
+        );
     }
 
     #[test]
