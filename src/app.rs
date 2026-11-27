@@ -14,7 +14,8 @@ mod requests;
 use crate::tg::auth::resolve_session_path;
 use crate::tg::updates::{self, LiveEvent, RECONNECT_DELAY};
 use crate::tg::{
-    AuthSession, AuthStep, Client, DialogInfo, FolderInfo, MessageInfo, PeerId, PeerKind,
+    downloader, AuthSession, AuthStep, Client, DialogInfo, FolderInfo, MessageInfo, PeerId,
+    PeerKind,
 };
 use crate::ui::{self, AppEvent, AppWindow, UserAction};
 
@@ -46,14 +47,25 @@ struct WorkerContext {
     session_path: PathBuf,
 }
 
+/// One finished media download, with its feed/lightbox role.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MediaResult {
+    /// Server id of the message whose attachment was downloaded.
+    pub msg_id: i32,
+    /// Path of the cached image.
+    pub path: PathBuf,
+    /// Whether this is the high-resolution copy for the lightbox.
+    pub full: bool,
+}
+
 /// Channels shared between the UI thread and the tokio worker.
 struct WorkerChannels {
     actions: mpsc::Receiver<UserAction>,
     live: mpsc::Receiver<LiveEvent>,
-    media: mpsc::Receiver<(i32, PathBuf)>,
+    media: mpsc::Receiver<MediaResult>,
     live_tx: mpsc::Sender<LiveEvent>,
     events: mpsc::Sender<AppEvent>,
-    media_tx: mpsc::Sender<(i32, PathBuf)>,
+    media_tx: mpsc::Sender<MediaResult>,
 }
 
 /// Minimal UI delta produced by one live message.
@@ -376,7 +388,7 @@ pub async fn run(api_id: i32, api_hash: &str) -> Result<()> {
     let (action_tx, action_rx) = mpsc::channel::<UserAction>();
     let (event_tx, event_rx) = mpsc::channel::<AppEvent>();
     let (live_tx, live_rx) = mpsc::channel::<LiveEvent>();
-    let (media_tx, media_rx) = mpsc::channel::<(i32, PathBuf)>();
+    let (media_tx, media_rx) = mpsc::channel::<MediaResult>();
 
     let window = AppWindow::new().context("create main window")?;
     ui::attach_callbacks(&window, action_tx);
@@ -521,6 +533,12 @@ async fn drive_login(
                 UserAction::PickFolder(id) => {
                     requests::select_folder(id, &state, &events).await;
                 }
+                UserAction::OpenLightbox(msg_id) => {
+                    open_lightbox(msg_id, &state, &events);
+                }
+                UserAction::CloseLightbox => {
+                    let _ = events.send(AppEvent::LightboxClose);
+                }
             }
         }
 
@@ -552,9 +570,20 @@ async fn drive_login(
         // folders and back still shows the image instead of "Loading...".
         for _ in 0..LIVE_BATCH {
             match media.try_recv() {
-                Ok((msg_id, path)) => {
+                Ok(MediaResult {
+                    msg_id,
+                    path,
+                    full: false,
+                }) => {
                     state.write().await.set_media_path(msg_id, &path);
                     let _ = events.send(AppEvent::MediaReady { msg_id, path });
+                }
+                Ok(MediaResult {
+                    msg_id,
+                    path,
+                    full: true,
+                }) => {
+                    let _ = events.send(AppEvent::FullMediaReady { msg_id, path });
                 }
                 Err(_) => break,
             }
@@ -657,6 +686,27 @@ async fn reconnect_session(ctx: &WorkerContext, state: &Arc<RwLock<AppState>>) {
     }
 }
 
+/// Best cached image for a message: the full copy, then the feed preview.
+fn lightbox_path(message: &MessageInfo, cache_dir: Option<PathBuf>) -> Option<PathBuf> {
+    let reference = message.media.as_ref()?;
+    let dir = cache_dir?;
+    downloader::cached_full_path(&dir, reference.file_id).or_else(|| message.media_path.clone())
+}
+
+/// Show the best cached image for `msg_id` in the lightbox overlay.
+fn open_lightbox(msg_id: i32, state: &Arc<RwLock<AppState>>, events: &mpsc::Sender<AppEvent>) {
+    let path = state.try_read().ok().and_then(|guard| {
+        let message = guard
+            .messages()
+            .iter()
+            .find(|message| message.id == msg_id)?;
+        lightbox_path(message, downloader::media_cache_dir())
+    });
+    if let Some(path) = path {
+        let _ = events.send(AppEvent::Lightbox { msg_id, path });
+    }
+}
+
 /// Show a failure in the status bar without panicking or leaving the app.
 fn status_error(err: impl std::fmt::Display, events: &mpsc::Sender<AppEvent>) {
     let message = err.to_string().replace(['\r', '\n'], " ");
@@ -674,7 +724,7 @@ mod tests {
         status_error, AppState, DialogInfo, FolderInfo, MessageChange, MessageInfo, PeerId,
         ARCHIVE_FOLDER_ID, UI_POLL_INTERVAL,
     };
-    use crate::tg::downloader::MediaRef;
+    use crate::tg::downloader::{self, MediaRef};
     use crate::tg::MediaKind;
     use crate::ui::AppEvent;
 
@@ -1013,5 +1063,27 @@ mod tests {
             Some(path.as_path())
         );
         assert!(!state.set_media_path(9, &path));
+    }
+
+    #[test]
+    fn lightbox_prefers_the_full_copy_over_the_preview() {
+        let dir = std::env::temp_dir().join(format!("tg-rs-lightbox-{}", rand::random::<u64>()));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let full = downloader::full_path(&dir, 42);
+        std::fs::write(&full, b"full").expect("write full");
+        let preview = dir.join("preview.jpg");
+        let mut photo = message_at("photo", false, 5, 0, 0);
+        photo.media = Some(MediaRef {
+            file_id: 42,
+            kind: MediaKind::Photo,
+        });
+        photo.media_path = Some(preview.clone());
+
+        assert_eq!(
+            super::lightbox_path(&photo, Some(dir.clone())),
+            Some(full.clone())
+        );
+        std::fs::remove_file(&full).expect("remove full");
+        assert_eq!(super::lightbox_path(&photo, Some(dir)), Some(preview));
     }
 }

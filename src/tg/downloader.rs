@@ -6,7 +6,7 @@
 
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context as _, Result};
+use anyhow::{bail, Context as _, Result};
 use grammers_client::media::{Downloadable, Media, Photo, PhotoSize};
 use grammers_client::message::Message;
 use grammers_client::Client;
@@ -79,6 +79,17 @@ pub fn thumb_path(cache_dir: &Path, file_id: i64) -> PathBuf {
     cache_dir.join(format!("{file_id}_thumb.jpg"))
 }
 
+/// Path of the high-resolution copy cached for the lightbox.
+pub fn full_path(cache_dir: &Path, file_id: i64) -> PathBuf {
+    cache_dir.join(format!("{file_id}_full.jpg"))
+}
+
+/// Return the cached high-resolution photo, if it has already been downloaded.
+pub fn cached_full_path(cache_dir: &Path, file_id: i64) -> Option<PathBuf> {
+    let path = full_path(cache_dir, file_id);
+    path.is_file().then_some(path)
+}
+
 /// Return the cached path only when the file is already on disk.
 ///
 /// Photos prefer their thumbnail: the feed never needs the original file.
@@ -104,6 +115,15 @@ pub fn smallest_thumb(photo: &Photo) -> Option<PhotoSize> {
     sizes.into_iter().next()
 }
 
+/// Largest photo size that can be decoded and drawn in the lightbox.
+pub fn largest_thumb(photo: &Photo) -> Option<PhotoSize> {
+    photo
+        .thumbs()
+        .into_iter()
+        .filter(|size| size.size() > 0)
+        .max_by_key(|size| size.size())
+}
+
 /// Default media cache directory under the application data directory.
 pub fn media_cache_dir() -> Option<PathBuf> {
     Some(dirs::data_dir()?.join("tg-rs").join("media"))
@@ -126,10 +146,6 @@ async fn download_from_media(client: &Client, media: &Media, cache_dir: &Path) -
         tracing::debug!(path = ?path, "media cache hit");
         return Ok(path);
     }
-    let _permit = DOWNLOAD_LIMIT
-        .acquire()
-        .await
-        .context("media download semaphore closed")?;
     let thumb = match media {
         Media::Photo(photo) => smallest_thumb(photo),
         _ => None,
@@ -139,24 +155,63 @@ async fn download_from_media(client: &Client, media: &Media, cache_dir: &Path) -
     } else {
         cache_path(cache_dir, reference.file_id, reference.kind)
     };
+    match thumb {
+        Some(thumb) => fetch_to_cache(client, &thumb, &path).await?,
+        None => fetch_to_cache(client, media, &path).await?,
+    }
+    tracing::info!(path = ?path, file_id = reference.file_id, "downloaded media");
+    Ok(path)
+}
+
+/// Download the highest-resolution size of a photo into `<id>_full.jpg`.
+///
+/// This runs in the background after the feed preview is visible, so the
+/// lightbox can show a crisp image without delaying the chat pane.
+///
+/// # Errors
+///
+/// Returns an error when the message has no photo, no usable size exists, or
+/// the download or cache write fails.
+pub async fn download_full_photo(
+    client: &Client,
+    msg: &Message,
+    cache_dir: &Path,
+) -> Result<PathBuf> {
+    let media = msg.media().context("message has no media")?;
+    let Media::Photo(photo) = &media else {
+        bail!("full-size download is only available for photos");
+    };
+    let id = photo.id();
+    let path = full_path(cache_dir, id);
+    if path.is_file() {
+        tracing::debug!(path = ?path, "full photo cache hit");
+        return Ok(path);
+    }
+    let size = largest_thumb(photo).context("photo has no usable size")?;
+    fetch_to_cache(client, &size, &path).await?;
+    tracing::info!(path = ?path, file_id = id, "downloaded full photo");
+    Ok(path)
+}
+
+/// Fetch one downloadable into a temporary file, then publish it atomically.
+async fn fetch_to_cache<D: Downloadable>(client: &Client, item: &D, path: &Path) -> Result<()> {
+    let _permit = DOWNLOAD_LIMIT
+        .acquire()
+        .await
+        .context("media download semaphore closed")?;
     if let Some(parent) = path.parent() {
         tokio::fs::create_dir_all(parent)
             .await
             .context("create media cache directory")?;
     }
-
-    let mut temp_name = path.clone().into_os_string();
+    let mut temp_name = path.as_os_str().to_os_string();
     temp_name.push(".part");
     let temp = PathBuf::from(temp_name);
-    match thumb {
-        Some(thumb) => fetch(client, &thumb, &temp).await,
-        None => fetch(client, media, &temp).await,
-    }?;
-    tokio::fs::rename(&temp, &path)
+    fetch(client, item, &temp).await?;
+    tokio::fs::rename(&temp, path)
         .await
         .context("publish downloaded media")?;
-    tracing::info!(path = ?path, file_id = reference.file_id, "downloaded media");
-    Ok(path)
+    Ok(())
 }
 
 /// Download any grammers downloadable into `path`.

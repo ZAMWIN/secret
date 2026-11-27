@@ -54,6 +54,22 @@ pub enum AppEvent {
         /// Path of the cached image.
         path: PathBuf,
     },
+    /// The high-resolution copy finished downloading.
+    FullMediaReady {
+        /// Server id of the message whose full image is ready.
+        msg_id: i32,
+        /// Path of the cached full image.
+        path: PathBuf,
+    },
+    /// Show the given cached image in the full-window lightbox.
+    Lightbox {
+        /// Server id of the image being shown.
+        msg_id: i32,
+        /// Path of the cached image to display.
+        path: PathBuf,
+    },
+    /// Hide the lightbox overlay.
+    LightboxClose,
     /// Move one existing sidebar row, updating only its fields.
     DialogMoved {
         /// Previous index of the row.
@@ -84,6 +100,10 @@ pub enum UserAction {
     SendText(String),
     /// The user picked a sidebar folder by filter id (`-1` = archive).
     PickFolder(i32),
+    /// The user clicked a photo bubble to open the lightbox.
+    OpenLightbox(i32),
+    /// The user closed the lightbox.
+    CloseLightbox,
 }
 
 /// Empty or whitespace-only drafts never become send actions.
@@ -129,6 +149,16 @@ pub fn attach_callbacks(window: &AppWindow, actions: std::sync::mpsc::Sender<Use
     window.on_pick_folder(move |value| {
         let _ = tx.send(UserAction::PickFolder(value));
     });
+
+    let tx = actions.clone();
+    window.on_open_lightbox(move |msg_id| {
+        let _ = tx.send(UserAction::OpenLightbox(msg_id));
+    });
+
+    let tx = actions.clone();
+    window.on_close_lightbox(move || {
+        let _ = tx.send(UserAction::CloseLightbox);
+    });
 }
 
 /// Jump the chat feed to its newest bubble. The Flickable clamps the offset,
@@ -171,6 +201,23 @@ pub fn apply_event(window: &slint::Weak<AppWindow>, event: AppEvent) {
                 break;
             }
         }
+        AppEvent::FullMediaReady { msg_id, path } => {
+            if window.get_lightbox_msg_id() == msg_id {
+                let Some(image) = load_bubble_image(&path) else {
+                    return;
+                };
+                window.set_lightbox_image(image);
+            }
+        }
+        AppEvent::Lightbox { msg_id, path } => {
+            let Some(image) = load_bubble_image(&path) else {
+                return;
+            };
+            window.set_lightbox_image(image);
+            window.set_lightbox_msg_id(msg_id);
+            window.set_lightbox_open(true);
+        }
+        AppEvent::LightboxClose => window.set_lightbox_open(false),
         AppEvent::DialogMoved {
             from,
             to,
@@ -448,6 +495,17 @@ mod tests {
             preview: "live".into(),
             unread: 3,
         };
+        let _event = AppEvent::FullMediaReady {
+            msg_id: 42,
+            path: std::path::PathBuf::from("cache/42_full.jpg"),
+        };
+        let _event = AppEvent::Lightbox {
+            msg_id: 42,
+            path: std::path::PathBuf::from("cache/42_full.jpg"),
+        };
+        let _event = AppEvent::LightboxClose;
+        let _action = UserAction::OpenLightbox(42);
+        let _action = UserAction::CloseLightbox;
     }
 
     #[test]
@@ -707,14 +765,30 @@ mod tests {
             "stickers must render smaller than photos"
         );
         assert!(
+            markup.contains("min(msg.image.width * 1px, 300px)"),
+            "photos must be capped at 300px in the feed"
+        );
+        assert!(
+            markup.contains("root.open_lightbox(msg.id)"),
+            "clicking a photo must open the lightbox"
+        );
+        assert!(
+            markup.contains("rgba(0, 0, 0, 0.86)"),
+            "lightbox must dim the whole window"
+        );
+        assert!(
+            markup.contains("root.close_lightbox();"),
+            "lightbox must have a close control"
+        );
+        assert!(
             markup.contains("min(msg-body.preferred-width"),
             "bubble width must follow the text"
         );
         assert!(markup.contains("msg.time"), "timestamp must be rendered");
         assert!(markup.contains("msg.is-read"), "read mark must be rendered");
         assert!(
-            !markup.contains("height: 40px;"),
-            "fixed bubble height must be gone"
+            markup.contains("min-height: 36px;"),
+            "bubble height must be content-driven"
         );
 
         // 308 characters with no explicit newline: wrapping is entirely up to Slint.

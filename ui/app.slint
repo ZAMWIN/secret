@@ -126,7 +126,12 @@ export component AppWindow inherits Window {
     in-out property <[FolderItem]> folders: [];
     in-out property <int> selected: -1;
     in-out property <string> draft: "";
+    in-out property <bool> lightbox-open: false;
+    in-out property <int> lightbox-msg-id: 0;
+    in-out property <image> lightbox-image;
 
+    callback open_lightbox(int);
+    callback close_lightbox();
     callback submit_phone(string);
     callback submit_code(string);
     callback submit_password(string);
@@ -138,7 +143,9 @@ export component AppWindow inherits Window {
     // Two-way bound to the chat feed, so Rust can jump to the newest message.
     in-out property <length> feed-scroll: 0px;
 
-    VerticalLayout {
+    // Plain parent keeps the lightbox layer out of the main vertical layout.
+    Rectangle {
+        VerticalLayout {
         spacing: 0px;
 
         if root.screen != 3 : VerticalLayout {
@@ -352,6 +359,12 @@ export component AppWindow inherits Window {
                                                 width: msg.is-sticker ? 120px : min(msg.image.width * 1px, 300px);
                                                 height: msg.is-sticker ? 120px : min(msg.image.height * 1px, 300px);
                                                 image-fit: contain;
+                                                TouchArea {
+                                                    width: 100%;
+                                                    height: 100%;
+                                                    mouse-cursor: pointer;
+                                                    clicked => { root.open_lightbox(msg.id); }
+                                                }
                                             }
                                             msg-body := StyledText {
                                                 text: msg.rich-text;
@@ -412,6 +425,53 @@ export component AppWindow inherits Window {
                 text: root.status;
                 color: TelegramTheme.secondary;
                 font-size: 11px;
+            }
+        }
+        }
+
+        // Conditional layer: a plain-Rectangle sibling paints above the feed.
+        if root.lightbox-open : Rectangle {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: parent.height;
+            background: rgba(0, 0, 0, 0.86);
+
+            backdrop-area := TouchArea {
+                width: 100%;
+                height: 100%;
+                clicked => { root.close_lightbox(); }
+            }
+
+            Image {
+                source: root.lightbox-image;
+                width: min(parent.width - 40px, root.lightbox-image.width * 1px);
+                height: min(parent.height - 80px, root.lightbox-image.height * 1px);
+                image-fit: contain;
+            }
+
+            Rectangle {
+                x: parent.width - 56px;
+                y: 16px;
+                width: 40px;
+                height: 40px;
+                border-radius: 20px;
+                background: TelegramTheme.hover;
+                Text {
+                    width: 100%;
+                    height: 100%;
+                    text: "✕";
+                    color: TelegramTheme.text;
+                    font-size: 18px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                TouchArea {
+                    width: 100%;
+                    height: 100%;
+                    mouse-cursor: pointer;
+                    clicked => { root.close_lightbox(); }
+                }
             }
         }
     }

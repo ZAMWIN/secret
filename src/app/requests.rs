@@ -16,7 +16,8 @@ use crate::tg::{downloader, Client, FolderInfo, MessageInfo, PeerId};
 use crate::ui::AppEvent;
 
 use super::{
-    status_error, AppState, DialogDelta, MessageChange, ALL_FOLDER_ID, DIALOG_LIMIT, HISTORY_LIMIT,
+    status_error, AppState, DialogDelta, MediaResult, MessageChange, ALL_FOLDER_ID, DIALOG_LIMIT,
+    HISTORY_LIMIT,
 };
 
 /// Start one background media download; completion returns to the worker.
@@ -24,19 +25,50 @@ fn spawn_download(
     client: Client,
     message: Message,
     cache_dir: PathBuf,
-    media: mpsc::Sender<(i32, PathBuf)>,
+    media: mpsc::Sender<MediaResult>,
     events: mpsc::Sender<AppEvent>,
 ) {
     tokio::spawn(async move {
         let msg_id = message.id();
         match downloader::download_media(&client, &message, &cache_dir).await {
             Ok(path) => {
-                let _ = media.send((msg_id, path));
+                let _ = media.send(MediaResult {
+                    msg_id,
+                    path,
+                    full: false,
+                });
             }
             Err(err) => {
                 tracing::warn!(error = %err, msg_id, "media download failed");
                 let _ = events.send(AppEvent::Status(format!("Media download failed: {err}")));
+                return;
             }
+        }
+        // The preview is visible now; fetch the high-resolution copy in the
+        // background so opening the lightbox never waits for the network.
+        if downloader::message_media_ref(&message)
+            .is_some_and(|media| media.kind == crate::tg::MediaKind::Photo)
+        {
+            let full_client = client.clone();
+            let full_events = events.clone();
+            let full_media = media.clone();
+            let full_dir = cache_dir.clone();
+            tokio::spawn(async move {
+                match downloader::download_full_photo(&full_client, &message, &full_dir).await {
+                    Ok(path) => {
+                        let _ = full_media.send(MediaResult {
+                            msg_id,
+                            path,
+                            full: true,
+                        });
+                    }
+                    Err(err) => {
+                        tracing::warn!(error = %err, msg_id, "full photo download failed");
+                        let _ = full_events
+                            .send(AppEvent::Status(format!("Full photo unavailable: {err}")));
+                    }
+                }
+            });
         }
     });
 }
@@ -96,7 +128,7 @@ pub(super) async fn load_history(
     index: usize,
     state: &Arc<RwLock<AppState>>,
     events: &mpsc::Sender<AppEvent>,
-    media: &mpsc::Sender<(i32, PathBuf)>,
+    media: &mpsc::Sender<MediaResult>,
 ) {
     let Some(dialog) = state.read().await.dialog(index).cloned() else {
         return;
@@ -252,7 +284,7 @@ pub(super) async fn handle_live_message(
     download: Option<Box<Message>>,
     state: &Arc<RwLock<AppState>>,
     events: &mpsc::Sender<AppEvent>,
-    media: &mpsc::Sender<(i32, PathBuf)>,
+    media: &mpsc::Sender<MediaResult>,
 ) {
     let result = state.write().await.apply_message(peer, &message);
     let Some((delta, change)) = result else {

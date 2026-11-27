@@ -82,7 +82,10 @@ fn invalid_entities_are_skipped() {
 
 #[test]
 fn markdown_specials_in_plain_text_are_escaped() {
-    assert_eq!(format_markdown("a*b_c~d`[e]", &[]), "a\\*b\\_c\\~d\\`\\[e\\]");
+    assert_eq!(
+        format_markdown("a*b_c~d`[e]", &[]),
+        "a\\*b\\_c\\~d\\`\\[e\\]"
+    );
 }
 
 #[test]

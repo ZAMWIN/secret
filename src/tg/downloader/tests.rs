@@ -5,7 +5,10 @@ use std::path::Path;
 use grammers_client::media::Media;
 use grammers_client::tl;
 
-use super::{cache_path, cached_media_path, media_ref, smallest_thumb, thumb_path, MediaKind};
+use super::{
+    cache_path, cached_full_path, cached_media_path, full_path, largest_thumb, media_ref,
+    smallest_thumb, thumb_path, MediaKind,
+};
 
 fn photo_with_sizes(id: i64, sizes: Vec<tl::enums::PhotoSize>) -> Media {
     Media::from_raw(tl::enums::MessageMedia::Photo(
@@ -58,6 +61,33 @@ fn thumbnail_cache_path_is_separate_from_the_full_file() {
         thumb_path(Path::new("cache"), 42),
         Path::new("cache/42_thumb.jpg")
     );
+    assert_eq!(
+        full_path(Path::new("cache"), 42),
+        Path::new("cache/42_full.jpg")
+    );
+}
+
+#[test]
+fn largest_photo_size_is_chosen_for_the_lightbox() {
+    let Media::Photo(photo) =
+        photo_with_sizes(1, vec![size("y", 9_000), size("m", 400), size("w", 12_000)])
+    else {
+        panic!("expected photo");
+    };
+    let full = largest_thumb(&photo).expect("full size");
+    assert_eq!(full.size(), 12_000);
+    assert_eq!(full.photo_type(), "w");
+}
+
+#[test]
+fn cached_full_photo_requires_an_existing_file() {
+    let dir = std::env::temp_dir().join(format!("tg-rs-full-{}", rand::random::<u64>()));
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    assert_eq!(cached_full_path(&dir, 7), None);
+    let path = full_path(&dir, 7);
+    std::fs::write(&path, b"full").expect("write full photo");
+    assert_eq!(cached_full_path(&dir, 7), Some(path));
+    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]

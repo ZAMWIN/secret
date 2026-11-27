@@ -2,7 +2,9 @@
 
 use chrono::{DateTime, Local, TimeZone as _};
 
-use crate::utils::date_format::{format_date_at, format_dialogs_date_at, format_time, weekday_name};
+use crate::utils::date_format::{
+    format_date_at, format_dialogs_date_at, format_time, weekday_name,
+};
 
 fn local(year: i32, month: u32, day: u32, hour: u32, minute: u32) -> DateTime<Local> {
     Local
