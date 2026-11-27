@@ -1,95 +1,31 @@
-# Матрица фич tg-rs
+# Feature matrix
 
-Состояние на 2026-11-27. Источник статуса — код в `src/`, `ui/` и git-история;
-эталон — `reference/tdesktop/Telegram/SourceFiles/` (см. [ROADMAP.md](ROADMAP.md)
-и [исследование](research/tdesktop-notes.md)).
+Baseline implementation audited against `1e25c93` on 2026-11-28. **Auto** means
+the behavior named in the verification column has offline coverage.
+**Manual-pending** means the account owner has yet to verify it against Telegram.
 
-## Как читать таблицу
-
-- **Done** — работает на реальных данных, покрыто тестами.
-- **In Progress** — каркас есть, но поведение ещё не соответствует эталону.
-- **Todo** — в коде отсутствует или является заглушкой.
-- **Low** — локальное изменение UI/модели; **Med** — нужна новая логика в `src/tg/`
-  или `src/app.rs` плюс тесты; **High** — новый подсистемный слой (медиа-конвейер,
-  индекс, крипто/медиа-стек, песочница).
-
-## Таблица
-
-| Фича | Категория | Статус (Done/In Progress/Todo) | Сложность (Low/Med/High) |
-| --- | --- | --- | --- |
-| Auth: телефон, код, 2FA, сессия | Сеть | Done | High |
-| Proxy Bridge: SOCKS5 → MTProxy | Сеть | Done | Med |
-| Список диалогов (реальные данные) | Навигация и списки | Done | Med |
-| История чата (реальные сообщения) | Навигация и списки | Done | Med |
-| Базовый UI: экраны логина, список, лента, тёмная тема | Основы UI | Done | Med |
-| Картинки-аватарки | Основы UI | Done | Med |
-| Время сообщений | Основы UI | Done | Low |
-| Галочки прочтения (тут-тут) | Основы UI | Done | Med |
-| Word wrap (перенос текста) | Основы UI | Done | Low |
-| Поле ввода сообщения | Основы UI | Done | Low |
-| Панель поиска (визуально) | Навигация и списки | Todo | Low |
-| Поиск глобальный | Навигация и списки | Todo | High |
-| Поиск локальный (по чату) | Навигация и списки | Todo | Med |
-| Папки | Навигация и списки | In Progress | High |
-| Архив | Навигация и списки | Done | Med |
-| Закрепление чатов | Навигация и списки | Done | Low |
-| Контекстное меню | Навигация и списки | Todo | Med |
-| Отправка/получение фото | Медиа | Todo | High |
-| Видео (воспроизведение и отправка) | Медиа | Todo | High |
-| Голосовые сообщения | Медиа | Todo | High |
-| Стикеры | Медиа | Todo | High |
-| Эмодзи-панель | Медиа | Todo | Med |
-| Отправка текста (оптимистичная) | Сеть | In Progress | Med |
-| Лента обновлений (stream_updates) | Сеть | Done | High |
-| Редактирование сообщений | Сеть | Todo | Med |
-| Удаление сообщений | Сеть | Todo | Med |
-| Настройки | Продвинутое | Todo | Med |
-| Темы | Продвинутое | Todo | Med |
-| Профили | Продвинутое | Todo | Med |
-| Звонки | Продвинутое | Todo | High |
-| Vim-навигация | Rust-фичи | Todo | Med |
-| Tantivy-поиск | Rust-фичи | Todo | High |
-| WASM-плагины | Rust-фичи | Todo | High |
-| Ультра-низкое потребление памяти | Rust-фичи | Todo | High |
-
-## Заметки по статусу
-
-- `Auth` и `Proxy Bridge` завершены: `src/tg/auth.rs`, `src/tg/auth_session.rs`,
-  `src/proxy_bridge/`; сессия — `SqliteSession` по пути из `dirs::data_dir()`.
-- Список диалогов и история читают grammers напрямую в `src/tg/client.rs`; UI
-  получает снимки через `AppEvent` (`src/ui/mod.rs`).
-- Базовый UI Done: пузыри переносят текст по словам и растут по высоте,
-  внизу пузыря есть время `HH:MM` (UTC) и галочки `✓`/`✓✓` для исходящих,
-  поле ввода многострочное и отправляет сообщение (`ui/app.slint`,
-  `ui/widgets.slint`, `src/ui/mod.rs`).
-- Время берётся из TL-поля `date` сообщения и форматируется без новых
-  зависимостей; локальный часовой пояс пока не учитывается.
-- Признак прочтения вычисляется из TL-поля диалога `read_outbox_max_id`:
-  у grammers 0.12 нет отдельного флага `is_read` на сообщении.
-- Картинки-аватарки загружаются через `Peer::photo(false)` +
-  `Client::download_media` и кэшируются в `dirs::data_dir()/tg-rs/avatars/*.jpg`;
-  при отсутствии фото остаётся кружок с первой буквой.
-- Диалоги сортируются: закреплённые сверху, затем по времени последнего
-  сообщения; живое сообщение не переставляет чат выше закреплённых.
-- Архив (`folder_id = 1`) показывается отдельной строкой и фильтруется локально;
-  папки All/Personal/Groups/News/Archived — визуальный rail + фильтрация кэша,
-  серверные `dialog filters` пока не используются.
-- Отправка текста работает через `Client::send_message`, затем история чата
-  перезапрашивается; optimistic-логика по `random_id` и `updateMessageID`
-  описана в [ARCHITECTURE.md](../ARCHITECTURE.md), но не реализована.
-- `Client::stream_updates` запускается в отдельной tokio-задаче сразу после
-  загрузки диалогов (пиры уже в сессии). При ошибке потока приложение ждёт 5 с,
-  пересоздаёт `AuthSession` (новый `SenderPool` даёт новый приёмник обновлений)
-  и переподписывается. pts/qts/seq и `getDifference` ведёт grammers.
-- Новое сообщение меняет только локальный кэш диалогов (preview, unread,
-  порядок) и превращается в минимальную дельту UI; `list_dialogs()` больше не
-  вызывается на live-событиях — это убрало спам запросов и задержку клика.
-- Локи `AppState` не удерживаются через `.await`: сетевые запросы идут до
-  захвата блокировки, UI-actions обрабатываются раньше live-событий, пакет
-  live-событий ограничен. Лента растягивается на доступную высоту, поле ввода
-  прижато к низу, после нового сообщения лента автоскроллится вниз.
-- Сайдбар обновляется инкрементально (перемещение одной строки с сохранением
-  кэша пузырей), а не полной заменой модели.
-- Фичи, не вошедшие в этапы v0.2–v1.0, перечислены в [ROADMAP.md](ROADMAP.md)
-  в разделе «За горизонтом v1.0»; они остаются Todo и требуют отдельного
-  решения о приоритете и новых зависимостях (см. правило 6 в AGENTS.md).
+| Feature | Baseline behavior | Verification |
+| --- | --- | --- |
+| Sign-in, 2FA, proxy and updates | grammers SRP, SQLite session, SOCKS5→MTProto bridge, gap-aware updates. Live edits/deletions, typing and read updates are not applied. | Auto: auth transitions, bridge byte flow; Manual-pending |
+| F1 Optimistic send | Negative local ID; accepted RPC replaces it. Failure removes bubble; text/time echo heuristic can misidentify a send. | Auto: local reconciliation; Manual-pending |
+| F2 Edit | Own message edits via context menu; no Up shortcut. | Auto: cache replacement; Manual-pending |
+| F3 Delete | RPC and local removal; no confirmation, UI allows foreign messages. | Auto: cache removal; Manual-pending |
+| F4 Reply | Reply banner and reply RPC; no reply header or jump in history. | Manual-pending |
+| F5 Forward | No forwarding UI. | Pending |
+| F6 Copy | Message text via arboard on blocking pool. | Manual-pending |
+| F7 Context menus | Message Copy/Reply/Edit/Delete; no dialog menu. | Manual-pending |
+| F8 Dialog organization | 100-dialog cursor, server filters, archive row and global pins; filter semantics and per-folder pin order incomplete. | Auto: merge, archive, simple inclusion; Manual-pending |
+| F9 Search | Global messages and in-chat search; local Tantivy first, server fallback. No peer discovery, debounce window, pagination or result jump. | Auto: index round-trip; Manual-pending |
+| F10 Photos | Thumbnail and full download, lightbox, file picker; cache dedup and publication. No byte limit, upload progress or caption workflow. | Auto: cache race, image mapping; Manual-pending |
+| F11 Static stickers | WebP path and Slint decoder; failures show placeholders. | Auto: undecodable fallback; Manual-pending |
+| F12 Emoji picker | No picker. | Pending |
+| F13 Drafts | One transient draft. | Pending |
+| F14 Typing | No action or status. | Pending |
+| F15 Presence | No online/last-seen information. | Pending |
+| F16 Peer profile | Only current account details via settings. | Pending |
+| F17 Settings | My Account, Chat Settings, Advanced, Help; theme/font/Vim preferences use key/value storage; cache size and clear actions. | Auto: preferences round-trip; Manual-pending |
+| F18 Unread | Chat-list badges and feed marker; no rail/title/taskbar aggregation. | Auto: cache unread and feed marker; Manual-pending |
+| F19 Keyboard | Enter/Shift+Enter, Esc, j/k navigation; no Ctrl+F or Up shortcut. | Manual-pending |
+| F20 Log out | Confirmation in settings, invalidation attempt, session removal, return to login; no mock end-to-end path. | Manual-pending |
+| History and layout | Older history cursor and measured prepend anchor, tabular Slint layout. Bubble width/wrap and time labels have regressions. | Auto: prepend and conditional follow; Manual-pending |
+| Performance | Bounded update queue and blocking-pool Tantivy. No RSS reporting, full cache budgets or stress workload. | Pending |

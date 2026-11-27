@@ -36,8 +36,8 @@ pub async fn spawn(config: Config) -> Result<JoinHandle<()>> {
     Ok(spawn_on(listener, config))
 }
 
-/// Serve an already-bound listener. Useful for tests with an ephemeral port.
-pub(crate) fn spawn_on(listener: TcpListener, config: Config) -> JoinHandle<()> {
+/// Serve an already-bound listener.
+fn spawn_on(listener: TcpListener, config: Config) -> JoinHandle<()> {
     let config = Arc::new(config);
 
     tokio::spawn(async move {
@@ -66,20 +66,35 @@ pub(crate) fn spawn_on(listener: TcpListener, config: Config) -> JoinHandle<()> 
 
 /// Serve one SOCKS5 connection: handshake upstream, then pipe both directions.
 async fn handle(stream: TcpStream, config: Arc<Config>) -> Result<()> {
-    let mut client = stream;
+    relay(stream, &config.secret, || async {
+        TcpStream::connect(config.upstream)
+            .await
+            .with_context(|| format!("connect MTProxy {}", config.upstream))
+    })
+    .await
+}
+
+async fn relay<Client, Upstream, Connect>(
+    mut client: Client,
+    secret: &[u8; 16],
+    connect: impl FnOnce() -> Connect,
+) -> Result<()>
+where
+    Client: AsyncRead + AsyncWrite + Unpin,
+    Upstream: AsyncRead + AsyncWrite + Unpin,
+    Connect: std::future::Future<Output = Result<Upstream>>,
+{
     let request = socks5::accept(&mut client).await?;
     let dc = dc::dc_id(request.destination.ip());
     tracing::debug!(destination = %request.destination, dc, "selected MTProxy DC");
 
-    let mut upstream = TcpStream::connect(config.upstream)
-        .await
-        .with_context(|| format!("connect MTProxy {}", config.upstream))?;
-    let handshake = obfuscated::build(&config.secret, dc);
+    let mut upstream = connect().await?;
+    let handshake = obfuscated::build(secret, dc);
     upstream.write_all(&handshake.init).await?;
     let (up, down) = handshake.into_streams();
 
-    let (client_read, client_write) = client.split();
-    let (upstream_read, upstream_write) = upstream.split();
+    let (client_read, client_write) = tokio::io::split(client);
+    let (upstream_read, upstream_write) = tokio::io::split(upstream);
 
     let outcome: std::io::Result<()> = tokio::select! {
         result = pipe(client_read, upstream_write, up) => result,

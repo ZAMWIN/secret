@@ -1,11 +1,10 @@
-//! End-to-end test of the bridge against a fake MTProxy. No Telegram network.
+//! End-to-end test of the bridge handshakes using in-process byte streams.
 
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::io::{duplex, AsyncReadExt as _, AsyncWriteExt as _, DuplexStream};
 
 use super::config::parse_secret;
 use super::obfuscated::{CipherStream, TAG_INTERMEDIATE};
-use super::{spawn_on, Config};
+use super::relay;
 
 const REQUEST: &[u8] = b"ping-from-grammers";
 const REPLY: &[u8] = b"pong-from-telegram";
@@ -14,22 +13,12 @@ const REPLY: &[u8] = b"pong-from-telegram";
 async fn bytes_flow_both_ways_through_socks5_and_obfuscated2() {
     let secret = parse_secret("dd000102030405060708090a0b0c0d0e0f").unwrap();
 
-    let proxy_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let proxy_addr = proxy_listener.local_addr().unwrap();
-    let proxy_task = tokio::spawn(fake_proxy(proxy_listener, secret));
-
-    let socks_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let socks_addr = socks_listener.local_addr().unwrap();
-    let bridge = spawn_on(
-        socks_listener,
-        Config {
-            listen: socks_addr,
-            upstream: proxy_addr,
-            secret,
-        },
-    );
-
-    let mut client = TcpStream::connect(socks_addr).await.unwrap();
+    let (mut client, bridge_client) = duplex(1024);
+    let (bridge_upstream, proxy) = duplex(1024);
+    let proxy_task = tokio::spawn(fake_proxy(proxy, secret));
+    let bridge = tokio::spawn(async move {
+        relay(bridge_client, &secret, || async { Ok(bridge_upstream) }).await
+    });
     client.write_all(&[5, 1, 0]).await.unwrap();
     let mut greeting = [0u8; 2];
     client.read_exact(&mut greeting).await.unwrap();
@@ -50,12 +39,12 @@ async fn bytes_flow_both_ways_through_socks5_and_obfuscated2() {
     assert_eq!(received, REPLY);
 
     proxy_task.await.unwrap();
-    bridge.abort();
+    drop(client);
+    bridge.await.unwrap().unwrap();
 }
 
 /// Validates the handshake, decodes the client's bytes and echoes a reply.
-async fn fake_proxy(listener: TcpListener, secret: [u8; 16]) {
-    let (mut stream, _) = listener.accept().await.unwrap();
+async fn fake_proxy(mut stream: DuplexStream, secret: [u8; 16]) {
     let mut init = [0u8; 64];
     stream.read_exact(&mut init).await.unwrap();
 

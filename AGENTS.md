@@ -1,49 +1,47 @@
 # AGENTS.md
 
-## What this project is
-A lightweight native desktop Telegram client written in Rust.
-Goal: fast, low-memory, keyboard-first. Not a 1:1 clone of Telegram Desktop.
+tg-rs is a keyboard-first native Telegram client for Windows. Read
+[ARCHITECTURE.md](ARCHITECTURE.md) before starting a feature.
 
-## Stack (do not change without asking)
-- Language: Rust 2021, MSRV 1.75
-- Async runtime: tokio
-- Telegram protocol: grammers-client (pure Rust MTProto, no TDLib)
-- UI: Slint (decided; do not switch to Tauri/Electron/egui)
-- Config/secrets: .env via dotenvy
-- Errors: thiserror in library modules, anyhow at boundaries
-- Logging: tracing + tracing-subscriber
+## Stack
 
-## Non-negotiable rules
-1. Never hardcode API credentials. Read TG_API_ID / TG_API_HASH from env.
-2. Never block the UI thread. Network in tokio tasks, UI via channels.
-3. Never log secrets. Network logs at debug level only.
-4. Session storage goes under dirs::data_dir()/tg-rs/. Never commit it.
-5. Every new module needs doc comments and at least one test.
-6. Do not add a dependency without asking first.
-7. Do not generate more than ~150 lines per file without justification. Split.
+- Rust 2021, MSRV 1.95; Tokio; grammers 0.12 (MTProto); Slint 1.19.1.
+- `dotenvy` for environment config; `thiserror` in library modules, `anyhow`
+  at boundaries; `tracing` for logs (network details at debug level only).
+- Existing dependencies may be kept. New dependencies are limited to `chrono`
+  (clock/std), `image` (PNG/JPEG/WebP), `arboard`, `rfd`, `serde`/`serde_json`,
+  `rand`, and Windows-gated `windows` (shell/COM/GDI/window/process APIs).
+  Slint renderer/backend/image features may change without changing its version.
 
-## Architecture invariants
-- src/tg/ owns all Telegram protocol logic. UI never calls grammers directly.
-- src/ui/ owns all Slint code. Receives AppEvent, emits UserAction.
-- Communication: tokio::sync::mpsc channels.
-- AppState lives in Arc<RwLock<_>>, mutated only by src/tg/.
-- Read ARCHITECTURE.md before starting a new feature.
+## Architecture
 
-## How to work
-- Small steps: one function or one test at a time.
-- For each new piece of logic: write a test first, then implementation.
-- Commit style: feat(tg): ..., fix(ui): ..., chore: ..., docs: ...
+- `src/tg/`: protocol adapter and async event stream. Keep grammers and
+  session/peer conversion here. Preserve proxy behavior and the session format.
+- `src/app/`: one worker owns and writes the `Store`; UI actions, protocol
+  events and job results enter via Tokio mpsc. Emit snapshots and deltas;
+  prioritize queued UI actions. Never hold a store lock across an await.
+- `src/ui/` and `ui/`: Slint rendering and action emission. No grammers,
+  async network calls, file decoding, or blocking file operations in callbacks.
+- Test app workflows with `MockTg`. Preferences and drafts belong in atomically
+  replaced JSON under `dirs::data_dir()/tg-rs/`, separate from the session.
 
-## Known traps
-- MTProto updates: track pts/qts/seq. On gap -> updates.getDifference.
-- FLOOD_WAIT must be handled with backoff; do not hammer the server.
-- 2FA password login uses SRP; use grammers helper, do not reimplement crypto.
-- Session must be persisted before first update loop starts. Use SqliteSession
-  (not MemorySession) with a 0600 file on Unix; it persists pts/qts/seq itself.
-- Use Client::stream_updates, not raw mpsc, for gap-safe updates. SqliteSession
-  persists pts/qts/seq automatically.
+## Verification and security
 
-## Security invariants
-- .env files are blocked by envsitter-guard; never attempt to read them.
-- Pre-commit hook runs gitleaks protect --staged; commits with secrets fail.
-- Run `gitleaks git .` before pushing anywhere.
+1. Write a regression test before implementing new logic. Each new module needs
+   a doc comment and at least one test. Aim for files of about 150 lines.
+2. No `unwrap()`, `expect()`, `panic!()`, `todo!()` or `unimplemented!()` in
+   runtime code; return errors and handle expected failure paths.
+3. Run `cargo fmt --all`, `cargo fmt --all -- --check`,
+   `cargo clippy --all-targets --all-features -- -D warnings`, and
+   `cargo test --all` before each commit. Run `gitleaks protect --staged` after
+   staging and `gitleaks git .` at delivery. Keep commits local.
+4. Never read `.env*` or real session files. Credentials come from runtime
+   dotenvy/environment, never from code, tests or logs. Do not exercise real
+   Telegram accounts in automated checks. Use fixtures and in-process mocks.
+5. Keep `reference/` read-only. GPLv3 ports cite the upstream path and function
+   in the source and [PORTING.md](PORTING.md).
+6. Keep `SqliteSession`; protect it with mode `0600` on Unix. Preserve grammers
+   `stream_updates` and session persistence for pts/qts/seq and gap recovery.
+   Respect `FLOOD_WAIT` and use grammers SRP for two-factor login.
+7. Record stage evidence in [PROGRESS.md](PROGRESS.md) and design trade-offs in
+   [DECISIONS.md](docs/decisions/DECISIONS.md). Mark live checks Manual-pending.

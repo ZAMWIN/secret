@@ -1,46 +1,39 @@
 # Architecture
 
-## Layers
-1. Protocol layer (`src/tg/`) wraps grammers-client and exposes `TgClient`
-   with async methods: `login`, `list_dialogs`, `history`, `send_text`.
-2. State layer (`src/app.rs`) owns `AppState`, the `TgClient`, the dialog cache
-   and the current chat id. It mutates state from protocol events only.
-3. UI layer (`src/ui/`) uses Slint. It renders an `AppState` snapshot and emits
-   `UserAction` over a channel. No async and no network calls here.
+## Runtime and migration
 
-## Data flow
-- UI click -> `UserAction` -> mpsc -> `app::event_loop` -> `TgClient` call.
-- `TgClient` update -> mpsc -> `app::event_loop` -> mutate `AppState` -> UI refresh.
-- `AppState` is shared as `Arc<RwLock<_>>`; only `src/tg/` writes to it.
+The current executable uses the original Slint window and worker. At the S0
+baseline, `src/app.rs` owns the worker plus the dialog, history and session
+state; background reconnect shares the session through `Arc<RwLock<_>>`.
+`src/ui/` consumes `AppEvent` updates and emits `UserAction` on Tokio channels.
+`src/tg/` wraps grammers but some of its native types still reach the worker.
 
-## MVP scope (in order)
-1. Phone login + 2FA, session persisted before the update loop starts.
-2. Dialog list (read-only).
-3. Open chat, load last 50 messages, render text only.
-4. Send a plain-text message.
-5. Live new-message updates for the open chat.
+[ADR 0002](docs/adr/0002-ui-app-rewrite.md) defines the migration. Each new
+workflow must be usable and offline-testable before the legacy path is removed.
+The [feature matrix](docs/FEATURES.md) records what is actually available.
 
-Out of scope until the MVP works: media, stickers, calls, secret chats, folders.
+## Target data flow
 
-## Risks and mitigations
-- Update gaps (pts/qts/seq): call `updates.getDifference`.
-- FLOOD_WAIT: exponential backoff, never hammer the server.
-- Credentials: environment only, never logged or committed.
+1. Slint emits `UserAction` over Tokio mpsc. A single application event loop
+   owns the `Store` and gives queued UI actions priority over live events.
+2. The worker runs RPCs via an async `TgClient` boundary. Implementations are
+   `RealTg` (grammers) and `MockTg` (in-memory fixtures); the Store never owns TL
+   objects and has no lock held across an await.
+3. Protocol stream events and completed background jobs return to the worker.
+   It reconciles results against stable peer/message IDs and sends immutable
+   snapshots on navigation and row deltas for incremental changes.
+4. Slint renders snapshots, runs local presentation callbacks and updates
+   models. Filesystem access, image decoding and network I/O are worker jobs.
 
-## References
-- Study notes: [docs/research/tdesktop-notes.md](docs/research/tdesktop-notes.md)
-  (Telegram Desktop + grammers, read-only reference clones under `reference/`).
-- Dialogs are sorted by last-message date with pinned chats as a separate
-  priority, following `dialogs/dialogs_entry.cpp`.
-- Sending uses an optimistic local message keyed by `random_id`, then replaces
-  the local id with the server id, as in `apiwrap.cpp` / `api_updates.cpp`.
-- History is paged upwards by `min_msg_id` with loaded-at-top/bottom flags,
-  following `history/history_widget.cpp`.
-- grammers exposes `Client::stream_updates`; its `UpdateStream` tracks pts/qts/seq
-  and does auto-call `updates.getDifference` on gaps internally
-  (`grammers-client/src/client/updates.rs:139,154-156`). We must persist the
-  session and peers before starting it, and consume the stream rather than the
-  raw update channel. Reference: docs/research/tdesktop-notes.md, section
-  'grammers verification (2026-11-26)'.
-- 2FA uses grammers' SRP helper; no local crypto, no Qt/rpl patterns.
+## Persistence and constraints
 
+- grammers `SqliteSession` preserves authentication, peer access and update
+  counters. `Client::stream_updates` provides gap recovery. Keep the existing
+  session path and proxy transport; keep SRP inside grammers.
+- JSON settings and drafts use same-directory temporary files and atomic
+  replacement. Never use the session file to store application preferences.
+- History and dialog caches target 500 messages per chat and 1,000 dialogs.
+  Media targets 200 MiB on disk and 64 MiB decoded in RAM. Measure RSS and
+  startup against real target budgets before claiming performance.
+- Tests use fixtures or an in-memory protocol implementation. Live smoke
+  tests are performed explicitly by the account owner.

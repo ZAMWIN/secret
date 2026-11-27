@@ -1,0 +1,11 @@
+# Decisions
+
+| Stage | Context | Alternatives | Decision and trade-off |
+| --- | --- | --- | --- |
+| S0 | Slint 1.19.1 sets the build floor | Retain the inaccurate declaration; downgrade Slint | Declare Rust 1.95 and keep Slint. Rust 1.99.1 is the verified toolchain; no build was run on exactly 1.95. |
+| S0 | GPL-derived ports | Replace the ports; adopt GPL | Adopt GPLv3 or later; see [ADR 0001](../adr/0001-relicense-gplv3.md). |
+| S0 | Preserve working sign-in during the rewrite | Big-bang replacement; incremental migration | Migrate through a feature-gated path; see [ADR 0002](../adr/0002-ui-app-rewrite.md). |
+| S0 | Local search backend | Replace with a cache scan; retain; expand | Retain Tantivy's existing scope; see [ADR 0003](../adr/0003-local-search.md). |
+| S0 | Feature and roadmap documents already exist under `docs/` | Move them to root; duplicate them; update in place | Update in place to preserve inbound links from research and verification notes. |
+| S0 | Automated tests must not contact Telegram | Read application data; run local fixtures | Run with Cargo offline. Baseline includes an existing loopback test with a fake MTProto endpoint; the proxy contract should also be testable with in-process byte streams. |
+| S0 | Existing bridge integration opened loopback sockets | Keep socket-level test; exercise shared relay with `tokio::io::duplex` | Exercise the same SOCKS5 exchange, DC mapping, upstream handshake and encrypted relay with in-process streams. TCP listener setup is no longer exercised by this test. |
