@@ -25,7 +25,8 @@ pub fn parse_secret(raw: &str) -> Result<[u8; 16]> {
         .unwrap_or(hex);
     anyhow::ensure!(hex.len() == 32, "MTProxy secret must be 32 hex characters");
     let mut secret = [0u8; 16];
-    for (index, chunk) in hex.as_bytes().chunks_exact(2).enumerate() {
+    let (pairs, _) = hex.as_bytes().as_chunks::<2>();
+    for (index, chunk) in pairs.iter().enumerate() {
         let hi = (chunk[0] as char)
             .to_digit(16)
             .context("secret is not hex")?;

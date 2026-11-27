@@ -3,14 +3,15 @@
 Lightweight native Telegram client in Rust. Keyboard-first, low memory.
 
 ## Status
-Pre-alpha scaffold. No protocol functionality yet: all Telegram calls are
-`todo!()` stubs. See ARCHITECTURE.md for the MVP plan and AGENTS.md for the
-agent conventions and security invariants.
+Native Slint desktop client with Telegram sign-in, persisted sessions, dialog
+and history pagination, and live updates. See [the feature matrix](docs/FEATURES.md)
+for the current verification status and [the roadmap](docs/ROADMAP.md) for the
+remaining work.
 
 ## Setup
 1. Get `api_id` / `api_hash` from https://my.telegram.org (API development tools).
 2. Copy `.env.example` to `.env` and fill in `TG_API_ID` and `TG_API_HASH`.
-3. Run `just run` (requires Rust 1.75+ and `just`).
+3. Run `cargo run` with Rust 1.95 or later.
 
 ## Proxy (tg-ws-proxy)
 
@@ -33,7 +34,7 @@ Unset `TG_MT_PROXY_SECRET` to connect to Telegram directly.
 
 ## Build
 - `cargo build` — no C++ toolchain needed.
-- `cargo test --all` — runs the scaffold smoke tests.
+- `cargo test --all` — runs the application, protocol-fixture, and headless UI tests.
 
 ## Security
 - `.env` and session files are gitignored; `envsitter-guard` blocks agent access.
@@ -41,4 +42,5 @@ Unset `TG_MT_PROXY_SECRET` to connect to Telegram directly.
 - Run `gitleaks git .` before pushing anywhere.
 
 ## License
-Dual-licensed under MIT OR Apache-2.0.
+GPL-3.0-or-later. See [LICENSE](LICENSE), [NOTICE](NOTICE), and
+[PORTING.md](PORTING.md) for upstream attribution.

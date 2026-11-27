@@ -1,0 +1,17 @@
+tg-rs — licensed under GPL-3.0-or-later (see LICENSE).
+
+Telegram Desktop authors — source of GPLv3 ports and UI reference; see
+PORTING.md for attribution by algorithm. The Telegram Desktop OpenSSL
+exception does not apply to tg-rs.
+https://github.com/telegramdesktop/tdesktop
+
+Slint authors — used under the GNU GPL version 3 licensing option.
+https://slint.dev/pricing
+
+grammers authors — MIT OR Apache-2.0.
+https://github.com/Lonami/grammers
+
+Other dependencies, including Tokio, RustCrypto, chrono, Tantivy, arboard,
+and rfd, retain their respective copyright notices and license terms.
+Cargo.lock identifies the exact dependency versions and their sources.
+This attribution file does not replace the notices shipped with those packages.
