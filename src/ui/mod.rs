@@ -314,6 +314,8 @@ mod tests {
             random_id: 0,
             sent_at_ms: 0,
             is_read,
+            media: None,
+            media_path: None,
         }
     }
 

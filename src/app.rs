@@ -660,6 +660,8 @@ mod tests {
             id,
             random_id,
             sent_at_ms,
+            media: None,
+            media_path: None,
         }
     }
 

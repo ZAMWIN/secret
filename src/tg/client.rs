@@ -12,6 +12,7 @@ use grammers_client::peer::Peer;
 use grammers_client::session::types::{PeerId, PeerRef};
 use grammers_client::{tl, Client};
 
+use crate::tg::downloader::{self, MediaRef};
 use crate::utils::{date_format, text_parser};
 
 /// A conversation as shown in the dialog list.
@@ -77,6 +78,10 @@ pub struct MessageInfo {
     pub sent_at_ms: i64,
     /// Whether a read receipt exists (meaningful for outgoing messages only).
     pub is_read: bool,
+    /// Downloadable photo or sticker attached to this message, if any.
+    pub media: Option<MediaRef>,
+    /// Cached copy of the attachment, or `None` until it is downloaded.
+    pub media_path: Option<PathBuf>,
 }
 
 /// Fetch up to `limit` dialogs, most recently active first.
@@ -234,7 +239,9 @@ pub async fn get_history(
 pub fn message_info(message: &Message, read_outbox_max_id: i32) -> MessageInfo {
     message_snapshot(
         message_text(message),
+        message.text(),
         message_entities(message),
+        downloader::message_media_ref(message),
         message.id(),
         date_timestamp(message),
         message.outgoing(),
@@ -253,14 +260,20 @@ fn message_entities(message: &Message) -> &[tl::enums::MessageEntity] {
 /// Build the display snapshot, applying both ports at the protocol boundary.
 fn message_snapshot(
     text: String,
+    caption: &str,
     entities: &[tl::enums::MessageEntity],
+    media: Option<MediaRef>,
     id: i32,
     date: i32,
     is_outgoing: bool,
     is_read: bool,
 ) -> MessageInfo {
+    let media_path = media.as_ref().and_then(|reference| {
+        downloader::media_cache_dir()
+            .and_then(|dir| downloader::cached_media_path(&dir, reference.file_id, reference.kind))
+    });
     MessageInfo {
-        rich_text: text_parser::format_markdown(&text, entities),
+        rich_text: text_parser::format_markdown(caption, entities),
         text,
         is_outgoing,
         date,
@@ -269,6 +282,8 @@ fn message_snapshot(
         random_id: 0,
         sent_at_ms: chrono::Utc::now().timestamp_millis(),
         is_read,
+        media,
+        media_path,
     }
 }
 
@@ -290,6 +305,8 @@ pub fn optimistic_message(text: &str, random_id: i64) -> MessageInfo {
         random_id,
         sent_at_ms: now.timestamp_millis(),
         is_read: false,
+        media: None,
+        media_path: None,
     }
 }
 
@@ -511,7 +528,16 @@ mod tests {
             length: 4,
         }
         .into();
-        let snapshot = message_snapshot("bold text".into(), &[entity], 7, 1, false, true);
+        let snapshot = message_snapshot(
+            "bold text".into(),
+            "bold text",
+            &[entity],
+            None,
+            7,
+            1,
+            false,
+            true,
+        );
         assert_eq!(snapshot.text, "bold text");
         assert_eq!(snapshot.rich_text, "**bold** text");
         assert_eq!(snapshot.id, 7);
