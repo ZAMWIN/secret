@@ -9,8 +9,8 @@ use std::sync::Mutex;
 use anyhow::{Context as _, Result};
 use tantivy::collector::TopDocs;
 use tantivy::query::QueryParser;
-use tantivy::schema::{Field, Schema, Value as _, INDEXED, STORED, TEXT};
 use tantivy::schema::TantivyDocument;
+use tantivy::schema::{Field, Schema, Value as _, INDEXED, STORED, TEXT};
 use tantivy::{Index, IndexWriter, Term};
 
 use super::MessageInfo;

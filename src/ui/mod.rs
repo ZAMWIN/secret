@@ -1256,10 +1256,47 @@ mod tests {
     }
 
     #[test]
+    fn window_and_panels_are_responsive() {
+        let markup = include_str!("../../ui/app.slint");
+        assert!(
+            markup.contains("min-width: 720px;"),
+            "window has a minimum width"
+        );
+        assert!(
+            markup.contains("min-height: 480px;"),
+            "window has a minimum height"
+        );
+        assert!(
+            markup.contains("preferred-width: 900px;"),
+            "initial width must be a preference, not a hard limit"
+        );
+        assert!(
+            !markup.contains("\n    width: 900px;"),
+            "root must not pin the window width"
+        );
+        assert!(
+            !markup.contains("\n    height: 600px;"),
+            "root must not pin the window height"
+        );
+        assert!(
+            markup.contains("horizontal-stretch: 1;\n        vertical-stretch: 1;"),
+            "root layout must fill the window"
+        );
+        assert!(
+            markup.contains("horizontal-stretch: 1;\n            vertical-stretch: 1;"),
+            "main panes must stretch"
+        );
+        assert!(
+            markup.contains("vertical-stretch: 0;\n                        padding-left: 12px;"),
+            "composer stays at the bottom"
+        );
+    }
+
+    #[test]
     fn slint_feed_stretches_and_composer_stays_at_bottom() {
         let markup = include_str!("../../ui/app.slint");
         assert!(
-            markup.contains("Rectangle {\n                        vertical-stretch: 1;"),
+            markup.contains("horizontal-stretch: 1;\n                        vertical-stretch: 1;\n                        if root.chat-search-active"),
             "the message feed must take the remaining height"
         );
         assert!(
