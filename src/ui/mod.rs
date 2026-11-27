@@ -70,6 +70,29 @@ pub enum AppEvent {
     },
     /// Hide the lightbox overlay.
     LightboxClose,
+    /// Show the reply banner above the composer.
+    ReplyTo {
+        /// Server id of the message being answered.
+        msg_id: i32,
+        /// Short preview shown in the banner.
+        preview: String,
+    },
+    /// Put the composer into edit mode for one message.
+    EditDraft {
+        /// Server id of the message being edited.
+        msg_id: i32,
+        /// Existing text copied into the composer.
+        text: String,
+    },
+    /// Remove any reply/edit banner from the composer.
+    ComposerModeClear,
+    /// Remove one bubble from the open chat.
+    DeleteMessage {
+        /// Row index of the dialog in the sidebar.
+        index: usize,
+        /// Bubble row to remove.
+        row: usize,
+    },
     /// Move one existing sidebar row, updating only its fields.
     DialogMoved {
         /// Previous index of the row.
@@ -96,19 +119,43 @@ pub enum UserAction {
     BackToPhone,
     /// The user picked a dialog row.
     PickDialog(usize),
-    /// The user submitted a message from the composer.
-    SendText(String),
+    /// The user submitted the composer (send, reply, or edit).
+    SendText {
+        /// Draft text, possibly multi-line.
+        text: String,
+        /// Message id being answered, if a reply banner is active.
+        reply_to: Option<i32>,
+        /// Message id being edited, if edit mode is active.
+        edit_id: Option<i32>,
+    },
     /// The user picked a sidebar folder by filter id (`-1` = archive).
     PickFolder(i32),
     /// The user clicked a photo bubble to open the lightbox.
     OpenLightbox(i32),
     /// The user closed the lightbox.
     CloseLightbox,
+    /// The user clicked the attachment button.
+    PickAttachment,
+    /// The user chose "Copy" in a message's context menu.
+    CopyMessage(i32),
+    /// The user chose "Reply" in a message's context menu.
+    ReplyMessage(i32),
+    /// The user chose "Delete" in a message's context menu.
+    DeleteMessage(i32),
+    /// The user chose "Edit" in a message's context menu.
+    EditMessage(i32),
+    /// The user cancelled an active reply or edit banner.
+    CancelComposerMode,
 }
 
 /// Empty or whitespace-only drafts never become send actions.
 fn should_send(text: &str) -> bool {
     !text.trim().is_empty()
+}
+
+/// Slint passes `0` for an inactive reply/edit id.
+fn id_or_none(id: i32) -> Option<i32> {
+    (id > 0).then_some(id)
 }
 
 /// Register window callbacks. Each handler does one non-blocking channel send.
@@ -139,9 +186,13 @@ pub fn attach_callbacks(window: &AppWindow, actions: std::sync::mpsc::Sender<Use
     });
 
     let tx = actions.clone();
-    window.on_send_message(move |value| {
+    window.on_send_message(move |value, reply_to, edit_id| {
         if should_send(&value) {
-            let _ = tx.send(UserAction::SendText(value.into()));
+            let _ = tx.send(UserAction::SendText {
+                text: value.into(),
+                reply_to: id_or_none(reply_to),
+                edit_id: id_or_none(edit_id),
+            });
         }
     });
 
@@ -158,6 +209,31 @@ pub fn attach_callbacks(window: &AppWindow, actions: std::sync::mpsc::Sender<Use
     let tx = actions.clone();
     window.on_close_lightbox(move || {
         let _ = tx.send(UserAction::CloseLightbox);
+    });
+
+    let tx = actions.clone();
+    window.on_pick_attachment(move || {
+        let _ = tx.send(UserAction::PickAttachment);
+    });
+
+    let tx = actions.clone();
+    window.on_message_action(move |action, msg_id| {
+        let action = match action.as_str() {
+            "copy" => UserAction::CopyMessage(msg_id),
+            "reply" => UserAction::ReplyMessage(msg_id),
+            "delete" => UserAction::DeleteMessage(msg_id),
+            "edit" => UserAction::EditMessage(msg_id),
+            other => {
+                tracing::warn!(action = other, "unknown message action");
+                return;
+            }
+        };
+        let _ = tx.send(action);
+    });
+
+    let tx = actions.clone();
+    window.on_cancel_composer_mode(move || {
+        let _ = tx.send(UserAction::CancelComposerMode);
     });
 }
 
@@ -218,6 +294,29 @@ pub fn apply_event(window: &slint::Weak<AppWindow>, event: AppEvent) {
             window.set_lightbox_open(true);
         }
         AppEvent::LightboxClose => window.set_lightbox_open(false),
+        AppEvent::ReplyTo { msg_id, preview } => {
+            window.set_reply_to_id(msg_id);
+            window.set_reply_to_text(preview.into());
+            window.set_editing_id(0);
+        }
+        AppEvent::EditDraft { msg_id, text } => {
+            window.set_editing_id(msg_id);
+            window.set_draft(text.into());
+            window.set_reply_to_id(0);
+        }
+        AppEvent::ComposerModeClear => {
+            window.set_reply_to_id(0);
+            window.set_editing_id(0);
+        }
+        AppEvent::DeleteMessage { index, row } => {
+            let model = window.get_dialogs();
+            if let Some(dialog) = model.row_data(index) {
+                if dialog.messages.row_count() > row {
+                    let _ = dialog.messages.remove_row(row);
+                    model.set_row_data(index, dialog);
+                }
+            }
+        }
         AppEvent::DialogMoved {
             from,
             to,
@@ -421,8 +520,8 @@ mod tests {
     use slint::Model as _;
 
     use super::{
-        avatar, avatar_image, map_dialogs, map_folders, map_messages, map_one_message, should_send,
-        styled_text, AppEvent, DialogInfo, FolderInfo, MessageInfo, UserAction,
+        avatar, avatar_image, id_or_none, map_dialogs, map_folders, map_messages, map_one_message,
+        should_send, styled_text, AppEvent, DialogInfo, FolderInfo, MessageInfo, UserAction,
     };
     use crate::tg::downloader::MediaRef;
     use crate::tg::MediaKind;
@@ -464,7 +563,11 @@ mod tests {
     fn event_and_action_types_are_compiled() {
         let _event = AppEvent::Status("ready".into());
         let _action = UserAction::PickDialog(0);
-        let _action = UserAction::SendText("hello".into());
+        let _action = UserAction::SendText {
+            text: "hello".into(),
+            reply_to: None,
+            edit_id: None,
+        };
         let _action = UserAction::PickFolder(-1);
         let _event = AppEvent::Folders(vec![FolderInfo {
             id: 2,
@@ -506,6 +609,29 @@ mod tests {
         let _event = AppEvent::LightboxClose;
         let _action = UserAction::OpenLightbox(42);
         let _action = UserAction::CloseLightbox;
+        let _action = UserAction::PickAttachment;
+        let _action = UserAction::CopyMessage(42);
+        let _action = UserAction::ReplyMessage(42);
+        let _action = UserAction::DeleteMessage(42);
+        let _action = UserAction::EditMessage(42);
+        let _action = UserAction::CancelComposerMode;
+        let _event = AppEvent::ReplyTo {
+            msg_id: 42,
+            preview: "hello".into(),
+        };
+        let _event = AppEvent::EditDraft {
+            msg_id: 42,
+            text: "hello".into(),
+        };
+        let _event = AppEvent::ComposerModeClear;
+        let _event = AppEvent::DeleteMessage { index: 0, row: 0 };
+    }
+
+    #[test]
+    fn inactive_slint_ids_are_none() {
+        assert_eq!(id_or_none(0), None);
+        assert_eq!(id_or_none(-2), None);
+        assert_eq!(id_or_none(42), Some(42));
     }
 
     #[test]
@@ -779,6 +905,29 @@ mod tests {
         assert!(
             markup.contains("root.close_lightbox();"),
             "lightbox must have a close control"
+        );
+        assert!(
+            markup.contains("ContextMenuArea {"),
+            "bubbles must expose a right-click menu"
+        );
+        for action in ["copy", "reply", "edit", "delete"] {
+            assert!(
+                markup.contains(&format!("root.message_action(\"{action}\", msg.id);")),
+                "context menu must provide {action}"
+            );
+        }
+        assert!(
+            markup.contains("root.pick_attachment();"),
+            "composer must expose the attachment button"
+        );
+        assert!(
+            markup.contains("Reply to "),
+            "reply banner must be visible above the composer"
+        );
+        let widgets = include_str!("../../ui/widgets.slint");
+        assert!(
+            widgets.contains("ev.modifiers.shift"),
+            "Shift+Enter must insert a newline"
         );
         assert!(
             markup.contains("min(msg-body.preferred-width"),

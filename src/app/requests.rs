@@ -9,11 +9,13 @@ use std::sync::{mpsc, Arc};
 use grammers_client::message::Message;
 use tokio::sync::RwLock;
 
+use crate::tg::actions;
 use crate::tg::client::{
     get_history, list_dialogs, list_folders, optimistic_message, send_text as tg_send_text,
 };
 use crate::tg::{downloader, Client, FolderInfo, MessageInfo, PeerId};
 use crate::ui::AppEvent;
+use crate::utils::text_parser;
 
 use super::{
     status_error, AppState, DialogDelta, MediaResult, MessageChange, ALL_FOLDER_ID, DIALOG_LIMIT,
@@ -215,11 +217,15 @@ fn emit_message_change(
     }
 }
 
-/// Send the composer text optimistically, then replace the bubble with the
-/// accepted server message instead of refetching the whole history.
+/// Send, reply to, or edit the message submitted from the composer.
+///
+/// The optimistic bubble is matched to its server copy by `random_id`, so no
+/// history refetch is needed on success.
 pub(super) async fn send_text(
     index: Option<usize>,
     text: &str,
+    reply_to: Option<i32>,
+    edit_id: Option<i32>,
     state: &Arc<RwLock<AppState>>,
     events: &mpsc::Sender<AppEvent>,
 ) {
@@ -246,21 +252,51 @@ pub(super) async fn send_text(
         status_error("no active Telegram session", events);
         return;
     };
-    let _ = events.send(AppEvent::Status("Sending...".into()));
 
+    if let Some(msg_id) = edit_id {
+        let _ = events.send(AppEvent::Status("Editing...".into()));
+        match actions::edit_message(&client, &peer_ref, msg_id, body).await {
+            Ok(()) => {
+                let rich_text = text_parser::format_markdown(body, &[]);
+                if let Some((row, message)) =
+                    state
+                        .write()
+                        .await
+                        .edit_cached(peer, msg_id, body.into(), rich_text)
+                {
+                    let _ = events.send(AppEvent::ReplaceMessage {
+                        index,
+                        row,
+                        message,
+                    });
+                }
+                let _ = events.send(AppEvent::Status("Message edited".into()));
+                let _ = events.send(AppEvent::ComposerModeClear);
+            }
+            Err(err) => status_error(err, events),
+        }
+        return;
+    }
+
+    let _ = events.send(AppEvent::Status("Sending...".into()));
     let random_id = rand::random::<i64>();
     let optimistic = optimistic_message(body, random_id);
     if let Some((delta, change)) = state.write().await.apply_message(peer, &optimistic) {
         emit_message_change(events, index, delta, change);
     }
 
-    match tg_send_text(&client, &peer_ref, body, read_outbox_max_id).await {
+    let result = match reply_to {
+        Some(target) => actions::send_reply(&client, &peer_ref, body, target).await,
+        None => tg_send_text(&client, &peer_ref, body, read_outbox_max_id).await,
+    };
+    match result {
         Ok(mut accepted) => {
             accepted.random_id = random_id;
             if let Some((delta, change)) = state.write().await.apply_message(peer, &accepted) {
                 emit_message_change(events, index, delta, change);
             }
             let _ = events.send(AppEvent::Status("Message sent".into()));
+            let _ = events.send(AppEvent::ComposerModeClear);
         }
         Err(err) => {
             let messages = {
@@ -271,6 +307,172 @@ pub(super) async fn send_text(
             let _ = events.send(AppEvent::History { index, messages });
             status_error(err, events);
         }
+    }
+}
+
+/// Pick a local file with the native dialog and upload it to the open chat.
+pub(super) async fn pick_attachment(
+    state: &Arc<RwLock<AppState>>,
+    events: &mpsc::Sender<AppEvent>,
+) {
+    let selected = {
+        let guard = state.read().await;
+        guard.selected().and_then(|index| {
+            guard
+                .dialog(index)
+                .cloned()
+                .map(|dialog| (index, dialog.peer, dialog.peer.id))
+        })
+    };
+    let Some((index, peer_ref, peer)) = selected else {
+        status_error("select a chat before attaching a file", events);
+        return;
+    };
+    let Some(client) = state.read().await.client() else {
+        status_error("no active Telegram session", events);
+        return;
+    };
+    // File dialogs block: keep them off both the UI thread and the tokio worker.
+    let picked = tokio::task::spawn_blocking(|| {
+        rfd::FileDialog::new()
+            .add_filter("Images", &["png", "jpg", "jpeg", "webp", "gif"])
+            .add_filter("Documents", &["pdf", "txt", "doc", "docx"])
+            .pick_file()
+    })
+    .await;
+    let Some(path) = picked.ok().flatten() else {
+        return;
+    };
+    let _ = events.send(AppEvent::Status("Uploading...".into()));
+    match actions::send_file(&client, &peer_ref, &path).await {
+        Ok(message) => {
+            if let Some((delta, change)) = state.write().await.apply_message(peer, &message) {
+                emit_message_change(events, index, delta, change);
+            }
+            let _ = events.send(AppEvent::Status("Attachment sent".into()));
+        }
+        Err(err) => status_error(err, events),
+    }
+}
+
+/// Copy a message's text to the system clipboard without touching the UI thread.
+pub(super) fn copy_message(
+    msg_id: i32,
+    state: &Arc<RwLock<AppState>>,
+    events: &mpsc::Sender<AppEvent>,
+) {
+    let Some(text) = state
+        .try_read()
+        .ok()
+        .and_then(|guard| {
+            guard
+                .messages()
+                .iter()
+                .find(|message| message.id == msg_id)
+                .map(|message| message.text.clone())
+        })
+        .filter(|text| !text.is_empty())
+    else {
+        let _ = events.send(AppEvent::Status("Nothing to copy".into()));
+        return;
+    };
+    let clipboard_events = events.clone();
+    tokio::spawn(async move {
+        match tokio::task::spawn_blocking(move || {
+            let mut clipboard = arboard::Clipboard::new()?;
+            clipboard.set_text(text)
+        })
+        .await
+        {
+            Ok(Ok(())) => {
+                let _ = clipboard_events.send(AppEvent::Status("Copied".into()));
+            }
+            Ok(Err(err)) => {
+                let _ = clipboard_events.send(AppEvent::Status(format!("Clipboard error: {err}")));
+            }
+            Err(err) => {
+                let _ = clipboard_events.send(AppEvent::Status(format!("Clipboard error: {err}")));
+            }
+        }
+    });
+}
+
+/// Show the reply banner for one cached message.
+pub(super) fn reply_message(
+    msg_id: i32,
+    state: &Arc<RwLock<AppState>>,
+    events: &mpsc::Sender<AppEvent>,
+) {
+    let Some(preview) = state.try_read().ok().and_then(|guard| {
+        guard
+            .messages()
+            .iter()
+            .find(|message| message.id == msg_id)
+            .map(|message| {
+                message
+                    .text
+                    .lines()
+                    .next()
+                    .unwrap_or_default()
+                    .chars()
+                    .take(40)
+                    .collect::<String>()
+            })
+    }) else {
+        return;
+    };
+    let _ = events.send(AppEvent::ReplyTo { msg_id, preview });
+}
+
+/// Load an outgoing message's text into the composer for editing.
+pub(super) fn begin_edit(
+    msg_id: i32,
+    state: &Arc<RwLock<AppState>>,
+    events: &mpsc::Sender<AppEvent>,
+) {
+    let Some(text) = state.try_read().ok().and_then(|guard| {
+        guard
+            .messages()
+            .iter()
+            .find(|message| message.id == msg_id && message.is_outgoing)
+            .map(|message| message.text.clone())
+    }) else {
+        return;
+    };
+    let _ = events.send(AppEvent::EditDraft { msg_id, text });
+}
+
+/// Delete one accepted message on the server and from the local cache.
+pub(super) async fn delete_message(
+    msg_id: i32,
+    state: &Arc<RwLock<AppState>>,
+    events: &mpsc::Sender<AppEvent>,
+) {
+    let selected = {
+        let guard = state.read().await;
+        guard.selected().and_then(|index| {
+            guard.dialog(index).cloned().map(|dialog| {
+                let peer = dialog.peer.id;
+                (index, dialog.peer, peer)
+            })
+        })
+    };
+    let Some((index, peer_ref, peer)) = selected else {
+        return;
+    };
+    let Some(client) = state.read().await.client() else {
+        return;
+    };
+    let _ = events.send(AppEvent::Status("Deleting...".into()));
+    match actions::delete_messages(&client, &peer_ref, &[msg_id]).await {
+        Ok(()) => {
+            let row = state.write().await.remove_message_by_id(peer, msg_id);
+            if let Some(row) = row {
+                let _ = events.send(AppEvent::DeleteMessage { index, row });
+            }
+            let _ = events.send(AppEvent::Status("Message deleted".into()));
+        }
+        Err(err) => status_error(err, events),
     }
 }
 

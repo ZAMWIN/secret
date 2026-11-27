@@ -367,6 +367,40 @@ impl AppState {
             .retain(|m| m.id > 0 || m.random_id != random_id);
     }
 
+    /// Apply a successful edit to the cached bubble.
+    fn edit_cached(
+        &mut self,
+        peer: PeerId,
+        msg_id: i32,
+        text: String,
+        rich_text: String,
+    ) -> Option<(usize, MessageInfo)> {
+        if self.selected_peer != Some(peer) {
+            return None;
+        }
+        let row = self
+            .messages
+            .iter()
+            .position(|message| message.id == msg_id)?;
+        let message = &mut self.messages[row];
+        message.text = text;
+        message.rich_text = rich_text;
+        Some((row, message.clone()))
+    }
+
+    /// Remove one accepted message from the cached chat.
+    fn remove_message_by_id(&mut self, peer: PeerId, msg_id: i32) -> Option<usize> {
+        if self.selected_peer != Some(peer) {
+            return None;
+        }
+        let row = self
+            .messages
+            .iter()
+            .position(|message| message.id == msg_id)?;
+        self.messages.remove(row);
+        Some(row)
+    }
+
     /// Remember the update task so shutdown can abort it.
     fn set_updates_task(&mut self, handle: tokio::task::JoinHandle<()>) {
         self.updates_task = Some(handle);
@@ -526,9 +560,27 @@ async fn drive_login(
                 UserAction::PickDialog(index) => {
                     requests::load_history(index, &state, &events, &media_tx).await;
                 }
-                UserAction::SendText(text) => {
+                UserAction::SendText {
+                    text,
+                    reply_to,
+                    edit_id,
+                } => {
                     let index = state.read().await.selected();
-                    requests::send_text(index, &text, &state, &events).await;
+                    requests::send_text(index, &text, reply_to, edit_id, &state, &events).await;
+                }
+                UserAction::PickAttachment => {
+                    requests::pick_attachment(&state, &events).await;
+                }
+                UserAction::CopyMessage(msg_id) => requests::copy_message(msg_id, &state, &events),
+                UserAction::ReplyMessage(msg_id) => {
+                    requests::reply_message(msg_id, &state, &events);
+                }
+                UserAction::DeleteMessage(msg_id) => {
+                    requests::delete_message(msg_id, &state, &events).await;
+                }
+                UserAction::EditMessage(msg_id) => requests::begin_edit(msg_id, &state, &events),
+                UserAction::CancelComposerMode => {
+                    let _ = events.send(AppEvent::ComposerModeClear);
                 }
                 UserAction::PickFolder(id) => {
                     requests::select_folder(id, &state, &events).await;
@@ -1063,6 +1115,48 @@ mod tests {
             Some(path.as_path())
         );
         assert!(!state.set_media_path(9, &path));
+    }
+
+    #[test]
+    fn editing_updates_only_the_named_bubble() {
+        let mut state = AppState::default();
+        let peer = PeerId::user(1).expect("valid peer");
+        state.set_open(
+            0,
+            peer,
+            vec![
+                message_at("old", true, 3, 0, 0),
+                message_at("keep", false, 4, 0, 0),
+            ],
+        );
+        let (row, edited) = state
+            .edit_cached(peer, 3, "new".into(), "**new**".into())
+            .expect("edited message");
+        assert_eq!(row, 0);
+        assert_eq!(edited.text, "new");
+        assert_eq!(edited.rich_text, "**new**");
+        assert_eq!(state.messages()[1].text, "keep");
+        assert!(state
+            .edit_cached(peer, 99, "x".into(), "x".into())
+            .is_none());
+    }
+
+    #[test]
+    fn deleting_removes_the_named_bubble() {
+        let mut state = AppState::default();
+        let peer = PeerId::user(1).expect("valid peer");
+        state.set_open(
+            0,
+            peer,
+            vec![
+                message_at("one", false, 1, 0, 0),
+                message_at("two", false, 2, 0, 0),
+            ],
+        );
+        assert_eq!(state.remove_message_by_id(peer, 1), Some(0));
+        assert_eq!(state.messages().len(), 1);
+        assert_eq!(state.messages()[0].text, "two");
+        assert_eq!(state.remove_message_by_id(peer, 99), None);
     }
 
     #[test]

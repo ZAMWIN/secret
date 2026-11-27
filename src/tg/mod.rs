@@ -1,6 +1,7 @@
 //! Telegram protocol layer. Owns `grammers-client`. UI must never call
 //! `grammers` directly — only through the high-level `TgClient`.
 
+pub mod actions;
 pub mod auth;
 pub mod auth_session;
 pub mod client;
