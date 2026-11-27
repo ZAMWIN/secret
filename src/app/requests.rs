@@ -77,6 +77,29 @@ fn spawn_download(
     });
 }
 
+/// Index loaded messages in a blocking task, off the UI and tokio workers.
+async fn index_messages(state: &Arc<RwLock<AppState>>, messages: Vec<MessageInfo>) {
+    let index = state.write().await.local_index();
+    tokio::spawn(async move {
+        let _ = tokio::task::spawn_blocking(move || {
+            for message in &messages {
+                if let Err(err) = index.add(message) {
+                    tracing::warn!(error = %err, "local indexing failed");
+                }
+            }
+        })
+        .await;
+    });
+}
+
+/// Drop one message from the offline index after a server-side deletion.
+async fn unindex_message(state: &Arc<RwLock<AppState>>, msg_id: i32) {
+    let index = state.write().await.local_index();
+    tokio::spawn(async move {
+        let _ = tokio::task::spawn_blocking(move || index.remove(msg_id)).await;
+    });
+}
+
 /// Switch to the dialog screen and load its real conversation list.
 pub(super) async fn show_dialogs(state: &Arc<RwLock<AppState>>, events: &mpsc::Sender<AppEvent>) {
     let _ = events.send(AppEvent::Screen(3));
@@ -158,10 +181,12 @@ pub(super) async fn load_history(
         Ok(history) => {
             let count = history.messages.len();
             // Cache and channel each own their snapshot; no shared pointer needed.
-            state
-                .write()
-                .await
-                .set_open(index, dialog.peer.id, history.messages.clone());
+            {
+                let mut guard = state.write().await;
+                guard.set_open(index, dialog.peer.id, history.messages.clone());
+                guard.remember_local(history.messages.iter());
+            }
+            index_messages(state, history.messages.clone()).await;
             let _ = events.send(AppEvent::Selected(index as i32));
             let _ = events.send(AppEvent::History {
                 index,
@@ -271,8 +296,14 @@ pub(super) async fn send_text(
                     let _ = events.send(AppEvent::ReplaceMessage {
                         index,
                         row,
-                        message,
+                        message: message.clone(),
                     });
+                    unindex_message(state, msg_id).await;
+                    state
+                        .write()
+                        .await
+                        .remember_local(std::iter::once(&message));
+                    index_messages(state, vec![message]).await;
                 }
                 let _ = events.send(AppEvent::Status("Message edited".into()));
                 let _ = events.send(AppEvent::ComposerModeClear);
@@ -299,6 +330,11 @@ pub(super) async fn send_text(
             if let Some((delta, change)) = state.write().await.apply_message(peer, &accepted) {
                 emit_message_change(events, index, delta, change);
             }
+            state
+                .write()
+                .await
+                .remember_local(std::iter::once(&accepted));
+            index_messages(state, vec![accepted]).await;
             let _ = events.send(AppEvent::Status("Message sent".into()));
             let _ = events.send(AppEvent::ComposerModeClear);
         }
@@ -477,6 +513,7 @@ pub(super) async fn delete_message(
             let row = state.write().await.remove_message_by_id(peer, msg_id);
             if let Some(row) = row {
                 let _ = events.send(AppEvent::DeleteMessage { index, row });
+                unindex_message(state, msg_id).await;
             }
             let _ = events.send(AppEvent::Status("Message deleted".into()));
         }
@@ -642,6 +679,29 @@ pub(super) async fn local_search(
     let Some(peer) = selected else {
         return;
     };
+
+    // Offline index first: instant results for everything already downloaded.
+    let (index, cached) = {
+        let mut guard = state.write().await;
+        (guard.local_index(), guard.local_messages().to_vec())
+    };
+    if !cached.is_empty() {
+        let indexed_query = query.to_owned();
+        let found = tokio::task::spawn_blocking(move || index.search(&indexed_query, 50)).await;
+        if let Ok(Ok(ids)) = found {
+            if !ids.is_empty() {
+                let results = ids
+                    .into_iter()
+                    .filter_map(|id| cached.iter().find(|message| message.id == id).cloned())
+                    .collect::<Vec<_>>();
+                if !results.is_empty() {
+                    let _ = events.send(AppEvent::ChatSearch(results));
+                    return;
+                }
+            }
+        }
+    }
+
     let Some(client) = state.read().await.client() else {
         return;
     };
@@ -671,7 +731,22 @@ pub(super) async fn handle_live_message(
         return;
     };
     let index = delta.from.unwrap_or(0);
+    let indexing = match &change {
+        MessageChange::Append(snapshot) => Some((snapshot.clone(), false)),
+        MessageChange::Replace { message, .. } => Some((message.clone(), true)),
+        MessageChange::None => None,
+    };
     emit_message_change(events, index, delta, change);
+    if let Some((snapshot, replacing)) = indexing {
+        if replacing {
+            unindex_message(state, snapshot.id).await;
+        }
+        state
+            .write()
+            .await
+            .remember_local(std::iter::once(&snapshot));
+        index_messages(state, vec![snapshot]).await;
+    }
 
     if let (Some(message), Some(cache_dir)) =
         (download.map(|boxed| *boxed), downloader::media_cache_dir())

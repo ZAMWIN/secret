@@ -59,6 +59,8 @@ export component DarkInput inherits Rectangle {
     in property <string> placeholder;
     in property <InputType> input-kind: InputType.text;
     in property <bool> multiline: false;
+    in property <int> focus-request: 0;
+    in property <int> unfocus-request: 0;
     callback edited(string);
     callback accepted(string);
 
@@ -70,7 +72,10 @@ export component DarkInput inherits Rectangle {
 
     // TextInput has no style background, so the field stays transparent and
     // the surrounding Rectangle supplies the Telegram-dark surface.
-    TextInput {
+    changed focus-request => { input.focus(); }
+    changed unfocus-request => { input.clear-focus(); }
+
+    input := TextInput {
         x: 12px;
         y: 8px;
         width: parent.width - 24px;

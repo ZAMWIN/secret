@@ -118,6 +118,12 @@ pub enum AppEvent {
     ChatSearch(Vec<MessageInfo>),
     /// Return the chat feed to the normal history.
     ChatSearchClear,
+    /// Move the Vim navigation cursor.
+    VimCursor(i32),
+    /// Focus the message composer after `i`.
+    FocusComposer,
+    /// Drop keyboard focus after `Esc`.
+    UnfocusComposer,
     /// Move one existing sidebar row, updating only its fields.
     DialogMoved {
         /// Previous index of the row.
@@ -189,6 +195,8 @@ pub enum UserAction {
     LocalSearch(String),
     /// The chat header search box was cleared.
     ClearLocalSearch,
+    /// A Vim navigation key was pressed outside text inputs.
+    VimKey(String),
 }
 
 /// Empty or whitespace-only drafts never become send actions.
@@ -322,6 +330,11 @@ pub fn attach_callbacks(window: &AppWindow, actions: std::sync::mpsc::Sender<Use
     let tx = actions.clone();
     window.on_clear_local_search(move || {
         let _ = tx.send(UserAction::ClearLocalSearch);
+    });
+
+    let tx = actions.clone();
+    window.on_vim_key(move |key| {
+        let _ = tx.send(UserAction::VimKey(key.into()));
     });
 }
 
@@ -494,6 +507,13 @@ pub fn apply_event(window: &slint::Weak<AppWindow>, event: AppEvent) {
         AppEvent::ChatSearchClear => {
             window.set_chat_search_active(false);
             window.set_chat_query("".into());
+        }
+        AppEvent::VimCursor(index) => window.set_vim_cursor(index),
+        AppEvent::FocusComposer => {
+            window.set_focus_request(window.get_focus_request() + 1);
+        }
+        AppEvent::UnfocusComposer => {
+            window.set_unfocus_request(window.get_unfocus_request() + 1);
         }
         AppEvent::History {
             index,
@@ -824,6 +844,10 @@ mod tests {
         let _action = UserAction::LocalSearch("hi".into());
         let _action = UserAction::ClearLocalSearch;
         let _action = UserAction::MarkRead(0);
+        let _action = UserAction::VimKey("j".into());
+        let _event = AppEvent::VimCursor(1);
+        let _event = AppEvent::FocusComposer;
+        let _event = AppEvent::UnfocusComposer;
     }
 
     #[test]
@@ -1186,6 +1210,31 @@ mod tests {
         assert!(
             markup.contains("\"@\" + root.profile-username;"),
             "settings must show the username"
+        );
+        assert!(
+            markup.contains("keys := FocusScope {"),
+            "global key handler must exist"
+        );
+        assert!(
+            markup.contains("root.vim_key(\"j\")"),
+            "j must move the Vim cursor"
+        );
+        assert!(
+            markup.contains("root.vim_key(\"k\")"),
+            "k must move the Vim cursor"
+        );
+        assert!(
+            markup.contains("root.vim_key(\"i\")"),
+            "i must focus the composer"
+        );
+        assert!(
+            markup.contains("root.vim_key(\"escape\")"),
+            "Esc must clear focus and search"
+        );
+        let widgets = include_str!("../../ui/widgets.slint");
+        assert!(
+            widgets.contains("changed focus-request => { input.focus(); }"),
+            "focus request must reach the composer"
         );
         assert!(
             markup.contains("min(msg-body.preferred-width"),

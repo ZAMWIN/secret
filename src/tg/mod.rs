@@ -6,6 +6,7 @@ pub mod auth;
 pub mod auth_session;
 pub mod client;
 pub mod downloader;
+pub mod local_index;
 pub mod search;
 pub mod updates;
 

@@ -12,6 +12,7 @@ use tokio::sync::RwLock;
 mod requests;
 
 use crate::tg::auth::resolve_session_path;
+use crate::tg::local_index::LocalIndex;
 use crate::tg::updates::{self, LiveEvent, RECONNECT_DELAY};
 use crate::tg::{
     downloader, AuthSession, AuthStep, Client, DialogInfo, FolderInfo, MessageInfo, PeerId,
@@ -127,10 +128,29 @@ pub struct AppState {
     search_results: Vec<SearchHit>,
     /// Query that produced [`Self::search_results`], used to debounce edits.
     search_query: String,
+    /// Offline full-text index, created on first use.
+    local_index: Option<Arc<LocalIndex>>,
+    /// Bounded snapshot store backing local index results.
+    local_messages: Vec<MessageInfo>,
+    /// Current row of the j/k navigation cursor.
+    vim_cursor: i32,
     /// The live update task is only spawned once per session.
     updates_started: bool,
     /// Handle kept so the task can be stopped when the window closes.
     updates_task: Option<tokio::task::JoinHandle<()>>,
+}
+
+/// Maximum number of snapshots kept for offline search.
+const LOCAL_MESSAGE_LIMIT: usize = 2_000;
+/// How many messages of the previous chat remain cached after switching away.
+const CACHED_CHAT_TAIL: usize = 50;
+
+/// Move the Vim cursor inside the visible dialog list.
+pub fn vim_move(current: i32, delta: i32, len: usize) -> i32 {
+    if len == 0 {
+        return 0;
+    }
+    (current + delta).clamp(0, len as i32 - 1)
 }
 
 impl AppState {
@@ -245,9 +265,43 @@ impl AppState {
         &self.messages
     }
 
+    /// Keep only the tail of the previous chat's cached bubbles.
+    fn trim_messages(&mut self, keep: usize) {
+        if self.messages.len() > keep {
+            let first = self.messages.len() - keep;
+            self.messages.drain(..first);
+        }
+    }
+
     /// Forget cached bubbles before loading a fresh history.
     fn clear_messages(&mut self) {
-        self.messages.clear();
+        self.trim_messages(CACHED_CHAT_TAIL);
+    }
+
+    /// Share the lazy offline index with blocking search tasks.
+    fn local_index(&mut self) -> Arc<LocalIndex> {
+        self.local_index
+            .get_or_insert_with(|| Arc::new(LocalIndex::new().expect("create local index")))
+            .clone()
+    }
+
+    /// Snapshots backing offline search results.
+    fn local_messages(&self) -> &[MessageInfo] {
+        &self.local_messages
+    }
+
+    /// Remember loaded messages, deduplicated and bounded in memory.
+    fn remember_local<'a>(&mut self, messages: impl IntoIterator<Item = &'a MessageInfo>) {
+        for message in messages {
+            if message.id <= 0 || self.local_messages.iter().any(|m| m.id == message.id) {
+                continue;
+            }
+            self.local_messages.push(message.clone());
+        }
+        if self.local_messages.len() > LOCAL_MESSAGE_LIMIT {
+            let first = self.local_messages.len() - LOCAL_MESSAGE_LIMIT;
+            self.local_messages.drain(..first);
+        }
     }
 
     /// Replace the cached global search results.
@@ -288,7 +342,7 @@ impl AppState {
     fn close_chat(&mut self) {
         self.selected = None;
         self.selected_peer = None;
-        self.messages.clear();
+        self.trim_messages(CACHED_CHAT_TAIL);
     }
 
     /// Record the chat that was just opened and its loaded history.
@@ -596,6 +650,8 @@ async fn drive_login(
                     let _ = events.send(AppEvent::Status("Enter your phone number".into()));
                 }
                 UserAction::PickDialog(index) => {
+                    state.write().await.vim_cursor = index as i32;
+                    let _ = events.send(AppEvent::VimCursor(index as i32));
                     let _ = events.send(AppEvent::SearchCleared);
                     let _ = events.send(AppEvent::ChatSearchClear);
                     requests::load_history(index, &state, &events, &media_tx).await;
@@ -672,6 +728,33 @@ async fn drive_login(
                 UserAction::ClearLocalSearch => {
                     let _ = events.send(AppEvent::ChatSearchClear);
                 }
+                UserAction::VimKey(key) => match key.as_str() {
+                    "j" | "k" => {
+                        let (cursor, len) = {
+                            let guard = state.read().await;
+                            (guard.vim_cursor, guard.visible_dialogs().len())
+                        };
+                        let delta = if key == "j" { 1 } else { -1 };
+                        let next = vim_move(cursor, delta, len);
+                        state.write().await.vim_cursor = next;
+                        let _ = events.send(AppEvent::VimCursor(next));
+                    }
+                    "enter" => {
+                        let index = state.read().await.vim_cursor;
+                        requests::load_history(index as usize, &state, &events, &media_tx).await;
+                    }
+                    "i" => {
+                        let _ = events.send(AppEvent::FocusComposer);
+                    }
+                    "escape" => {
+                        let _ = events.send(AppEvent::ChatSearchClear);
+                        let _ = events.send(AppEvent::SearchCleared);
+                        let _ = events.send(AppEvent::ComposerModeClear);
+                        let _ = events.send(AppEvent::LightboxClose);
+                        let _ = events.send(AppEvent::UnfocusComposer);
+                    }
+                    _ => {}
+                },
                 UserAction::PickFolder(id) => {
                     requests::select_folder(id, &state, &events).await;
                 }
@@ -863,8 +946,8 @@ mod tests {
     use grammers_client::session::types::{PeerAuth, PeerRef};
 
     use super::{
-        status_error, AppState, DialogInfo, FolderInfo, MessageChange, MessageInfo, PeerId,
-        SearchHit, ARCHIVE_FOLDER_ID, UI_POLL_INTERVAL,
+        status_error, vim_move, AppState, DialogInfo, FolderInfo, MessageChange, MessageInfo,
+        PeerId, SearchHit, ARCHIVE_FOLDER_ID, CACHED_CHAT_TAIL, UI_POLL_INTERVAL,
     };
     use crate::tg::downloader::{self, MediaRef};
     use crate::tg::MediaKind;
@@ -940,6 +1023,28 @@ mod tests {
         assert!(!state.updates_started);
         assert!(state.updates_task.is_none());
         assert!(state.session().is_none());
+    }
+
+    #[test]
+    fn vim_cursor_clamps_to_the_visible_list() {
+        assert_eq!(vim_move(0, 1, 3), 1);
+        assert_eq!(vim_move(2, 1, 3), 2);
+        assert_eq!(vim_move(0, -1, 3), 0);
+        assert_eq!(vim_move(5, -1, 3), 2);
+        assert_eq!(vim_move(1, -1, 3), 0);
+        assert_eq!(vim_move(0, 1, 0), 0);
+    }
+
+    #[test]
+    fn switching_chats_keeps_only_the_recent_tail() {
+        let mut state = AppState::default();
+        let messages = (0..120)
+            .map(|id| message_at(&format!("m{id}"), false, id, 0, 0))
+            .collect::<Vec<_>>();
+        state.set_open(0, PeerId::user(1).expect("valid peer"), messages);
+        state.clear_messages();
+        assert_eq!(state.messages().len(), CACHED_CHAT_TAIL);
+        assert_eq!(state.messages().first().expect("tail").text, "m70");
     }
 
     #[test]

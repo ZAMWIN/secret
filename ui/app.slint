@@ -117,6 +117,7 @@ component FolderButton inherits Rectangle {
 }
 
 export component AppWindow inherits Window {
+    forward-focus: keys;
     width: 900px;
     height: 600px;
     title: "tg-rs";
@@ -168,6 +169,10 @@ export component AppWindow inherits Window {
     in-out property <string> profile-name: "";
     in-out property <string> profile-username: "";
     in-out property <image> profile-photo;
+    in-out property <int> vim-cursor: 0;
+    in-out property <int> focus-request: 0;
+    in-out property <int> unfocus-request: 0;
+    callback vim_key(string);
     callback feed_bottom_reached(int);
     callback open_settings();
     callback close_settings();
@@ -178,6 +183,7 @@ export component AppWindow inherits Window {
     callback local_search(string);
     callback clear_local_search();
 
+    keys := FocusScope {
     // Plain parent keeps the lightbox layer out of the main vertical layout.
     Rectangle {
         VerticalLayout {
@@ -320,7 +326,8 @@ export component AppWindow inherits Window {
                         for d[idx] in root.dialogs : Rectangle {
                             height: 64px;
                             background: idx == root.selected ? TelegramTheme.outgoing :
-                                (area.has-hover ? TelegramTheme.hover : TelegramTheme.sidebar);
+                                (idx == root.vim-cursor ? TelegramTheme.hover :
+                                (area.has-hover ? TelegramTheme.hover : TelegramTheme.sidebar));
                             HorizontalLayout {
                                 padding: 10px;
                                 spacing: 10px;
@@ -601,6 +608,8 @@ export component AppWindow inherits Window {
                             value <=> root.draft;
                             placeholder: root.editing-id > 0 ? "Edit message" : "Message";
                             multiline: true;
+                            focus-request: root.focus-request;
+                            unfocus-request: root.unfocus-request;
                             accepted(text) => { root.send_message(text, root.reply-to-id, root.editing-id); }
                         }
                         GhostButton {
@@ -712,4 +721,26 @@ export component AppWindow inherits Window {
         }
     }
 
+        // Vim keys are handled here; focused TextInputs consume their own keys.
+        key-pressed(ev) => {
+            if ev.text == "j" && !ev.modifiers.control && !ev.modifiers.meta {
+                root.vim_key("j");
+                accept
+            } else if ev.text == "k" && !ev.modifiers.control && !ev.modifiers.meta {
+                root.vim_key("k");
+                accept
+            } else if ev.text == "i" && !ev.modifiers.control && !ev.modifiers.meta {
+                root.vim_key("i");
+                accept
+            } else if ev.text == "\n" || ev.text == Key.Return {
+                root.vim_key("enter");
+                accept
+            } else if ev.text == Key.Escape {
+                root.vim_key("escape");
+                accept
+            } else {
+                reject
+            }
+        }
+    }
 }
