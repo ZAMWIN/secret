@@ -25,6 +25,8 @@ pub enum AppEvent {
     Dialogs(Vec<DialogInfo>),
     /// Append the next page of dialogs without rebuilding existing bubbles.
     DialogsAppend(Vec<DialogInfo>),
+    /// Display the loading state while populating the first page.
+    DialogsPageStarted,
     /// Release the sidebar's page request and indicate whether the cursor has more.
     DialogsPageFinished(bool),
     /// Replace the sidebar buttons with the user's chat filters.
@@ -433,6 +435,7 @@ pub fn apply_event(window: &slint::Weak<AppWindow>, event: AppEvent) {
                 let _ = model.push_row(map_dialog(item));
             }
         }
+        AppEvent::DialogsPageStarted => window.set_dialogs_loading(true),
         AppEvent::DialogsPageFinished(more) => {
             window.set_has_more_dialogs(more);
             window.set_dialogs_loading(false);
@@ -740,7 +743,7 @@ pub fn map_one_message(message: &MessageInfo) -> ChatMessage {
             .is_some_and(|media| media.kind == MediaKind::Sticker),
         rich_text: styled_text(message),
         is_outgoing: message.is_outgoing,
-        time: message.date_label.as_str().into(),
+        time: date_format::format_time(message.date).into(),
         is_read: message.is_read,
         day: "".into(),
         day_key: date_format::format_day_separator(message.date).into(),
@@ -847,6 +850,7 @@ mod tests {
     };
     use crate::tg::downloader::MediaRef;
     use crate::tg::MediaKind;
+    use crate::utils::date_format;
 
     fn dialog(title: &str, unread: i32, preview: &str) -> DialogInfo {
         DialogInfo {
@@ -1182,7 +1186,7 @@ mod tests {
         let last = updated.messages.row_data(1).expect("live bubble");
         assert_eq!(last.text.as_str(), "from phone");
         assert!(!last.is_outgoing);
-        assert_eq!(last.time.as_str(), "12:34");
+        assert_eq!(last.time.as_str(), date_format::format_time(incoming.date));
         assert_eq!(updated.preview.as_str(), "from phone");
     }
 
@@ -1242,11 +1246,11 @@ mod tests {
         let first = model.row_data(0).unwrap();
         assert_eq!(first.text.as_str(), "hi");
         assert!(!first.is_outgoing);
-        assert_eq!(first.time.as_str(), "12:34");
+        assert_eq!(first.time.as_str(), date_format::format_time(0));
         let second = model.row_data(1).unwrap();
         assert_eq!(second.text.as_str(), "[Sticker]");
         assert!(second.is_outgoing);
-        assert_eq!(second.time.as_str(), "12:34");
+        assert_eq!(second.time.as_str(), date_format::format_time(3_661));
         assert!(second.is_read);
     }
 
@@ -1425,7 +1429,7 @@ mod tests {
     fn slint_feed_stretches_and_composer_stays_at_bottom() {
         let markup = include_str!("../../ui/app.slint").replace("\r\n", "\n");
         assert!(
-            markup.contains("horizontal-stretch: 1;\n                        vertical-stretch: 1;\n                        if root.chat-search-active"),
+            markup.contains("horizontal-stretch: 1;\n                        vertical-stretch: 1;\n                        if root.selected < 0"),
             "the message feed must take the remaining height"
         );
         assert!(
@@ -1455,8 +1459,9 @@ mod tests {
     #[test]
     fn slint_sidebar_has_folders_and_archive_entry() {
         let markup = include_str!("../../ui/app.slint");
+        let rail = include_str!("../../ui/rail.slint");
         assert!(
-            markup.contains("for f in root.folders : FolderButton {"),
+            rail.contains("for f in root.folders : RailButton {"),
             "folder buttons must come from the dynamic model"
         );
         assert!(
@@ -1464,10 +1469,9 @@ mod tests {
             "folder clicks must carry a real filter id"
         );
         assert!(
-            markup.contains("root.pick_folder(-1)"),
-            "archive stays a separate bottom button"
+            rail.contains("root.choose(-1)"),
+            "archive stays a separate rail button"
         );
-        assert!(markup.contains("Archived chats"), "archive row must exist");
         assert!(markup.contains("d.is-pinned"), "pin indicator must exist");
         assert!(
             markup.contains("photo: d.photo"),
@@ -1488,10 +1492,28 @@ mod tests {
     }
 
     #[test]
-    fn bubble_uses_the_local_date_label_from_the_protocol_layer() {
-        let model = map_messages(&[message("hi", false, 3_661, true)]);
+    fn old_bubble_uses_local_clock_even_when_its_preview_has_a_relative_date() {
+        let mut old = message("hi", false, 1_700_000_000, true);
+        old.date_label = "14.11.23".into();
+        let model = map_messages(&[old]);
         let bubble = model.row_data(0).expect("bubble");
-        assert_eq!(bubble.time.as_str(), "12:34");
+        assert_eq!(
+            bubble.time.as_str(),
+            date_format::format_time(1_700_000_000)
+        );
+    }
+
+    #[test]
+    fn rail_uses_monochrome_images_and_keeps_navigation_routes() {
+        let rail = include_str!("../../ui/rail.slint");
+        for icon in ["chats", "archive", "folder", "settings"] {
+            assert!(rail.contains(&format!("@image-url(\"icons/{icon}.svg\")")));
+        }
+        assert!(rail.contains("colorize:"));
+        assert!(rail.contains("root.choose(0)"));
+        assert!(rail.contains("root.choose(-1)"));
+        assert!(rail.contains("root.choose(f.id)"));
+        assert!(rail.contains("root.open-settings()"));
     }
 
     #[test]

@@ -1,0 +1,84 @@
+// Folder and settings navigation, with original monochrome SVG icons.
+import { TelegramTheme } from "theme.slint";
+import { ScrollView } from "std-widgets.slint";
+
+export struct FolderItem { id: int, title: string }
+
+component RailButton inherits Rectangle {
+    in property <image> icon;
+    in property <string> label;
+    callback clicked;
+
+    height: TelegramTheme.rail-row-height;
+    background: touch.has-hover ? TelegramTheme.hover : transparent;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+
+    VerticalLayout {
+        padding: 4px;
+        alignment: center;
+        spacing: 4px;
+        Image {
+            source: root.icon;
+            colorize: TelegramTheme.accent;
+            height: 20px;
+            image-fit: contain;
+        }
+        Text {
+            text: root.label;
+            color: TelegramTheme.secondary;
+            font-size: 10px * TelegramTheme.font-scale;
+            horizontal-alignment: center;
+            overflow: elide;
+        }
+    }
+
+    touch := TouchArea {
+        width: 100%;
+        height: 100%;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component FolderRail inherits Rectangle {
+    in property <[FolderItem]> folders;
+    callback choose(int);
+    callback open-settings;
+
+    width: TelegramTheme.rail-width;
+    background: TelegramTheme.sidebar;
+    VerticalLayout {
+        RailButton {
+            icon: @image-url("icons/chats.svg");
+            label: "Chats";
+            clicked => { root.choose(0); }
+        }
+        RailButton {
+            icon: @image-url("icons/archive.svg");
+            label: "Archive";
+            clicked => { root.choose(-1); }
+        }
+        ScrollView {
+            vertical-stretch: 1;
+            horizontal-scrollbar-policy: always-off;
+            content-width: self.visible-width;
+            VerticalLayout {
+                width: parent.width;
+                alignment: start;
+                for f in root.folders : RailButton {
+                    visible: f.id != 0 && f.id != -1;
+                    icon: @image-url("icons/folder.svg");
+                    label: f.title;
+                    clicked => { root.choose(f.id); }
+                }
+            }
+        }
+        RailButton {
+            icon: @image-url("icons/settings.svg");
+            label: "Settings";
+            clicked => { root.open-settings(); }
+        }
+    }
+}

@@ -143,6 +143,7 @@ pub(super) async fn show_dialogs(
         return;
     };
 
+    let _ = events.send(AppEvent::DialogsPageStarted);
     let mut iter = new_dialog_iter(&client);
     let (dialogs_result, folders_result) = tokio::join!(
         list_dialogs(&client, &mut iter, DIALOG_LIMIT),
@@ -187,7 +188,10 @@ pub(super) async fn show_dialogs(
             let suffix = if exhausted { "" } else { " (scroll for more)" };
             let _ = events.send(AppEvent::Status(format!("Loaded {count} dialogs{suffix}")));
         }
-        Err(err) => status_error(err, events),
+        Err(err) => {
+            let _ = events.send(AppEvent::DialogsPageFinished(false));
+            status_error(err, events);
+        }
     }
 }
 
