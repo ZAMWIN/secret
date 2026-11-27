@@ -27,6 +27,10 @@ pub struct DialogInfo {
     pub read_outbox_max_id: i32,
     /// Small profile photo bytes, or `None` when no photo could be loaded.
     pub photo: Option<Vec<u8>>,
+    /// Whether Telegram marks this conversation as pinned.
+    pub is_pinned: bool,
+    /// Whether this conversation lives in the archive folder (`folder_id = 1`).
+    pub is_archived: bool,
 }
 
 /// A single message as shown in the chat pane.
@@ -45,25 +49,46 @@ pub struct MessageInfo {
 /// Fetch up to `limit` dialogs, most recently active first.
 pub async fn list_dialogs(client: &Client, limit: usize) -> Result<Vec<DialogInfo>> {
     let mut dialogs = client.iter_dialogs().limit(limit);
-    let mut result = Vec::new();
+    let mut result: Vec<(DialogInfo, i32)> = Vec::new();
 
     while let Some(dialog) = dialogs.next().await.context("fetch dialogs")? {
+        // A `dialogFolder` is a folder placeholder, not a conversation.
+        if matches!(dialog.raw, tl::enums::Dialog::Folder(_)) {
+            continue;
+        }
         let peer = dialog.peer().clone();
-        result.push(DialogInfo {
-            title: peer.name().unwrap_or_default().to_owned(),
-            unread_count: unread_count(&dialog.raw),
-            preview: dialog
-                .last_message
-                .as_ref()
-                .map(message_text)
-                .unwrap_or_default(),
-            peer: dialog.peer_ref(),
-            read_outbox_max_id: read_outbox_max_id(&dialog.raw),
-            photo: load_avatar(client, &peer, peer.id()).await,
-        });
+        let last_date = dialog
+            .last_message
+            .as_ref()
+            .map(date_timestamp)
+            .unwrap_or_default();
+        result.push((
+            DialogInfo {
+                title: peer.name().unwrap_or_default().to_owned(),
+                unread_count: unread_count(&dialog.raw),
+                preview: dialog
+                    .last_message
+                    .as_ref()
+                    .map(message_text)
+                    .unwrap_or_default(),
+                peer: dialog.peer_ref(),
+                read_outbox_max_id: read_outbox_max_id(&dialog.raw),
+                photo: load_avatar(client, &peer, peer.id()).await,
+                is_pinned: is_pinned(&dialog.raw),
+                is_archived: is_archived(&dialog.raw),
+            },
+            last_date,
+        ));
     }
 
-    Ok(result)
+    // Pinned chats first; within each group, newest conversation first.
+    result.sort_by(|a, b| {
+        b.0.is_pinned
+            .cmp(&a.0.is_pinned)
+            .then_with(|| b.1.cmp(&a.1))
+    });
+
+    Ok(result.into_iter().map(|(dialog, _)| dialog).collect())
 }
 
 /// Path of the small cached avatar for `id`, under the app data directory.
@@ -139,6 +164,24 @@ fn unread_count(raw: &tl::enums::Dialog) -> i32 {
     }
 }
 
+/// Pinned flag from the raw dialog entry.
+fn is_pinned(raw: &tl::enums::Dialog) -> bool {
+    match raw {
+        tl::enums::Dialog::Dialog(dialog) => dialog.pinned,
+        tl::enums::Dialog::Folder(folder) => folder.pinned,
+        tl::enums::Dialog::Community(_) => false,
+    }
+}
+
+/// Archive membership: Telegram uses `folder_id = 1` for archived chats.
+fn is_archived(raw: &tl::enums::Dialog) -> bool {
+    match raw {
+        tl::enums::Dialog::Dialog(dialog) => dialog.folder_id == Some(1),
+        tl::enums::Dialog::Folder(_) => true,
+        tl::enums::Dialog::Community(_) => false,
+    }
+}
+
 /// Read-to marker for outgoing messages in this conversation.
 fn read_outbox_max_id(raw: &tl::enums::Dialog) -> i32 {
     match raw {
@@ -211,13 +254,13 @@ mod tests {
     use grammers_client::tl;
 
     use super::{
-        avatar_file, display_text, media_label, outgoing_is_read, read_outbox_max_id,
-        unread_count, MediaLabel,
+        avatar_file, display_text, is_archived, is_pinned, media_label, outgoing_is_read,
+        read_outbox_max_id, unread_count, MediaLabel,
     };
 
-    fn raw_dialog(unread: i32, read_outbox: i32) -> tl::enums::Dialog {
+    fn raw_dialog(unread: i32, read_outbox: i32, pinned: bool, folder: Option<i32>) -> tl::enums::Dialog {
         tl::enums::Dialog::Dialog(tl::types::Dialog {
-            pinned: false,
+            pinned,
             unread_mark: false,
             view_forum_as_messages: false,
             peer: tl::enums::Peer::User(tl::types::PeerUser { user_id: 1 }),
@@ -245,7 +288,7 @@ mod tests {
             ),
             pts: None,
             draft: None,
-            folder_id: None,
+            folder_id: folder,
             ttl_period: None,
         })
     }
@@ -270,7 +313,7 @@ mod tests {
 
     #[test]
     fn dialog_counters_come_from_the_raw_dialog() {
-        let raw = raw_dialog(2, 9);
+        let raw = raw_dialog(2, 9, false, None);
         assert_eq!(unread_count(&raw), 2);
         assert_eq!(read_outbox_max_id(&raw), 9);
     }
@@ -280,6 +323,14 @@ mod tests {
         let path = avatar_file(PeerId::user(1).expect("valid user id")).expect("avatar path");
         assert_eq!(path.file_name(), Some(OsStr::new("1.jpg")));
         assert!(path.parent().expect("parent").ends_with("avatars"));
+    }
+
+    #[test]
+    fn pinned_and_archived_flags_come_from_the_dialog() {
+        assert!(is_pinned(&raw_dialog(0, 0, true, None)));
+        assert!(!is_pinned(&raw_dialog(0, 0, false, None)));
+        assert!(is_archived(&raw_dialog(0, 0, false, Some(1))));
+        assert!(!is_archived(&raw_dialog(0, 0, false, None)));
     }
 
     #[test]

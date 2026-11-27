@@ -130,9 +130,15 @@ impl AppState {
         if open_chat {
             self.messages.push(message.clone());
         }
-        if from > 0 {
+        // Keep pinned chats above the freshly active one.
+        let insert_at = if self.dialogs[from].is_pinned {
+            0
+        } else {
+            self.dialogs.iter().take_while(|d| d.is_pinned).count()
+        };
+        if from != insert_at {
             let dialog = self.dialogs.remove(from);
-            self.dialogs.insert(0, dialog);
+            self.dialogs.insert(insert_at.min(self.dialogs.len()), dialog);
         }
         let old_selected = self.selected;
         let selected = self.selected_peer.and_then(|peer| {
@@ -447,6 +453,8 @@ mod tests {
             },
             read_outbox_max_id: 0,
             photo: None,
+            is_pinned: false,
+            is_archived: false,
         }
     }
 
@@ -498,6 +506,20 @@ mod tests {
         assert_eq!(state.dialogs[0].title, "Bob");
         assert_eq!(state.dialogs[0].unread_count, 1);
         assert_eq!(state.dialogs[0].preview, "from phone");
+    }
+
+    #[test]
+    fn live_message_stays_below_pinned_chats() {
+        let mut state = AppState::default();
+        state.set_dialogs(vec![dialog(1, "Pinned"), dialog(2, "Bob")]);
+        state.dialogs[0].is_pinned = true;
+
+        state
+            .apply_live_message(PeerId::user(2).unwrap(), &message("hi", false))
+            .expect("cached dialog");
+
+        assert_eq!(state.dialogs[0].title, "Pinned");
+        assert_eq!(state.dialogs[1].title, "Bob");
     }
 
     #[test]

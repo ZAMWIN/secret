@@ -169,6 +169,7 @@ pub fn map_dialogs(items: &[DialogInfo]) -> ModelRc<DialogItem> {
             preview: dialog.preview.as_str().into(),
             avatar: avatar(&dialog.title).into(),
             photo: avatar_image(dialog.photo.as_deref()),
+            is_pinned: dialog.is_pinned,
             messages: ModelRc::new(VecModel::from(Vec::<ChatMessage>::new())),
         })
         .collect::<Vec<_>>();
@@ -248,6 +249,8 @@ mod tests {
             },
             read_outbox_max_id: 0,
             photo: None,
+            is_pinned: false,
+            is_archived: false,
         }
     }
 
