@@ -253,16 +253,16 @@ pub async fn get_history(
 ///
 /// Used both by history requests and by the live update stream.
 pub fn message_info(message: &Message, read_outbox_max_id: i32) -> MessageInfo {
-    message_snapshot(
-        message_text(message),
-        message.text(),
-        message_entities(message),
-        downloader::message_media_ref(message),
-        message.id(),
-        date_timestamp(message),
-        message.outgoing(),
-        message_is_read(message, read_outbox_max_id),
-    )
+    message_snapshot(SnapshotParts {
+        text: message_text(message),
+        caption: message.text(),
+        entities: message_entities(message),
+        media: downloader::message_media_ref(message),
+        id: message.id(),
+        date: date_timestamp(message),
+        is_outgoing: message.outgoing(),
+        is_read: message_is_read(message, read_outbox_max_id),
+    })
 }
 
 /// Entities carried by the raw TL message, or an empty slice.
@@ -273,17 +273,30 @@ fn message_entities(message: &Message) -> &[tl::enums::MessageEntity] {
     }
 }
 
-/// Build the display snapshot, applying both ports at the protocol boundary.
-fn message_snapshot(
+/// Inputs needed to build one message snapshot.
+struct SnapshotParts<'a> {
     text: String,
-    caption: &str,
-    entities: &[tl::enums::MessageEntity],
+    caption: &'a str,
+    entities: &'a [tl::enums::MessageEntity],
     media: Option<MediaRef>,
     id: i32,
     date: i32,
     is_outgoing: bool,
     is_read: bool,
-) -> MessageInfo {
+}
+
+/// Build the display snapshot, applying both ports at the protocol boundary.
+fn message_snapshot(parts: SnapshotParts<'_>) -> MessageInfo {
+    let SnapshotParts {
+        text,
+        caption,
+        entities,
+        media,
+        id,
+        date,
+        is_outgoing,
+        is_read,
+    } = parts;
     let media_path = media.as_ref().and_then(|reference| {
         downloader::media_cache_dir()
             .and_then(|dir| downloader::cached_media_path(&dir, reference.file_id, reference.kind))
@@ -447,7 +460,7 @@ mod tests {
     use super::{
         avatar_file, display_text, is_archived, is_pinned, media_label, message_snapshot,
         optimistic_message, outgoing_is_read, parse_filters, read_outbox_max_id, unread_count,
-        MediaLabel,
+        MediaLabel, SnapshotParts,
     };
 
     fn raw_dialog(
@@ -544,16 +557,16 @@ mod tests {
             length: 4,
         }
         .into();
-        let snapshot = message_snapshot(
-            "bold text".into(),
-            "bold text",
-            &[entity],
-            None,
-            7,
-            1,
-            false,
-            true,
-        );
+        let snapshot = message_snapshot(SnapshotParts {
+            text: "bold text".into(),
+            caption: "bold text",
+            entities: &[entity],
+            media: None,
+            id: 7,
+            date: 1,
+            is_outgoing: false,
+            is_read: true,
+        });
         assert_eq!(snapshot.text, "bold text");
         assert_eq!(snapshot.rich_text, "**bold** text");
         assert_eq!(snapshot.id, 7);

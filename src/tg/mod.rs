@@ -12,7 +12,7 @@ pub use grammers_client::Client;
 
 pub use auth_session::{AuthSession, AuthStep};
 pub use client::{DialogInfo, FolderInfo, MessageInfo};
-pub use downloader::{MediaKind, MediaRef};
+pub use downloader::MediaKind;
 
 #[cfg(test)]
 mod tests {

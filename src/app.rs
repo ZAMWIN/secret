@@ -46,6 +46,16 @@ struct WorkerContext {
     session_path: PathBuf,
 }
 
+/// Channels shared between the UI thread and the tokio worker.
+struct WorkerChannels {
+    actions: mpsc::Receiver<UserAction>,
+    live: mpsc::Receiver<LiveEvent>,
+    media: mpsc::Receiver<(i32, PathBuf)>,
+    live_tx: mpsc::Sender<LiveEvent>,
+    events: mpsc::Sender<AppEvent>,
+    media_tx: mpsc::Sender<(i32, PathBuf)>,
+}
+
 /// Minimal UI delta produced by one live message.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DialogDelta {
@@ -392,18 +402,15 @@ pub async fn run(api_id: i32, api_hash: &str) -> Result<()> {
     let shutdown_state = Arc::clone(&state);
     let worker_state = Arc::clone(&state);
     let worker = tokio::spawn(async move {
-        if let Err(err) = drive_login(
-            ctx,
-            action_rx,
-            live_rx,
-            media_rx,
+        let channels = WorkerChannels {
+            actions: action_rx,
+            live: live_rx,
+            media: media_rx,
             live_tx,
-            event_tx,
+            events: event_tx,
             media_tx,
-            worker_state,
-        )
-        .await
-        {
+        };
+        if let Err(err) = drive_login(ctx, channels, worker_state).await {
             tracing::error!(error = %err, "gui login task failed");
         }
     });
@@ -419,14 +426,17 @@ pub async fn run(api_id: i32, api_hash: &str) -> Result<()> {
 /// Connect, restore an existing session when possible, then consume UI actions.
 async fn drive_login(
     ctx: WorkerContext,
-    actions: mpsc::Receiver<UserAction>,
-    live: mpsc::Receiver<LiveEvent>,
-    media: mpsc::Receiver<(i32, PathBuf)>,
-    live_tx: mpsc::Sender<LiveEvent>,
-    events: mpsc::Sender<AppEvent>,
-    media_tx: mpsc::Sender<(i32, PathBuf)>,
+    channels: WorkerChannels,
     state: Arc<RwLock<AppState>>,
 ) -> Result<()> {
+    let WorkerChannels {
+        actions,
+        live,
+        media,
+        live_tx,
+        events,
+        media_tx,
+    } = channels;
     let status = if ctx.session_path.is_file() {
         "Restoring session..."
     } else {
@@ -664,7 +674,8 @@ mod tests {
         status_error, AppState, DialogInfo, FolderInfo, MessageChange, MessageInfo, PeerId,
         ARCHIVE_FOLDER_ID, UI_POLL_INTERVAL,
     };
-    use crate::tg::{MediaKind, MediaRef};
+    use crate::tg::downloader::MediaRef;
+    use crate::tg::MediaKind;
     use crate::ui::AppEvent;
 
     fn dialog(id: i64, title: &str) -> DialogInfo {

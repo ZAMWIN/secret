@@ -239,7 +239,7 @@ pub(super) async fn send_text(
 pub(super) async fn handle_live_message(
     peer: PeerId,
     message: MessageInfo,
-    download: Option<Message>,
+    download: Option<Box<Message>>,
     state: &Arc<RwLock<AppState>>,
     events: &mpsc::Sender<AppEvent>,
     media: &mpsc::Sender<(i32, PathBuf)>,
@@ -252,7 +252,9 @@ pub(super) async fn handle_live_message(
     let index = delta.from.unwrap_or(0);
     emit_message_change(events, index, delta, change);
 
-    if let (Some(message), Some(cache_dir)) = (download, downloader::media_cache_dir()) {
+    if let (Some(message), Some(cache_dir)) =
+        (download.map(|boxed| *boxed), downloader::media_cache_dir())
+    {
         let client = state.read().await.client();
         if let Some(client) = client {
             spawn_download(client, message, cache_dir, media.clone());

@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use slint::{Model as _, ModelRc, VecModel};
 
-use crate::tg::{DialogInfo, FolderInfo, MessageInfo};
+use crate::tg::{DialogInfo, FolderInfo, MediaKind, MessageInfo};
 
 slint::include_modules!();
 
@@ -264,10 +264,27 @@ pub fn map_messages(items: &[MessageInfo]) -> ModelRc<ChatMessage> {
 
 /// Map one protocol message into a Slint chat bubble.
 pub fn map_one_message(message: &MessageInfo) -> ChatMessage {
+    let image_path = message
+        .media_path
+        .as_ref()
+        .map_or_else(String::new, |path| path.to_string_lossy().into_owned());
+    let image = message
+        .media_path
+        .as_deref()
+        .filter(|path| path.is_file())
+        .map_or_else(slint::Image::default, |path| {
+            slint::Image::load_from_path(path).unwrap_or_default()
+        });
     ChatMessage {
         id: message.id,
         text: message.text.as_str().into(),
-        image_path: "".into(),
+        image_path: image_path.into(),
+        image,
+        has_media: message.media.is_some(),
+        is_sticker: message
+            .media
+            .as_ref()
+            .is_some_and(|media| media.kind == MediaKind::Sticker),
         rich_text: styled_text(message),
         is_outgoing: message.is_outgoing,
         time: message.date_label.as_str().into(),
@@ -318,6 +335,8 @@ mod tests {
         avatar, avatar_image, map_dialogs, map_folders, map_messages, map_one_message, should_send,
         styled_text, AppEvent, DialogInfo, FolderInfo, MessageInfo, UserAction,
     };
+    use crate::tg::downloader::MediaRef;
+    use crate::tg::MediaKind;
 
     fn dialog(title: &str, unread: i32, preview: &str) -> DialogInfo {
         DialogInfo {
@@ -437,6 +456,30 @@ mod tests {
         assert_eq!(model.row_data(0).unwrap().title.as_str(), "All chats");
         assert_eq!(model.row_data(1).unwrap().id, 2);
         assert_eq!(model.row_data(1).unwrap().title.as_str(), "Work");
+    }
+
+    #[test]
+    fn media_mapping_sets_image_path_and_sticker_flag() {
+        let mut photo = message("photo", false, 0, true);
+        photo.media = Some(MediaRef {
+            file_id: 1,
+            kind: MediaKind::Photo,
+        });
+        photo.media_path = Some(std::path::PathBuf::from("cache/1.jpg"));
+        let bubble = map_one_message(&photo);
+        assert_eq!(bubble.image_path.as_str(), "cache/1.jpg");
+        assert!(bubble.has_media);
+        assert!(!bubble.is_sticker);
+
+        let mut sticker = message("sticker", false, 0, true);
+        sticker.media = Some(MediaRef {
+            file_id: 2,
+            kind: MediaKind::Sticker,
+        });
+        let bubble = map_one_message(&sticker);
+        assert_eq!(bubble.image_path.as_str(), "");
+        assert!(bubble.has_media);
+        assert!(bubble.is_sticker);
     }
 
     #[test]
@@ -562,6 +605,18 @@ mod tests {
         assert!(
             markup.contains("text: msg.rich-text;"),
             "entity markup must reach the bubble"
+        );
+        assert!(
+            markup.contains("source: msg.image;"),
+            "downloaded image must reach the bubble"
+        );
+        assert!(
+            markup.contains("Loading..."),
+            "pending media needs a placeholder"
+        );
+        assert!(
+            markup.contains("msg.is-sticker ? 120px"),
+            "stickers must render smaller than photos"
         );
         assert!(
             markup.contains("min(msg-body.preferred-width"),

@@ -32,7 +32,7 @@ pub enum LiveEvent {
         /// Plain message snapshot for the UI.
         message: MessageInfo,
         /// Opaque grammers message kept for a background media download.
-        download: Option<Message>,
+        download: Option<Box<Message>>,
     },
     /// Dialog order or unread counters may have changed.
     DialogsChanged,
@@ -49,7 +49,7 @@ pub fn classify(update: Update) -> Option<LiveEvent> {
         Update::NewMessage(message) => {
             let info = message_info(&message, 0);
             let download = (info.media.is_some() && info.media_path.is_none())
-                .then(|| message.clone().into_inner());
+                .then(|| Box::new(message.clone().into_inner()));
             Some(LiveEvent::NewMessage {
                 peer: message.peer_id(),
                 message: info,

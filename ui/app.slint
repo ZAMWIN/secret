@@ -7,6 +7,9 @@ export struct ChatMessage {
     id: int,
     text: string,
     image-path: string,
+    image: image,
+    has-media: bool,
+    is-sticker: bool,
     rich-text: styled-text,
     is-outgoing: bool,
     time: string,
@@ -320,8 +323,10 @@ export component AppWindow inherits Window {
                                     spacing: 4px;
                                     Rectangle { horizontal-stretch: msg.is-outgoing ? 1 : 0; }
                                     Rectangle {
-                                        // Grow with the text, but never wider than 70% of the chat pane.
-                                        width: min(msg-body.preferred-width + 24px, parent.width * 0.7);
+                                        // Grow with the text or image, but never wider than 70% of the pane.
+                                        width: msg.has-media
+                                            ? min(msg.is-sticker ? 144px : 324px, parent.width * 0.7)
+                                            : min(msg-body.preferred-width + 24px, parent.width * 0.7);
                                         min-height: 36px;
                                         horizontal-stretch: 0;
                                         background: msg.is-outgoing ? TelegramTheme.outgoing : TelegramTheme.incoming;
@@ -332,6 +337,17 @@ export component AppWindow inherits Window {
                                         VerticalLayout {
                                             padding: 8px;
                                             spacing: 4px;
+                                            if msg.has-media && msg.image-path == "" : Text {
+                                                text: "Loading...";
+                                                color: TelegramTheme.secondary;
+                                                font-size: 12px;
+                                            }
+                                            if msg.has-media && msg.image-path != "" : Image {
+                                                source: msg.image;
+                                                width: msg.is-sticker ? 120px : min(msg.image.width * 1px, 300px);
+                                                height: msg.is-sticker ? 120px : min(msg.image.height * 1px, 300px);
+                                                image-fit: contain;
+                                            }
                                             msg-body := StyledText {
                                                 text: msg.rich-text;
                                                 default-color: TelegramTheme.text;
