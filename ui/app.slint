@@ -5,6 +5,7 @@ import { Avatar, DarkInput, GhostButton, PrimaryButton } from "widgets.slint";
 
 export struct ChatMessage {
     text: string,
+    rich-text: styled-text,
     is-outgoing: bool,
     time: string,
     is-read: bool,
@@ -14,6 +15,7 @@ export struct DialogItem {
     title: string,
     unread: int,
     preview: string,
+    date: string,
     avatar: string,
     photo: image,
     is-pinned: bool,
@@ -254,6 +256,11 @@ export component AppWindow inherits Window {
                                         font-size: 12px;
                                     }
                                 }
+                                Text {
+                                    text: d.date;
+                                    color: TelegramTheme.secondary;
+                                    font-size: 10px;
+                                }
                                 if d.unread > 0 : Rectangle {
                                     width: 24px;
                                     height: 24px;
@@ -331,11 +338,12 @@ export component AppWindow inherits Window {
                                         VerticalLayout {
                                             padding: 8px;
                                             spacing: 4px;
-                                            msg-body := Text {
-                                                text: msg.text;
-                                                wrap: word-wrap;
-                                                color: TelegramTheme.text;
-                                                font-size: 14px;
+                                            msg-body := StyledText {
+                                                text: msg.rich-text;
+                                                default-color: TelegramTheme.text;
+                                                default-font-size: 14px;
+                                                link-color: TelegramTheme.accent;
+                                                selectable: true;
                                             }
                                             HorizontalLayout {
                                                 spacing: 6px;

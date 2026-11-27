@@ -177,6 +177,7 @@ pub fn map_dialogs(items: &[DialogInfo]) -> ModelRc<DialogItem> {
             title: dialog.title.as_str().into(),
             unread: dialog.unread_count,
             preview: dialog.preview.as_str().into(),
+            date: dialog.date.as_str().into(),
             avatar: avatar(&dialog.title).into(),
             photo: avatar_image(dialog.photo.as_deref()),
             is_pinned: dialog.is_pinned,
@@ -196,21 +197,20 @@ pub fn map_messages(items: &[MessageInfo]) -> ModelRc<ChatMessage> {
 pub fn map_one_message(message: &MessageInfo) -> ChatMessage {
     ChatMessage {
         text: message.text.as_str().into(),
+        rich_text: styled_text(message),
         is_outgoing: message.is_outgoing,
-        time: format_time(message.date).into(),
+        time: message.date_label.as_str().into(),
         is_read: message.is_read,
     }
 }
 
-/// Format a Unix timestamp as `HH:MM` using only std arithmetic.
+/// Parse the protocol layer's Markdown into Slint's styled text.
 ///
-/// The clock is UTC for now: a local-timezone database would need a new
-/// dependency, which the project deliberately avoids in v0.2.
-pub fn format_time(timestamp: i32) -> String {
-    let seconds = timestamp.rem_euclid(86_400);
-    let hours = seconds / 3_600;
-    let minutes = (seconds % 3_600) / 60;
-    format!("{hours:02}:{minutes:02}")
+/// A malformed markup string falls back to unformatted text so that a single
+/// odd entity can never blank out a message bubble.
+fn styled_text(message: &MessageInfo) -> slint::StyledText {
+    slint::StyledText::from_markdown(&message.rich_text)
+        .unwrap_or_else(|_| slint::StyledText::from_plain_text(&message.text))
 }
 
 /// Decode cached profile-photo bytes into a Slint image.
@@ -244,7 +244,7 @@ mod tests {
     use slint::Model as _;
 
     use super::{
-        avatar, avatar_image, format_time, map_dialogs, map_messages, map_one_message, should_send,
+        avatar, avatar_image, map_dialogs, map_messages, map_one_message, should_send, styled_text,
         AppEvent, DialogInfo, MessageInfo, UserAction,
     };
 
@@ -253,6 +253,7 @@ mod tests {
             title: title.into(),
             unread_count: unread,
             preview: preview.into(),
+            date: String::new(),
             peer: PeerRef {
                 id: PeerId::user(1).unwrap(),
                 auth: PeerAuth::default(),
@@ -267,8 +268,10 @@ mod tests {
     fn message(text: &str, outgoing: bool, date: i32, is_read: bool) -> MessageInfo {
         MessageInfo {
             text: text.into(),
+            rich_text: text.into(),
             is_outgoing: outgoing,
             date,
+            date_label: "12:34".into(),
             is_read,
         }
     }
@@ -357,7 +360,7 @@ mod tests {
         let last = updated.messages.row_data(1).expect("live bubble");
         assert_eq!(last.text.as_str(), "from phone");
         assert!(!last.is_outgoing);
-        assert_eq!(last.time.as_str(), "01:01");
+        assert_eq!(last.time.as_str(), "12:34");
         assert_eq!(updated.preview.as_str(), "from phone");
     }
 
@@ -417,18 +420,25 @@ mod tests {
         let first = model.row_data(0).unwrap();
         assert_eq!(first.text.as_str(), "hi");
         assert!(!first.is_outgoing);
-        assert_eq!(first.time.as_str(), "00:00");
+        assert_eq!(first.time.as_str(), "12:34");
         let second = model.row_data(1).unwrap();
         assert_eq!(second.text.as_str(), "[Sticker]");
         assert!(second.is_outgoing);
-        assert_eq!(second.time.as_str(), "01:01");
+        assert_eq!(second.time.as_str(), "12:34");
         assert!(second.is_read);
     }
 
     #[test]
     fn slint_layout_wraps_text_and_renders_time_and_marks() {
         let markup = include_str!("../../ui/app.slint");
-        assert!(markup.contains("wrap: word-wrap;"), "bubble text must wrap");
+        assert!(
+            markup.contains("msg-body := StyledText {"),
+            "bubbles must render styled text"
+        );
+        assert!(
+            markup.contains("text: msg.rich-text;"),
+            "entity markup must reach the bubble"
+        );
         assert!(
             markup.contains("min(msg-body.preferred-width"),
             "bubble width must follow the text"
@@ -481,13 +491,44 @@ mod tests {
             markup.contains("photo: d.photo"),
             "photo must reach the avatar widget"
         );
+        assert!(
+            markup.contains("text: d.date;"),
+            "dialog date must be rendered"
+        );
     }
 
     #[test]
-    fn time_formatting_wraps_the_clock() {
-        assert_eq!(format_time(0), "00:00");
-        assert_eq!(format_time(3_661), "01:01");
-        assert_eq!(format_time(86_399), "23:59");
-        assert_eq!(format_time(-1), "23:59");
+    fn bubble_uses_the_local_date_label_from_the_protocol_layer() {
+        let model = map_messages(&[message("hi", false, 3_661, true)]);
+        let bubble = model.row_data(0).expect("bubble");
+        assert_eq!(bubble.time.as_str(), "12:34");
+    }
+
+    #[test]
+    fn ported_markup_is_accepted_by_slint() {
+        let markdown = crate::utils::text_parser::format_markdown(
+            "hello bold",
+            &[grammers_client::tl::types::MessageEntityBold {
+                offset: 6,
+                length: 4,
+            }
+            .into()],
+        );
+        let message = message("hello bold", false, 0, true);
+        let styled = styled_text(&MessageInfo {
+            rich_text: markdown,
+            ..message
+        });
+        assert_ne!(styled, slint::StyledText::from_plain_text("hello bold"));
+    }
+
+    #[test]
+    fn malformed_markup_falls_back_to_plain_text() {
+        let message = message("# heading", false, 0, true);
+        let styled = styled_text(&MessageInfo {
+            rich_text: "# heading".into(),
+            ..message
+        });
+        assert_eq!(styled, slint::StyledText::from_plain_text("# heading"));
     }
 }

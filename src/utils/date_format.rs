@@ -55,7 +55,7 @@ pub fn format_date_at(timestamp: i32, now: DateTime<Local>) -> String {
     let today = now.date_naive();
     let day = when.date_naive();
     if day == today {
-        return when.format("%H:%M").to_string();
+        return format_time(timestamp);
     }
     if day == today - Duration::days(1) {
         return "Вчера".to_owned();
@@ -79,7 +79,7 @@ pub fn format_dialogs_date_at(timestamp: i32, now: DateTime<Local>) -> String {
     };
     let recent = (when.timestamp() - now.timestamp()).abs() < RECENTLY_SECONDS;
     if when.date_naive() == now.date_naive() || recent {
-        return when.format("%H:%M").to_string();
+        return format_time(timestamp);
     }
     let days = (when.date_naive() - now.date_naive()).num_days().abs();
     if days < 7 {

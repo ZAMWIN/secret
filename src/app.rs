@@ -553,6 +553,7 @@ mod tests {
             title: title.into(),
             unread_count: 0,
             preview: String::new(),
+            date: String::new(),
             peer: PeerRef {
                 id: PeerId::user(id).unwrap(),
                 auth: PeerAuth::default(),
@@ -567,8 +568,10 @@ mod tests {
     fn message(text: &str, outgoing: bool) -> MessageInfo {
         MessageInfo {
             text: text.into(),
+            rich_text: text.into(),
             is_outgoing: outgoing,
             date: 0,
+            date_label: String::new(),
             is_read: false,
         }
     }

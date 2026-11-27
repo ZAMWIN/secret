@@ -112,6 +112,18 @@ Ported C++ files:
 
 ### Verification
 
-`cargo test --all` was run after each port; all date and entity tests passed.
-`cargo build` and `cargo clippy --all-targets -- -D warnings` are run after UI
-integration, since the helpers are only called from there.
+`cargo test --all` was run after each port and after UI integration: 83 tests
+pass. `cargo build` and `cargo clippy --all-targets -- -D warnings` both pass.
+The UI tests confirm that Slint accepts the generated Markdown and falls back
+to plain text when markup is malformed.
+
+## UI wiring
+
+- `tg::client::message_info` builds the snapshot: it calls
+  `date_format::format_date` for the timestamp and `text_parser::format_markdown`
+  for the text plus its raw TL entities.
+- `tg::client::list_dialogs` uses `date_format::format_dialogs_date` for the
+  sidebar date, replacing the previous UTC-only clock.
+- `ui::map_one_message` parses that Markdown into `slint::StyledText`; the
+  bubble uses Slint's `StyledText` element, whose `link-color` follows the
+  theme and which supports clickable links.

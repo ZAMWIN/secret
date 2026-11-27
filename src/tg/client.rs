@@ -12,6 +12,8 @@ use grammers_client::peer::Peer;
 use grammers_client::session::types::{PeerId, PeerRef};
 use grammers_client::{tl, Client};
 
+use crate::utils::{date_format, text_parser};
+
 /// A conversation as shown in the dialog list.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DialogInfo {
@@ -21,6 +23,8 @@ pub struct DialogInfo {
     pub unread_count: i32,
     /// Text, or a placeholder, of the last message in the chat.
     pub preview: String,
+    /// Localized date of the last message, as shown in the dialog list.
+    pub date: String,
     /// Reference used to request this chat's message history.
     pub peer: PeerRef,
     /// Highest outgoing message id already read by the peer (TL dialog field).
@@ -38,10 +42,14 @@ pub struct DialogInfo {
 pub struct MessageInfo {
     /// Message text, or a placeholder for media-only messages.
     pub text: String,
+    /// Message text with Telegram entities rendered as Slint Markdown.
+    pub rich_text: String,
     /// `true` when the current user sent the message.
     pub is_outgoing: bool,
     /// Unix timestamp of the message, taken from the TL `date` field.
     pub date: i32,
+    /// Localized label for `date` (clock, yesterday, weekday or full date).
+    pub date_label: String,
     /// Whether a read receipt exists (meaningful for outgoing messages only).
     pub is_read: bool,
 }
@@ -71,6 +79,7 @@ pub async fn list_dialogs(client: &Client, limit: usize) -> Result<Vec<DialogInf
                     .as_ref()
                     .map(message_text)
                     .unwrap_or_default(),
+                date: date_format::format_dialogs_date(last_date),
                 peer: dialog.peer_ref(),
                 read_outbox_max_id: read_outbox_max_id(&dialog.raw),
                 photo: load_avatar(client, &peer, peer.id()).await,
@@ -136,11 +145,38 @@ pub async fn get_history(
 ///
 /// Used both by history requests and by the live update stream.
 pub fn message_info(message: &Message, read_outbox_max_id: i32) -> MessageInfo {
+    message_snapshot(
+        message_text(message),
+        message_entities(message),
+        date_timestamp(message),
+        message.outgoing(),
+        message_is_read(message, read_outbox_max_id),
+    )
+}
+
+/// Entities carried by the raw TL message, or an empty slice.
+fn message_entities(message: &Message) -> &[tl::enums::MessageEntity] {
+    match &message.raw {
+        tl::enums::Message::Empty(_) | tl::enums::Message::Service(_) => &[],
+        tl::enums::Message::Message(raw) => raw.entities.as_deref().unwrap_or(&[]),
+    }
+}
+
+/// Build the display snapshot, applying both ports at the protocol boundary.
+fn message_snapshot(
+    text: String,
+    entities: &[tl::enums::MessageEntity],
+    date: i32,
+    is_outgoing: bool,
+    is_read: bool,
+) -> MessageInfo {
     MessageInfo {
-        text: message_text(message),
-        is_outgoing: message.outgoing(),
-        date: date_timestamp(message),
-        is_read: message_is_read(message, read_outbox_max_id),
+        rich_text: text_parser::format_markdown(&text, entities),
+        text,
+        is_outgoing,
+        date,
+        date_label: date_format::format_date(date),
+        is_read,
     }
 }
 
@@ -254,8 +290,8 @@ mod tests {
     use grammers_client::tl;
 
     use super::{
-        avatar_file, display_text, is_archived, is_pinned, media_label, outgoing_is_read,
-        read_outbox_max_id, unread_count, MediaLabel,
+        avatar_file, display_text, is_archived, is_pinned, media_label, message_snapshot,
+        outgoing_is_read, read_outbox_max_id, unread_count, MediaLabel,
     };
 
     fn raw_dialog(
@@ -343,5 +379,18 @@ mod tests {
         assert!(outgoing_is_read(9, 9));
         assert!(outgoing_is_read(7, 9));
         assert!(!outgoing_is_read(10, 9));
+    }
+
+    #[test]
+    fn snapshot_applies_entity_and_date_ports() {
+        let entity: tl::enums::MessageEntity = tl::types::MessageEntityBold {
+            offset: 0,
+            length: 4,
+        }
+        .into();
+        let snapshot = message_snapshot("bold text".into(), &[entity], 1, false, true);
+        assert_eq!(snapshot.text, "bold text");
+        assert_eq!(snapshot.rich_text, "**bold** text");
+        assert!(!snapshot.date_label.is_empty());
     }
 }
