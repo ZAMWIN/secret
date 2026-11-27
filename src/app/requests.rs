@@ -25,6 +25,7 @@ fn spawn_download(
     message: Message,
     cache_dir: PathBuf,
     media: mpsc::Sender<(i32, PathBuf)>,
+    events: mpsc::Sender<AppEvent>,
 ) {
     tokio::spawn(async move {
         let msg_id = message.id();
@@ -32,7 +33,10 @@ fn spawn_download(
             Ok(path) => {
                 let _ = media.send((msg_id, path));
             }
-            Err(err) => tracing::warn!(error = %err, msg_id, "media download failed"),
+            Err(err) => {
+                tracing::warn!(error = %err, msg_id, "media download failed");
+                let _ = events.send(AppEvent::Status(format!("Media download failed: {err}")));
+            }
         }
     });
 }
@@ -128,7 +132,13 @@ pub(super) async fn load_history(
             });
             if let Some(cache_dir) = downloader::media_cache_dir() {
                 for message in history.downloads {
-                    spawn_download(client.clone(), message, cache_dir.clone(), media.clone());
+                    spawn_download(
+                        client.clone(),
+                        message,
+                        cache_dir.clone(),
+                        media.clone(),
+                        events.clone(),
+                    );
                 }
             }
             let _ = events.send(AppEvent::Status(format!("Loaded {count} messages")));
@@ -257,7 +267,7 @@ pub(super) async fn handle_live_message(
     {
         let client = state.read().await.client();
         if let Some(client) = client {
-            spawn_download(client, message, cache_dir, media.clone());
+            spawn_download(client, message, cache_dir, media.clone(), events.clone());
         }
     }
 }

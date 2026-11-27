@@ -6,7 +6,6 @@ import { Avatar, DarkInput, GhostButton, PrimaryButton } from "widgets.slint";
 export struct ChatMessage {
     id: int,
     text: string,
-    image-path: string,
     image: image,
     has-media: bool,
     is-sticker: bool,
@@ -337,12 +336,12 @@ export component AppWindow inherits Window {
                                         VerticalLayout {
                                             padding: 8px;
                                             spacing: 4px;
-                                            if msg.has-media && msg.image-path == "" : Text {
+                                            if msg.has-media && msg.image.width <= 0 : Text {
                                                 text: "Loading...";
                                                 color: TelegramTheme.secondary;
                                                 font-size: 12px;
                                             }
-                                            if msg.has-media && msg.image-path != "" : Image {
+                                            if msg.has-media && msg.image.width > 0 : Image {
                                                 source: msg.image;
                                                 width: msg.is-sticker ? 120px : min(msg.image.width * 1px, 300px);
                                                 height: msg.is-sticker ? 120px : min(msg.image.height * 1px, 300px);

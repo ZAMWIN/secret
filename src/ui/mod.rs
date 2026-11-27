@@ -1,7 +1,7 @@
 //! UI layer. Slint renders a snapshot and emits actions; no async and no
 //! network calls happen here. Callbacks only push into a std mpsc channel.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use slint::{Model as _, ModelRc, VecModel};
 
@@ -164,11 +164,10 @@ pub fn apply_event(window: &slint::Weak<AppWindow>, event: AppEvent) {
                 }) else {
                     continue;
                 };
-                let mut bubble = messages.row_data(row).expect("bubble row");
-                bubble.image_path = path.to_string_lossy().into_owned().into();
-                messages.set_row_data(row, bubble);
-                dialog.messages = messages;
-                dialogs.set_row_data(dialog_row, dialog);
+                if set_bubble_image(&messages, row, &path) {
+                    dialog.messages = messages;
+                    dialogs.set_row_data(dialog_row, dialog);
+                }
                 break;
             }
         }
@@ -264,21 +263,10 @@ pub fn map_messages(items: &[MessageInfo]) -> ModelRc<ChatMessage> {
 
 /// Map one protocol message into a Slint chat bubble.
 pub fn map_one_message(message: &MessageInfo) -> ChatMessage {
-    let image_path = message
-        .media_path
-        .as_ref()
-        .map_or_else(String::new, |path| path.to_string_lossy().into_owned());
-    let image = message
-        .media_path
-        .as_deref()
-        .filter(|path| path.is_file())
-        .map_or_else(slint::Image::default, |path| {
-            slint::Image::load_from_path(path).unwrap_or_default()
-        });
+    let image = bubble_image(message.media_path.as_deref());
     ChatMessage {
         id: message.id,
         text: message.text.as_str().into(),
-        image_path: image_path.into(),
         image,
         has_media: message.media.is_some(),
         is_sticker: message
@@ -299,6 +287,27 @@ pub fn map_one_message(message: &MessageInfo) -> ChatMessage {
 fn styled_text(message: &MessageInfo) -> slint::StyledText {
     slint::StyledText::from_markdown(&message.rich_text)
         .unwrap_or_else(|_| slint::StyledText::from_plain_text(&message.text))
+}
+
+/// Load a cached file into a Slint image; undecodable files render nothing.
+fn load_bubble_image(path: &Path) -> slint::Image {
+    slint::Image::load_from_path(path).unwrap_or_default()
+}
+
+/// Image for a bubble, or an empty image while the media is not on disk yet.
+fn bubble_image(path: Option<&Path>) -> slint::Image {
+    path.filter(|path| path.is_file())
+        .map_or_else(slint::Image::default, load_bubble_image)
+}
+
+/// Apply a finished download to one bubble without passing a path to Slint.
+fn set_bubble_image(messages: &ModelRc<ChatMessage>, row: usize, path: &Path) -> bool {
+    let Some(mut bubble) = messages.row_data(row) else {
+        return false;
+    };
+    bubble.image = load_bubble_image(path);
+    messages.set_row_data(row, bubble);
+    true
 }
 
 /// Decode cached profile-photo bytes into a Slint image.
@@ -459,7 +468,7 @@ mod tests {
     }
 
     #[test]
-    fn media_mapping_sets_image_path_and_sticker_flag() {
+    fn media_mapping_sets_flags_and_loads_existing_images() {
         let mut photo = message("photo", false, 0, true);
         photo.media = Some(MediaRef {
             file_id: 1,
@@ -467,7 +476,7 @@ mod tests {
         });
         photo.media_path = Some(std::path::PathBuf::from("cache/1.jpg"));
         let bubble = map_one_message(&photo);
-        assert_eq!(bubble.image_path.as_str(), "cache/1.jpg");
+        assert_eq!(bubble.image, slint::Image::default());
         assert!(bubble.has_media);
         assert!(!bubble.is_sticker);
 
@@ -477,9 +486,33 @@ mod tests {
             kind: MediaKind::Sticker,
         });
         let bubble = map_one_message(&sticker);
-        assert_eq!(bubble.image_path.as_str(), "");
         assert!(bubble.has_media);
         assert!(bubble.is_sticker);
+    }
+
+    #[test]
+    fn media_ready_replaces_the_bubble_image_with_a_loaded_one() {
+        // 1x1 RGB PNG, generated once so the test needs no runtime encoder.
+        const PIXEL: &[u8] = &[
+            0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48,
+            0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00,
+            0x00, 0x90, 0x77, 0x53, 0xde, 0x00, 0x00, 0x00, 0x0c, 0x49, 0x44, 0x41, 0x54, 0x78,
+            0x9c, 0x63, 0xf8, 0xcf, 0xc0, 0x00, 0x00, 0x03, 0x01, 0x01, 0x00, 0xc9, 0xfe, 0x92,
+            0xef, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+        ];
+        let dir = std::env::temp_dir().join(format!("tg-rs-image-{}", rand::random::<u64>()));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let path = dir.join("pixel.png");
+        std::fs::write(&path, PIXEL).expect("write png");
+
+        let model = map_messages(&[message("photo", false, 0, true)]);
+        assert!(super::set_bubble_image(&model, 0, &path));
+        let bubble = model.row_data(0).expect("bubble");
+        let size = bubble.image.size();
+        assert_eq!((size.width, size.height), (1, 1));
+        assert!(!super::set_bubble_image(&model, 5, &path));
+
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
