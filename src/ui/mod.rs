@@ -467,6 +467,23 @@ mod tests {
     }
 
     #[test]
+    fn slint_sidebar_has_folders_and_archive_entry() {
+        let markup = include_str!("../../ui/app.slint");
+        for key in ["all", "personal", "groups", "news", "archived"] {
+            assert!(
+                markup.contains(&format!("folder-key: \"{key}\";")),
+                "folder button {key} must exist"
+            );
+        }
+        assert!(markup.contains("Archived chats"), "archive row must exist");
+        assert!(markup.contains("d.is-pinned"), "pin indicator must exist");
+        assert!(
+            markup.contains("photo: d.photo"),
+            "photo must reach the avatar widget"
+        );
+    }
+
+    #[test]
     fn time_formatting_wraps_the_clock() {
         assert_eq!(format_time(0), "00:00");
         assert_eq!(format_time(3_661), "01:01");

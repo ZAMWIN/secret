@@ -63,6 +63,39 @@ component AuthForm inherits Rectangle {
     }
 }
 
+component FolderButton inherits Rectangle {
+    in property <string> folder-key;
+    in property <string> icon;
+    in property <string> label;
+    callback choose(string);
+
+    height: 62px;
+    background: touch.has-hover ? TelegramTheme.hover : transparent;
+
+    VerticalLayout {
+        alignment: center;
+        spacing: 4px;
+        Text {
+            text: root.icon;
+            font-size: 17px;
+            horizontal-alignment: center;
+        }
+        Text {
+            text: root.label;
+            color: TelegramTheme.secondary;
+            font-size: 10px;
+            horizontal-alignment: center;
+        }
+    }
+
+    touch := TouchArea {
+        width: 100%;
+        height: 100%;
+        mouse-cursor: pointer;
+        clicked => { root.choose(root.folder-key); }
+    }
+}
+
 export component AppWindow inherits Window {
     width: 900px;
     height: 600px;
@@ -128,6 +161,35 @@ export component AppWindow inherits Window {
 
         if root.screen == 3 : HorizontalLayout {
             spacing: 0px;
+
+            Rectangle {
+                width: 76px;
+                background: TelegramTheme.sidebar;
+                VerticalLayout {
+                    spacing: 0px;
+                    FolderButton {
+                        folder-key: "all"; icon: "💬"; label: "All";
+                        choose(value) => { root.select_folder(value); }
+                    }
+                    FolderButton {
+                        folder-key: "personal"; icon: "👤"; label: "Personal";
+                        choose(value) => { root.select_folder(value); }
+                    }
+                    FolderButton {
+                        folder-key: "groups"; icon: "👥"; label: "Groups";
+                        choose(value) => { root.select_folder(value); }
+                    }
+                    FolderButton {
+                        folder-key: "news"; icon: "📢"; label: "News";
+                        choose(value) => { root.select_folder(value); }
+                    }
+                    FolderButton {
+                        folder-key: "archived"; icon: "📁"; label: "Archive";
+                        choose(value) => { root.select_folder(value); }
+                    }
+                }
+            }
+            Rectangle { width: 1px; background: TelegramTheme.divider; }
 
             Rectangle {
                 width: 300px;
