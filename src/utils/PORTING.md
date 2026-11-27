@@ -61,4 +61,57 @@ Ported C++ files:
 
 ## Text entities
 
-Filled in by the next port.
+### API mapping
+
+| C++ | Rust |
+|---|---|
+| `Data::ParseText(MTPstring, QVector<MTPMessageEntity>)` | `text_parser::parse_entities` |
+| `Data::TextPart` | `text_parser::TextPart` / `PartKind` |
+| `FormatText` in `export_output_html.cpp` | `text_parser::to_markdown` |
+| `MTPDmessageEntityBold` -> `<strong>` | `PartKind::Bold` -> `**...**` |
+| `MTPDmessageEntityItalic` -> `<em>` | `PartKind::Italic` -> `_..._` |
+| `MTPDmessageEntityCode` -> `<code>` | `PartKind::Code` -> `` `...` `` |
+| `MTPDmessageEntityTextUrl` -> `<a href>` | `PartKind::Link` -> `[...](url)` |
+| `MTPDmessageEntitySpoiler` -> hidden `<span>` | `PartKind::Spoiler` -> dimmed `<font color>` |
+| `QString::mid(offset, length)` on UTF-16 | `byte_at` UTF-16 -> UTF-8 index |
+
+### Test mapping
+
+| Behavior in C++ | Rust test |
+|---|---|
+| Bold and custom URL become markup | `bold_and_text_url_become_slint_markdown` |
+| UTF-16 offsets over emoji/surrogates | `entity_offsets_are_utf16_code_units` |
+| Code and spoiler wrapping | `code_and_spoiler_get_distinct_markup` |
+| Plain gaps and input order | `parse_entities_keeps_plain_gaps_and_input_order` |
+| `start < offset`, `length <= 0`, out-of-range skip | `invalid_entities_are_skipped` |
+| SerializeString escaping | `markdown_specials_in_plain_text_are_escaped` |
+| `Type::Url` links its own text | `automatic_url_links_its_own_text` |
+| Escaped link target | `link_target_is_escaped_for_markdown` |
+| Unknown/custom-emoji entities stay plain | `unsupported_entity_kinds_stay_plain` |
+
+### Deliberate differences
+
+- The output is a Slint `StyledText` CommonMark string, not tdesktop's HTML
+  export document. Slint parses `**`, `_`, `~~`, `` ` ``, links, `<u>` and
+  `<font color>`; it has no spoiler widget, so spoilers are dimmed.
+- `Pre` is rendered as inline code because Slint has no block-code style.
+- Mentions use an external `https://t.me/` URL; tdesktop's export uses an
+  internal `internal:` link handled in-app.
+- Markdown metacharacters in message text are escaped, so a literal `*` is
+  shown as text rather than starting emphasis. The C++ exporter instead
+  escapes HTML with `SerializeString`.
+- Link destinations are percent-escaped for `(`, `)`, spaces and angle
+  brackets so Slint's link parser keeps the whole target.
+
+### Preserved quirks
+
+- Entities are consumed in server order with no sorting; later entities that
+  overlap an already consumed range are dropped, exactly as `ParseText` does.
+- Entity kinds tdesktop maps to `Type::Unknown` (formatted dates, diff
+  entities, bank cards, Ton addresses, custom emoji) remain plain text.
+
+### Verification
+
+`cargo test --all` was run after each port; all date and entity tests passed.
+`cargo build` and `cargo clippy --all-targets -- -D warnings` are run after UI
+integration, since the helpers are only called from there.

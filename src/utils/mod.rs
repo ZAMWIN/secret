@@ -5,3 +5,4 @@
 //! other. See `PORTING.md` for the Telegram Desktop functions each one mirrors.
 
 pub mod date_format;
+pub mod text_parser;
