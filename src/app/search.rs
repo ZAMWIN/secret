@@ -146,27 +146,26 @@ impl Search {
         });
     }
 
-    pub(super) async fn refresh_chat(
+    pub(super) fn refresh_chat(
         &mut self,
-        state: &tokio::sync::RwLock<super::AppState>,
+        state: &super::AppState,
         events: &tokio::sync::mpsc::UnboundedSender<crate::ui::AppEvent>,
     ) {
         let Some((peer, query)) = self.chat_query.clone() else {
             return;
         };
-        let guard = state.read().await;
-        if guard.selected_peer != Some(peer) {
+        if state.selected_peer != Some(peer) {
             return;
         }
-        let Some((client, dialog)) = guard
+        let Some((client, dialog)) = state
             .client()
-            .zip(guard.selected().and_then(|index| guard.dialog(index)))
+            .zip(state.selected().and_then(|index| state.dialog(index)))
         else {
             return;
         };
         self.clear_chat();
         let _ = events.send(crate::ui::AppEvent::ChatSearchPending(true));
-        self.start_chat(dialog.peer, client, guard.local_index.clone(), query);
+        self.start_chat(dialog.peer, client, state.local_index.clone(), query);
     }
 
     pub(super) fn more_chat(&mut self, peer: Option<PeerId>) {

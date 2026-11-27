@@ -1,6 +1,6 @@
 //! Resolve message and conversation menu targets against the current cache.
 
-use tokio::sync::{mpsc::UnboundedSender, RwLock};
+use tokio::sync::mpsc::UnboundedSender;
 
 use crate::tg::client::chat_key;
 use crate::tg::{actions, DialogInfo};
@@ -48,20 +48,19 @@ pub(super) async fn forward(
     chat: &str,
     id: i32,
     destination: &str,
-    state: &RwLock<AppState>,
+    state: &mut AppState,
     events: &UnboundedSender<AppEvent>,
 ) {
     let request = {
-        let guard = state.read().await;
-        if !open_chat_matches(&guard, chat)
+        if !open_chat_matches(state, chat)
             || id <= 0
-            || !guard.messages().iter().any(|message| message.id == id)
+            || !state.messages().iter().any(|message| message.id == id)
         {
             return;
         }
-        guard
+        state
             .client()
-            .zip(dialog_by_key(&guard, chat).zip(dialog_by_key(&guard, destination)))
+            .zip(dialog_by_key(state, chat).zip(dialog_by_key(state, destination)))
             .map(|(client, (source, target))| (client, source.peer, target.peer))
     };
     let Some((client, source, target)) = request else {
@@ -70,8 +69,7 @@ pub(super) async fn forward(
     match actions::forward_message(&client, source, target, id).await {
         Ok(message) => {
             if let Some(message) = message {
-                let mut guard = state.write().await;
-                if let Some((delta, change)) = guard.apply_message(target.id, &message) {
+                if let Some((delta, change)) = state.apply_message(target.id, &message) {
                     super::requests::emit_message_change(
                         events,
                         delta.from.unwrap_or(0),
@@ -89,19 +87,18 @@ pub(super) async fn forward(
 pub(super) async fn change(
     key: &str,
     action: DialogCommand,
-    state: &RwLock<AppState>,
+    state: &mut AppState,
     events: &UnboundedSender<AppEvent>,
 ) {
     let request = {
-        let guard = state.read().await;
-        guard
+        state
             .client()
-            .zip(dialog_by_key(&guard, key))
+            .zip(dialog_by_key(state, key))
             .map(|(client, dialog)| {
                 (
                     client,
                     dialog.peer,
-                    guard.custom_folder().map(|folder| folder.id),
+                    state.custom_folder().map(|folder| folder.id),
                     dialog.kind,
                 )
             })
@@ -113,10 +110,9 @@ pub(super) async fn change(
         let own_chat = kind == crate::tg::client::DialogKind::Saved;
         match crate::tg::client::pin_in_folder(&client, folder, peer, pin, own_chat).await {
             Ok(folders) => {
-                let mut guard = state.write().await;
-                guard.set_folders(folders.clone());
+                state.set_folders(folders.clone());
                 let _ = events.send(AppEvent::Folders(folders));
-                refresh_dialogs(&mut guard, events);
+                refresh_dialogs(state, events);
             }
             Err(err) => status_error(err, events),
         }
@@ -131,8 +127,7 @@ pub(super) async fn change(
         status_error(err, events);
         return;
     }
-    let mut guard = state.write().await;
-    let Some(index) = guard
+    let Some(index) = state
         .dialogs
         .iter()
         .position(|dialog| dialog.peer.id == peer.id)
@@ -141,28 +136,28 @@ pub(super) async fn change(
     };
     match action {
         DialogCommand::Read => {
-            let index = guard
+            let index = state
                 .visible_dialogs()
                 .position(|dialog| dialog.peer.id == peer.id);
-            super::organization::clear_unread(&mut guard, peer.id, index, events);
+            super::organization::clear_unread(state, peer.id, index, events);
             return;
         }
         DialogCommand::Archive(archive) => {
-            guard.dialogs[index].is_archived = archive;
-            guard.unread_dirty = true;
+            state.dialogs[index].is_archived = archive;
+            state.unread_dirty = true;
         }
         DialogCommand::Pin(pin) => {
-            let mut dialog = guard.dialogs.remove(index);
+            let mut dialog = state.dialogs.remove(index);
             dialog.is_pinned = pin;
             let position = if pin {
                 0
             } else {
-                guard.dialogs.iter().take_while(|row| row.is_pinned).count()
+                state.dialogs.iter().take_while(|row| row.is_pinned).count()
             };
-            guard.dialogs.insert(position, dialog);
+            state.dialogs.insert(position, dialog);
         }
     }
-    refresh_dialogs(&mut guard, events);
+    refresh_dialogs(state, events);
 }
 
 fn refresh_dialogs(state: &mut AppState, events: &UnboundedSender<AppEvent>) {

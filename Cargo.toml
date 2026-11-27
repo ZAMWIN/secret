@@ -6,9 +6,6 @@ rust-version = "1.95"
 description = "Lightweight native Telegram client in Rust"
 license = "GPL-3.0-or-later"
 
-[features]
-v2 = []
-
 [dependencies]
 # 0.12 is the first published line with the researched API (Client::new(SenderPoolFatHandle),
 # async SqliteSession::open, SignInError::PasswordRequired). 0.6/0.5.2 are an older API.

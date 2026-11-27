@@ -1,9 +1,7 @@
 //! Fetches older messages while the worker continues handling clicks and live events.
 
-use std::sync::Arc;
-
 use anyhow::Result;
-use tokio::sync::{mpsc::UnboundedSender, RwLock};
+use tokio::sync::mpsc::UnboundedSender;
 use tokio::task::JoinSet;
 
 use crate::tg::client::{chat_key, get_history, History};
@@ -21,9 +19,9 @@ pub(super) struct OlderPage {
 }
 
 /// Start at most one request, ignoring any action from a previously displayed chat.
-pub(super) async fn request(
+pub(super) fn request(
     chat: String,
-    state: &Arc<RwLock<AppState>>,
+    state: &AppState,
     events: &UnboundedSender<AppEvent>,
     tasks: &mut JoinSet<OlderPage>,
 ) {
@@ -31,17 +29,16 @@ pub(super) async fn request(
         return;
     }
     let request = {
-        let guard = state.read().await;
-        guard.selected().and_then(|index| {
-            let dialog = guard.dialog(index)?;
-            if chat_key(dialog.peer.id) != chat || guard.history_exhausted {
+        state.selected().and_then(|index| {
+            let dialog = state.dialog(index)?;
+            if chat_key(dialog.peer.id) != chat || state.history_exhausted {
                 return None;
             }
             Some((
-                guard.client()?,
+                state.client()?,
                 dialog.peer,
                 dialog.read_outbox_max_id,
-                guard.oldest_message_id()?,
+                state.oldest_message_id()?,
             ))
         })
     };
@@ -64,15 +61,14 @@ pub(super) async fn request(
 /// Apply a result only to the chat that requested it, keeping live messages intact.
 pub(super) async fn finish(
     page: OlderPage,
-    state: &Arc<RwLock<AppState>>,
+    state: &mut AppState,
     events: &UnboundedSender<AppEvent>,
     media: &UnboundedSender<MediaResult>,
 ) {
-    let mut guard = state.write().await;
-    if guard.selected_peer != Some(page.peer) {
+    if state.selected_peer != Some(page.peer) {
         return;
     }
-    let history = match page.result {
+    let mut history = match page.result {
         Ok(history) => history,
         Err(err) => {
             let _ = events.send(AppEvent::OlderPageFinished);
@@ -80,13 +76,21 @@ pub(super) async fn finish(
             return;
         }
     };
+    if let Some(marker) = state
+        .selected()
+        .and_then(|row| state.dialog(row))
+        .map(|dialog| dialog.read_outbox_max_id)
+    {
+        for message in &mut history.messages {
+            message.is_read |= message.is_outgoing && (1..=marker).contains(&message.id);
+        }
+    }
     let page_len = history.messages.len();
-    let added = guard.prepend_history(history.messages);
-    guard.history_exhausted = guard.messages().len() >= MAX_HISTORY
-        || !has_more(page_len, guard.oldest_message_id(), page.offset_id);
-    let more = !guard.history_exhausted;
-    let total = guard.messages().len();
-    drop(guard);
+    let added = state.prepend_history(history.messages);
+    state.history_exhausted = state.messages().len() >= MAX_HISTORY
+        || !has_more(page_len, state.oldest_message_id(), page.offset_id);
+    let more = !state.history_exhausted;
+    let total = state.messages().len();
 
     let added_ids = added
         .iter()
@@ -103,7 +107,7 @@ pub(super) async fn finish(
         .downloads
         .into_iter()
         .filter(|message| added_ids.contains(&message.id()));
-    requests::queue_downloads(state, &page.client, page.peer, downloads, media).await;
+    requests::queue_downloads(state, &page.client, page.peer, downloads, media);
     requests::index_messages(state, page.peer, indexed).await;
 }
 

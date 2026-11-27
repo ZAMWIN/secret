@@ -35,6 +35,9 @@ Unset `TG_MT_PROXY_SECRET` to connect to Telegram directly.
 ## Build
 - `cargo build` — no C++ toolchain needed.
 - `cargo test --all` — runs the application, protocol-fixture, and headless UI tests.
+- `cargo run -- --mem-report` — runs an offline Slint workload and prints startup,
+  working-set and scroll timings. See [FINAL_REPORT.md](FINAL_REPORT.md) for the
+  results and [MANUAL_TESTS.md](MANUAL_TESTS.md) for the Windows smoke checklist.
 
 ## Security
 - `.env` and session files are gitignored; `envsitter-guard` blocks agent access.

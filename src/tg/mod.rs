@@ -10,8 +10,10 @@ pub mod local_index;
 pub mod pixels;
 pub mod profile;
 pub mod search;
+pub mod transport;
 pub mod updates;
 
+pub use grammers_client::client::DialogIter;
 pub use grammers_client::session::types::PeerId;
 pub use grammers_client::Client;
 

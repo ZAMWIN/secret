@@ -7,17 +7,19 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
-use grammers_client::client::DialogIter;
 use slint::{ComponentHandle as _, Timer, TimerMode};
-use tokio::sync::{mpsc, RwLock};
+use tokio::sync::mpsc;
 
 mod attachments;
 mod conversations;
 mod drafts;
 mod history;
+mod live_connection;
 mod logout;
 mod organization;
 mod outbox;
+#[cfg(test)]
+mod outbox_tests;
 pub(crate) mod report;
 mod requests;
 mod search;
@@ -26,10 +28,10 @@ mod typing;
 
 use crate::tg::auth::resolve_session_path;
 use crate::tg::local_index::LocalIndex;
-use crate::tg::updates::{self, LiveEvent, RECONNECT_DELAY};
+use crate::tg::updates::LiveEvent;
 use crate::tg::{
-    downloader, AuthSession, AuthStep, Client, DialogInfo, FolderInfo, MessageInfo, PeerId,
-    SearchHit,
+    downloader, AuthSession, AuthStep, Client, DialogInfo, DialogIter, FolderInfo, MessageInfo,
+    PeerId, SearchHit,
 };
 use crate::ui::{self, AppEvent, AppWindow, UserAction};
 
@@ -62,7 +64,7 @@ struct WorkerContext {
 }
 
 /// One finished media download, with its feed/lightbox role.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug)]
 pub struct MediaResult {
     /// Chat whose message requested the attachment.
     pub peer: PeerId,
@@ -70,7 +72,7 @@ pub struct MediaResult {
     pub msg_id: i32,
     /// Path of the cached image.
     pub path: PathBuf,
-    pub pixels: Option<crate::tg::pixels::Pixels>,
+    pub pixels: Option<crate::tg::pixels::MediaPixels>,
     /// Whether this is the high-resolution copy for the lightbox.
     pub full: bool,
 }
@@ -163,10 +165,6 @@ pub struct AppState {
     local_index: Option<Arc<LocalIndex>>,
     /// Current row of the j/k navigation cursor.
     vim_cursor: i32,
-    /// The live update task is only spawned once per session.
-    updates_started: bool,
-    /// Handle kept so the task can be stopped when the window closes.
-    updates_task: Option<tokio::task::JoinHandle<()>>,
     /// Join set cancellation drops downloads when their chat or session is closed.
     media_tasks: tokio::task::JoinSet<()>,
     full_photo: Option<(PeerId, i32, tokio::task::JoinHandle<()>)>,
@@ -189,12 +187,7 @@ impl AppState {
         self.session = Some(session);
     }
 
-    /// Clone the session handle, releasing the state lock immediately.
-    fn session(&self) -> Option<Arc<AuthSession>> {
-        self.session.clone()
-    }
-
-    /// Clone the client handle without holding the state lock across a request.
+    /// Clone the protocol handle for a request or background job.
     fn client(&self) -> Option<Client> {
         self.session.as_ref().map(|session| session.client())
     }
@@ -458,6 +451,17 @@ impl AppState {
         message: &MessageInfo,
     ) -> Option<(DialogDelta, MessageChange)> {
         let from = self.dialogs.iter().position(|d| d.peer.id == peer)?;
+        let mut read_message;
+        let message = if message.is_outgoing
+            && !message.is_read
+            && (1..=self.dialogs[from].read_outbox_max_id).contains(&message.id)
+        {
+            read_message = message.clone();
+            read_message.is_read = true;
+            &read_message
+        } else {
+            message
+        };
         let visible_from = self.visible_dialogs().position(|d| d.peer.id == peer);
         let open_chat = self.selected_peer == Some(peer);
 
@@ -600,20 +604,6 @@ impl AppState {
         self.messages.remove(row);
         Some(row)
     }
-
-    /// Remember the update task so shutdown can abort it.
-    fn set_updates_task(&mut self, handle: tokio::task::JoinHandle<()>) {
-        self.updates_task = Some(handle);
-    }
-
-    /// Mark the live stream as started; returns `false` if already started.
-    fn mark_updates_started(&mut self) -> bool {
-        if self.updates_started {
-            return false;
-        }
-        self.updates_started = true;
-        true
-    }
 }
 
 /// Create the window, start the 50 ms polling timer, and drive login steps
@@ -654,9 +644,6 @@ pub async fn run(api_id: i32, api_hash: &str) -> Result<()> {
         api_hash: api_hash.to_owned(),
         session_path,
     };
-    let state = Arc::new(RwLock::new(AppState::default()));
-    let shutdown_state = Arc::clone(&state);
-    let worker_state = Arc::clone(&state);
     let mut worker = tokio::spawn(async move {
         let channels = WorkerChannels {
             actions: action_rx,
@@ -666,7 +653,7 @@ pub async fn run(api_id: i32, api_hash: &str) -> Result<()> {
             events: event_tx,
             media_tx,
         };
-        if let Err(err) = drive_login(ctx, channels, worker_state).await {
+        if let Err(err) = drive_login(ctx, channels).await {
             tracing::error!(error = %err, "gui login task failed");
         }
     });
@@ -680,20 +667,13 @@ pub async fn run(api_id: i32, api_hash: &str) -> Result<()> {
         worker.abort();
         let _ = worker.await;
     }
-    let updates = shutdown_state.write().await.updates_task.take();
-    if let Some(handle) = updates {
-        handle.abort();
-        let _ = handle.await;
-    }
     outcome
 }
 
 /// Connect, restore an existing session when possible, then consume UI actions.
-async fn drive_login(
-    ctx: WorkerContext,
-    channels: WorkerChannels,
-    state: Arc<RwLock<AppState>>,
-) -> Result<()> {
+async fn drive_login(ctx: WorkerContext, channels: WorkerChannels) -> Result<()> {
+    let mut state = AppState::default();
+    let mut connection = live_connection::LiveConnection::default();
     let WorkerChannels {
         mut actions,
         mut live,
@@ -718,6 +698,9 @@ async fn drive_login(
         }
         Err(err) => tracing::warn!(error = %err, "could not load preferences"),
     }
+    if let Err(error) = downloader::prepare_media_cache().await {
+        tracing::warn!(%error, "could not prepare media cache");
+    }
     let status = if ctx.session_path.is_file() {
         "Restoring session..."
     } else {
@@ -731,8 +714,9 @@ async fn drive_login(
     // the auth key that every later request reuses. The worker keeps its own
     // Arc so the login steps can still drive the same session.
     let mut auth = Arc::new(auth);
-    state.write().await.remember(Arc::clone(&auth));
+    state.remember(Arc::clone(&auth));
     let mut older_page = tokio::task::JoinSet::new();
+    let mut open_history = tokio::task::JoinSet::new();
     let mut profile_task = tokio::task::JoinSet::new();
     let mut peer_profile = tokio::task::JoinSet::new();
     let mut profile_target = None;
@@ -745,14 +729,14 @@ async fn drive_login(
 
     match step {
         Some(AuthStep::LoggedIn) => {
-            requests::show_dialogs(&state, &events).await;
-            spawn_updates_once(ctx.clone(), &state, live_tx.clone()).await;
+            requests::show_dialogs(&mut state, &events).await;
+            connection.start(&auth, &live_tx).await?;
         }
         _ => {
             let _ = events.send(AppEvent::Status("Enter your phone number".into()));
         }
     }
-    organization::publish_unread(&mut *state.write().await, &events);
+    organization::publish_unread(&mut state, &events);
 
     loop {
         tokio::select! {
@@ -765,8 +749,9 @@ async fn drive_login(
                     report(
                         auth.submit_phone(&phone).await,
                         &events,
-                        &state,
-                        &ctx,
+                        &mut state,
+                        &auth,
+                        &mut connection,
                         &live_tx,
                     )
                     .await;
@@ -776,8 +761,9 @@ async fn drive_login(
                     report(
                         auth.submit_code(&code).await,
                         &events,
-                        &state,
-                        &ctx,
+                        &mut state,
+                        &auth,
+                        &mut connection,
                         &live_tx,
                     )
                     .await;
@@ -787,8 +773,9 @@ async fn drive_login(
                     report(
                         auth.submit_password(&password).await,
                         &events,
-                        &state,
-                        &ctx,
+                        &mut state,
+                        &auth,
+                        &mut connection,
                         &live_tx,
                     )
                     .await;
@@ -797,22 +784,24 @@ async fn drive_login(
                     let _ = events.send(AppEvent::Screen(0));
                     let _ = events.send(AppEvent::Status("Enter your phone number".into()));
                 }
-                UserAction::PickDialog(index) => {
+                UserAction::PickDialog(chat) => {
+                    let Some(index) = state.visible_dialogs().position(|dialog| crate::tg::client::chat_key(dialog.peer.id) == chat) else {
+                        continue;
+                    };
                     search.clear_chat();
                     older_page = tokio::task::JoinSet::new();
-                    state.write().await.vim_cursor = index as i32;
+                    state.vim_cursor = index as i32;
                     let _ = events.send(AppEvent::VimCursor(index as i32));
                     let _ = events.send(AppEvent::SearchCleared);
                     let _ = events.send(AppEvent::ChatSearchClear);
-                    requests::load_history(index, &state, &events, &media_tx, &drafts).await;
+                    requests::load_history_at(index, None, &state, &events, &mut open_history);
                 }
                 UserAction::Shutdown => break,
                 UserAction::DraftEdited { chat, text } => {
                     if !text.trim().is_empty() && typing_jobs.is_empty() {
-                        let guard = state.read().await;
-                        let target = guard.selected().and_then(|index| guard.dialog(index))
+                        let target = state.selected().and_then(|index| state.dialog(index))
                             .filter(|dialog| crate::tg::client::chat_key(dialog.peer.id) == chat);
-                        if let (Some(dialog), Some(client)) = (target, guard.client()) {
+                        if let (Some(dialog), Some(client)) = (target, state.client()) {
                             if typing.should_send(tokio::time::Instant::now()) {
                                 let peer = dialog.peer;
                                 typing_jobs.spawn(async move { crate::tg::actions::send_typing(&client, peer).await });
@@ -829,16 +818,17 @@ async fn drive_login(
                 } => {
                     let submitted = if let Some(id) = edit_id {
                         let index = {
-                            let guard = state.read().await;
-                            guard.selected().filter(|index| guard.dialog(*index).is_some_and(|dialog| {
+                            state.selected().filter(|index| state.dialog(*index).is_some_and(|dialog| {
                                 crate::tg::client::chat_key(dialog.peer.id) == chat
                             }))
                         };
-                        requests::edit_text(index, &text, id, &state, &events).await
+                        if index.is_some() {
+                            open_history = tokio::task::JoinSet::new();
+                        }
+                        requests::edit_text(index, &text, id, &mut state, &events).await
                     } else {
-                        let mut guard = state.write().await;
                         let request = outbox::Text::New { body: &text, reply_to };
-                        match outbox::start(&chat, request, &mut guard, &events, &mut sends) {
+                        match outbox::start(crate::tg::transport::RealTg::new(auth.client()), &chat, request, &mut state, &events, &mut sends) {
                             Ok(()) => true,
                             Err(err) => { status_error(err, &events); false }
                         }
@@ -851,28 +841,26 @@ async fn drive_login(
                     }
                 }
                 UserAction::RetrySend { chat, id } => {
-                    let mut guard = state.write().await;
-                    if let Err(err) = outbox::start(&chat, outbox::Text::Retry(id), &mut guard, &events, &mut sends) {
+                    if let Err(err) = outbox::start(crate::tg::transport::RealTg::new(auth.client()), &chat, outbox::Text::Retry(id), &mut state, &events, &mut sends) {
                         status_error(err, &events);
                     }
                 }
                 UserAction::DismissSend { chat, id } => {
-                    let mut guard = state.write().await;
-                    if let Some(peer) = guard.selected_peer.filter(|peer| crate::tg::client::chat_key(*peer) == chat) {
-                        if let Some(nonce) = guard.outbox.dismiss(peer, id) {
-                            if let (Some(row), Some(index)) = (guard.remove_message(peer, nonce), guard.selected()) {
+                    if let Some(peer) = state.selected_peer.filter(|peer| crate::tg::client::chat_key(*peer) == chat) {
+                        if let Some(nonce) = state.outbox.dismiss(peer, id) {
+                            if let (Some(row), Some(index)) = (state.remove_message(peer, nonce), state.selected()) {
                                 let _ = events.send(AppEvent::DeleteMessage { index, row });
                             }
                         }
                     }
                 }
                 UserAction::PickAttachment { chat, caption } => {
-                    attachments.start(&*state.read().await, &chat, caption, &events);
+                    attachments.start(&state, &chat, caption, &events);
                 }
                 UserAction::CancelAttachment => attachments.cancel(),
                 UserAction::MessageMenu { chat, id, command } => {
                     use ui::MessageCommand;
-                    if !conversations::open_chat_matches(&*state.read().await, &chat) {
+                    if !conversations::open_chat_matches(&state, &chat) {
                         continue;
                     }
                     match command {
@@ -880,12 +868,13 @@ async fn drive_login(
                         MessageCommand::Reply => requests::reply_message(id, &state, &events),
                         MessageCommand::Edit => requests::begin_edit(id, &state, &events),
                         MessageCommand::Delete => {
-                            if conversations::deletable(&*state.read().await, &chat, id) {
-                                requests::delete_message(id, &state, &events).await;
+                            if conversations::deletable(&state, &chat, id) {
+                                open_history = tokio::task::JoinSet::new();
+                                requests::delete_message(id, &mut state, &events).await;
                             }
                         }
                         MessageCommand::Forward => {
-                            let targets = conversations::forward_targets(&*state.read().await, &chat, id);
+                            let targets = conversations::forward_targets(&state, &chat, id);
                             if !targets.is_empty() {
                                 let _ = events.send(AppEvent::ForwardTargets { chat, id, targets });
                             }
@@ -893,16 +882,16 @@ async fn drive_login(
                     }
                 }
                 UserAction::ForwardMessage { chat, id, destination } => {
-                    conversations::forward(&chat, id, &destination, &state, &events).await;
+                    open_history = tokio::task::JoinSet::new();
+                    conversations::forward(&chat, id, &destination, &mut state, &events).await;
                 }
                 UserAction::DialogMenu { chat, command } => {
-                    conversations::change(&chat, command, &state, &events).await;
+                    conversations::change(&chat, command, &mut state, &events).await;
                 }
                 UserAction::EditLatest(chat) => {
                     let target = {
-                        let guard = state.read().await;
-                        guard.selected_peer.filter(|peer| crate::tg::client::chat_key(*peer) == chat)
-                            .and_then(|_| requests::latest_editable(guard.messages()))
+                        state.selected_peer.filter(|peer| crate::tg::client::chat_key(*peer) == chat)
+                            .and_then(|_| requests::latest_editable(state.messages()))
                     };
                     if let Some(id) = target {
                         requests::begin_edit(id, &state, &events);
@@ -912,14 +901,14 @@ async fn drive_login(
                     let _ = events.send(AppEvent::ComposerModeClear);
                 }
                 UserAction::MarkRead(chat) => {
-                    if !state.read().await.historical {
-                        requests::mark_read(chat, &state, &events).await;
+                    if !state.historical {
+                        requests::mark_read(chat, &mut state, &events).await;
                     }
                 }
                 UserAction::OpenSettings => {
                     let _ = events.send(AppEvent::Screen(4));
                     if profile_task.is_empty() {
-                        if let Some(client) = state.read().await.client() {
+                        if let Some(client) = state.client() {
                             profile_task.spawn(requests::load_profile(client, events.clone()));
                         }
                     }
@@ -930,7 +919,7 @@ async fn drive_login(
                 }
                 UserAction::LogOut => {
                     attachments = attachments::Attachments::default();
-                    state.write().await.cancel_full_photo();
+                    state.cancel_full_photo();
                     let _ = events.send(AppEvent::AttachmentProgress { label: String::new(), cancel: false });
                     search.clear_chat();
                     search.clear_global();
@@ -943,33 +932,22 @@ async fn drive_login(
                     profile_target = None;
                     profile_presence = None;
                     older_page.shutdown().await;
-                    let mut guard = state.write().await;
-                    let updates = guard.updates_task.take();
-                    let mut downloads = std::mem::take(&mut guard.media_tasks);
-                    drop(guard);
-                    downloads.shutdown().await;
-                    if let Some(handle) = updates {
-                        handle.abort();
-                        let _ = handle.await;
-                    }
+                    open_history.shutdown().await;
+                    state.media_tasks.shutdown().await;
+                    connection.stop().await;
                     while live.try_recv().is_ok() {}
                     while media.try_recv().is_ok() {}
-                    let session = state.read().await.session();
-                    let active = session.as_deref().unwrap_or(&auth);
-                    let account = tg_rs::transport::RealTg::account(active.client());
+                    let account = crate::tg::transport::RealTg::new(auth.client());
                     if let Err(err) = logout::invalidate(&account).await {
                         tracing::debug!(error = %err, "sign out request failed");
                     }
                     drop(account);
-                    *state.write().await = AppState::default();
-                    state.write().await.unread_dirty = true;
+                    state = AppState { unread_dirty: true, ..AppState::default() };
                     drafts.clear();
                     if let Err(err) = drafts.save(&draft_path).await {
                         status_error(err, &events);
                     }
-                    let same_session = session.as_ref().is_some_and(|s| Arc::ptr_eq(s, &auth));
-                    if same_session { drop(auth); } else { close_session(auth).await; }
-                    if let Some(session) = session { close_session(session).await; }
+                    close_session(auth).await;
                     let _ = events.send(AppEvent::ProfileCleared);
                     let _ = events.send(AppEvent::Screen(0));
                     let _ = events.send(AppEvent::Dialogs(Vec::new()));
@@ -988,7 +966,7 @@ async fn drive_login(
                     match AuthSession::connect(ctx.api_id, &ctx.api_hash, &ctx.session_path).await {
                         Ok(fresh) => {
                             auth = Arc::new(fresh);
-                            state.write().await.remember(Arc::clone(&auth));
+                            state.remember(Arc::clone(&auth));
                             let _ = events.send(AppEvent::Status("Signed out".into()));
                         }
                         Err(err) => {
@@ -998,11 +976,8 @@ async fn drive_login(
                     }
                 }
                 UserAction::ClearCache => {
-                    let mut guard = state.write().await;
-                    guard.cancel_full_photo();
-                    let mut downloads = std::mem::take(&mut guard.media_tasks);
-                    drop(guard);
-                    downloads.shutdown().await;
+                    state.cancel_full_photo();
+                    state.media_tasks.shutdown().await;
                     while media.try_recv().is_ok() {}
                     let _ = events.send(AppEvent::LightboxClose);
                     requests::clear_cache(&events).await;
@@ -1010,11 +985,9 @@ async fn drive_login(
                 }
                 UserAction::CopyProfileId(id) => requests::copy_text(id, &events).await,
                 UserAction::OpenPeerProfile(chat) => {
-                    let guard = state.read().await;
-                    let selected = guard.selected().and_then(|index| guard.dialog(index));
+                    let selected = state.selected().and_then(|index| state.dialog(index));
                     let target = selected.filter(|dialog| crate::tg::client::chat_key(dialog.peer.id) == chat)
-                        .map(|dialog| dialog.peer).zip(guard.client());
-                    drop(guard);
+                        .map(|dialog| dialog.peer).zip(state.client());
                     if let Some((peer, client)) = target {
                         peer_profile.shutdown().await;
                         profile_target = Some(peer.id);
@@ -1035,11 +1008,10 @@ async fn drive_login(
                 UserAction::SearchGlobal(query) => {
                     search.clear_global();
                     let query = query.trim().to_owned();
-                    let mut guard = state.write().await;
-                    guard.set_search_results(query.clone(), Vec::new());
+                    state.set_search_results(query.clone(), Vec::new());
                     let _ = events.send(AppEvent::SearchPending(query.chars().count() >= 2));
                     if query.chars().count() >= 2 {
-                        if let Some(client) = guard.client() {
+                        if let Some(client) = state.client() {
                             search.start_global(client, query);
                         }
                     }
@@ -1048,16 +1020,15 @@ async fn drive_login(
                     search.clear_chat();
                     search.clear_global();
                     older_page = tokio::task::JoinSet::new();
-                    requests::pick_search_result(index, &state, &events, &media_tx, &drafts).await;
+                    requests::pick_search_result(index, &mut state, &events, &mut open_history);
                 }
                 UserAction::LocalSearch(query) => {
                     search.clear_chat();
                     let query = query.trim().to_owned();
                     let _ = events.send(AppEvent::ChatSearchPending(!query.is_empty()));
-                    let guard = state.read().await;
                     if !query.is_empty() {
-                        if let Some((client, dialog)) = guard.client().zip(guard.selected().and_then(|index| guard.dialog(index))) {
-                            search.start_chat(dialog.peer, client, guard.local_index.clone(), query);
+                        if let Some((client, dialog)) = state.client().zip(state.selected().and_then(|index| state.dialog(index))) {
+                            search.start_chat(dialog.peer, client, state.local_index.clone(), query);
                         }
                     }
                 }
@@ -1066,40 +1037,36 @@ async fn drive_login(
                     let _ = events.send(AppEvent::ChatSearchClear);
                 }
                 UserAction::MoreGlobalSearch => search.more_global(),
-                UserAction::MoreChatSearch => search.more_chat(state.read().await.selected_peer),
+                UserAction::MoreChatSearch => search.more_chat(state.selected_peer),
                 UserAction::JumpSearch { chat, id } => {
                     let selected = {
-                        let guard = state.read().await;
-                        guard.selected().filter(|&index| guard.dialog(index).is_some_and(|dialog| crate::tg::client::chat_key(dialog.peer.id) == chat))
+                        state.selected().filter(|&index| state.dialog(index).is_some_and(|dialog| crate::tg::client::chat_key(dialog.peer.id) == chat))
                     };
                     if let Some(index) = selected {
                         search.clear_chat();
                         older_page = tokio::task::JoinSet::new();
-                        requests::load_history_at(index, id, &state, &events, &media_tx, &drafts).await;
+                        requests::load_history_at(index, id, &state, &events, &mut open_history);
                     }
                 }
                 UserAction::LoadMoreDialogs => {
-                    requests::load_more_dialogs(&state, &events).await;
+                    requests::load_more_dialogs(&mut state, &events).await;
                 }
                 UserAction::LoadOlder(chat) => {
-                    history::request(chat, &state, &events, &mut older_page).await;
+                    history::request(chat, &state, &events, &mut older_page);
                 }
                 UserAction::VimKey(key) => match key.as_str() {
                     "j" | "k" => {
-                        let (cursor, len) = {
-                            let guard = state.read().await;
-                            (guard.vim_cursor, guard.visible_dialogs().count())
-                        };
+                        let (cursor, len) = (state.vim_cursor, state.visible_dialogs().count());
                         let delta = if key == "j" { 1 } else { -1 };
                         let next = vim_move(cursor, delta, len);
-                        state.write().await.vim_cursor = next;
+                        state.vim_cursor = next;
                         let _ = events.send(AppEvent::VimCursor(next));
                     }
                     "enter" => {
                         search.clear_chat();
                         older_page = tokio::task::JoinSet::new();
-                        let index = state.read().await.vim_cursor;
-                        requests::load_history(index as usize, &state, &events, &media_tx, &drafts).await;
+                        let index = state.vim_cursor;
+                        requests::load_history_at(index as usize, None, &state, &events, &mut open_history);
                     }
                     "i" => {
                         let _ = events.send(AppEvent::FocusComposer);
@@ -1107,7 +1074,8 @@ async fn drive_login(
                     "escape" => {
                         search.clear_chat();
                         search.clear_global();
-                        state.write().await.set_search_results(String::new(), Vec::new());
+                        state.set_search_results(String::new(), Vec::new());
+                        state.cancel_full_photo();
                         let _ = events.send(AppEvent::ChatSearchClear);
                         let _ = events.send(AppEvent::SearchCleared);
                         let _ = events.send(AppEvent::ComposerModeClear);
@@ -1117,35 +1085,38 @@ async fn drive_login(
                     _ => {}
                 },
                 UserAction::PickFolder(id) => {
-                    requests::select_folder(id, &state, &events).await;
-                    if state.read().await.selected_peer.is_none() {
+                    open_history = tokio::task::JoinSet::new();
+                    requests::select_folder(id, &mut state, &events);
+                    if state.selected_peer.is_none() {
                         search.clear_chat();
                         let _ = events.send(AppEvent::ChatSearchClear);
                         older_page = tokio::task::JoinSet::new();
                     }
                 }
                 UserAction::OpenLightbox(msg_id) => {
-                    open_lightbox(msg_id, &mut *state.write().await, &media_tx);
+                    open_lightbox(msg_id, &mut state, &media_tx);
                 }
                 UserAction::CloseLightbox => {
+                    state.cancel_full_photo();
                     let _ = events.send(AppEvent::LightboxClose);
                 }
             }
         }
-        Some(result) = sends.join_next() => {
+        // Keep protocol mutations in their channels until the requested snapshot is installed.
+        Some(result) = sends.join_next(), if open_history.is_empty() => {
             match result {
-                Ok(result) => outbox::finish(result, &state, &events).await,
+                Ok(result) => outbox::finish(result, &mut state, &events).await,
                 Err(err) => tracing::error!(error = %err, "text send job failed"),
             }
         }
-        Some(result) = attachments.jobs.join_next() => {
+        Some(result) = attachments.jobs.join_next(), if open_history.is_empty() => {
             let _ = events.send(AppEvent::AttachmentProgress { label: String::new(), cancel: false });
             match result {
                 Ok(result) => match result.message {
                     Ok(Some(message)) => {
                         let snapshot = crate::tg::client::message_info(&message, 0);
                         let download = snapshot.media.is_some().then(|| Box::new(message));
-                        requests::handle_live_message(result.peer, snapshot, download, &state, &events, &media_tx).await;
+                        requests::handle_live_message(result.peer, snapshot, download, &mut state, &events, &media_tx).await;
                         let _ = events.send(AppEvent::Status("Attachment sent".into()));
                     }
                     Ok(None) => { let _ = events.send(AppEvent::Status("Attachment cancelled".into())); }
@@ -1158,12 +1129,11 @@ async fn drive_login(
             match result {
                 Ok(Ok(page)) => {
                     let (items, more) = search.finish_global(page);
-                    let mut guard = state.write().await;
-                    let more = search::append_global(&mut guard.search_results, items, more);
-                    let _ = events.send(AppEvent::SearchResults(guard.search_results.clone(), more));
+                    let more = search::append_global(&mut state.search_results, items, more);
+                    let _ = events.send(AppEvent::SearchResults(state.search_results.clone(), more));
                 }
                 error => {
-                    let hits = state.read().await.search_results.clone();
+                    let hits = state.search_results.clone();
                     let _ = events.send(AppEvent::SearchResults(hits, false));
                     match error {
                         Ok(Err(err)) => status_error(err, &events),
@@ -1175,7 +1145,7 @@ async fn drive_login(
         }
         Some(result) = search.chat.join_next() => {
             match result {
-                Ok(Ok((peer, page))) if state.read().await.selected_peer == Some(peer) => {
+                Ok(Ok((peer, page))) if state.selected_peer == Some(peer) => {
                     let (items, more) = search.finish_chat(peer, page);
                     let _ = events.send(AppEvent::ChatSearch(items, more));
                 }
@@ -1205,9 +1175,19 @@ async fn drive_login(
             }
         }
         Some(_) = typing_jobs.join_next() => {}
+        Some(result) = open_history.join_next() => {
+            match result {
+                Ok(page) => {
+                    older_page = tokio::task::JoinSet::new();
+                    requests::finish_history(page, &mut state, &events, &media_tx, &drafts).await;
+                }
+                Err(error) if !error.is_cancelled() => status_error(error, &events),
+                Err(_) => {}
+            }
+        }
         Some(page) = older_page.join_next() => {
             match page {
-                Ok(page) => history::finish(page, &state, &events, &media_tx).await,
+                Ok(page) => history::finish(page, &mut state, &events, &media_tx).await,
                 Err(error) if error.is_cancelled() => {}
                 Err(error) => {
                     let _ = events.send(AppEvent::OlderPageFinished);
@@ -1241,7 +1221,7 @@ async fn drive_login(
             }
         }
 
-        Some(update) = live.recv() => {
+        Some(update) = live.recv(), if open_history.is_empty() => {
             match update {
                 LiveEvent::NewMessage {
                     peer,
@@ -1252,25 +1232,28 @@ async fn drive_login(
                         let _ = events.send(AppEvent::Typing(String::new()));
                     }
                     requests::handle_live_message(
-                        peer, message, download, &state, &events, &media_tx,
+                        peer, message, download, &mut state, &events, &media_tx,
                     )
                     .await;
                 }
                 LiveEvent::MessageEdited { peer, message } => {
-                    requests::apply_live_edit(peer, message, &state, &events).await;
-                    search.refresh_chat(&state, &events).await;
+                    requests::apply_live_edit(peer, message, &mut state, &events).await;
+                    search.refresh_chat(&state, &events);
                 }
                 LiveEvent::MessagesDeleted { scope, ids } => {
-                    requests::apply_live_deletion(scope, ids, &state, &events).await;
-                    search.refresh_chat(&state, &events).await;
+                    requests::apply_live_deletion(scope, ids, &mut state, &events).await;
+                    search.refresh_chat(&state, &events);
                 }
                 LiveEvent::MessageId { nonce, id } => {
                     if id > 0 {
-                        outbox::finish((nonce, Ok(tg_rs::text_send::Acknowledgement { id, date: None })), &state, &events).await;
+                        outbox::finish((nonce, Ok(tg_rs::text_send::Acknowledgement { id, date: None })), &mut state, &events).await;
                     }
                 }
+                LiveEvent::OutboxRead { peer, max_id } => {
+                    requests::apply_outbox_read(peer, max_id, &mut state, &events);
+                }
                 LiveEvent::Typing { peer, active } => {
-                    if active && state.read().await.selected_peer == Some(peer) {
+                    if active && state.selected_peer == Some(peer) {
                         typing.observe(peer, tokio::time::Instant::now());
                         let _ = events.send(AppEvent::Typing(crate::tg::client::chat_key(peer)));
                     } else if !active && typing.cancel(peer) {
@@ -1283,8 +1266,35 @@ async fn drive_login(
                         let _ = events.send(AppEvent::PeerPresence(status.label(chrono::Utc::now().timestamp()).into()));
                     }
                 }
-                LiveEvent::StreamFailed(err) => {
-                    status_error(format!("updates: {err}"), &events);
+            }
+        }
+        Some(result) = connection.stream.join_next() => {
+            match result {
+                Ok(Err(error)) => tracing::debug!(%error, "update stream ended"),
+                Err(error) => tracing::debug!(%error, "update task ended"),
+                Ok(Ok(())) => {}
+            }
+            let _ = events.send(AppEvent::Status("Reconnecting…".into()));
+            connection.retry(&ctx);
+        }
+        Some(result) = connection.reconnect.join_next() => {
+            match result {
+                Ok(Ok(session)) => {
+                    auth = Arc::new(session);
+                    state.remember(Arc::clone(&auth));
+                    if !state.dialogs_exhausted {
+                        state.set_dialog_iter(crate::tg::client::new_dialog_iter(&auth.client()));
+                    }
+                    connection.start(&auth, &live_tx).await?;
+                    let _ = events.send(AppEvent::Status("Connected".into()));
+                }
+                Ok(Err(error)) => {
+                    tracing::debug!(%error, "reconnect failed");
+                    connection.retry(&ctx);
+                }
+                Err(error) => {
+                    tracing::debug!(%error, "reconnect task ended");
+                    connection.retry(&ctx);
                 }
             }
         }
@@ -1292,15 +1302,14 @@ async fn drive_login(
         // Finished downloads are applied to the cache first, so switching
         // folders and back still shows the image instead of "Loading...".
         Some(MediaResult { peer, msg_id, path, pixels, full }) = media.recv() => {
-            let mut guard = state.write().await;
-            if guard.selected_peer == Some(peer) {
+            if state.selected_peer == Some(peer) {
                 if full {
                     if let Some(pixels) = pixels {
                         let _ = events.send(AppEvent::FullMediaReady { msg_id, pixels });
                     }
-                } else if let Some(index) = guard.selected() {
-                    if pixels.is_some() { guard.set_media_path(msg_id, &path); }
-                    if guard.messages().iter().any(|message| message.id == msg_id) {
+                } else if let Some(index) = state.selected() {
+                    if pixels.is_some() { state.set_media_path(msg_id, &path); }
+                    if state.messages().iter().any(|message| message.id == msg_id) {
                         let _ = events.send(AppEvent::MediaReady { index, msg_id, pixels });
                     }
                 }
@@ -1308,9 +1317,10 @@ async fn drive_login(
         }
 
         }
-        organization::publish_unread(&mut *state.write().await, &events);
+        organization::publish_unread(&mut state, &events);
     }
-    state.write().await.cancel_full_photo();
+    state.cancel_full_photo();
+    connection.stop().await;
     drafts.save(&draft_path).await?;
     Ok(())
 }
@@ -1326,8 +1336,9 @@ async fn close_session(session: Arc<AuthSession>) {
 async fn report(
     result: Result<AuthStep>,
     events: &mpsc::UnboundedSender<AppEvent>,
-    state: &Arc<RwLock<AppState>>,
-    ctx: &WorkerContext,
+    state: &mut AppState,
+    auth: &AuthSession,
+    connection: &mut live_connection::LiveConnection,
     live: &mpsc::Sender<LiveEvent>,
 ) {
     match result {
@@ -1342,78 +1353,12 @@ async fn report(
             }
             AuthStep::LoggedIn => {
                 requests::show_dialogs(state, events).await;
-                spawn_updates_once(ctx.clone(), state, live.clone()).await;
+                if let Err(error) = connection.start(auth, live).await {
+                    status_error(error, events);
+                }
             }
         },
         Err(err) => status_error(err, events),
-    }
-}
-
-/// Start the live update task once, after dialogs have cached the peers.
-async fn spawn_updates_once(
-    ctx: WorkerContext,
-    state: &Arc<RwLock<AppState>>,
-    live: mpsc::Sender<LiveEvent>,
-) {
-    if !state.write().await.mark_updates_started() {
-        return;
-    }
-    let task_state = Arc::clone(state);
-    let handle = tokio::spawn(async move {
-        updates_loop(ctx, task_state, live).await;
-    });
-    state.write().await.set_updates_task(handle);
-}
-
-/// Run the stream, then reconnect with a fixed backoff whenever it fails.
-async fn updates_loop(
-    ctx: WorkerContext,
-    state: Arc<RwLock<AppState>>,
-    live: mpsc::Sender<LiveEvent>,
-) {
-    loop {
-        // Take the state lock only to clone the Arc. `take_updates()` is a
-        // separate await: never hold the RwLock guard across it, or a writer
-        // (history load, reconnect) can be starved indefinitely.
-        let session = state.read().await.session();
-        let pair = match session {
-            Some(session) => {
-                let client = session.client();
-                session
-                    .take_updates()
-                    .await
-                    .map(|receiver| (client, receiver))
-            }
-            None => None,
-        };
-
-        match pair {
-            Some((client, receiver)) => {
-                if let Err(err) = updates::stream_once(client, receiver, &live).await {
-                    if live
-                        .send(LiveEvent::StreamFailed(err.to_string()))
-                        .await
-                        .is_err()
-                    {
-                        return;
-                    }
-                    tokio::time::sleep(RECONNECT_DELAY).await;
-                    reconnect_session(&ctx, &state).await;
-                }
-            }
-            None => {
-                reconnect_session(&ctx, &state).await;
-                tokio::time::sleep(RECONNECT_DELAY).await;
-            }
-        }
-    }
-}
-
-/// Rebuild the sender pool so the update stream gets a fresh receiver.
-async fn reconnect_session(ctx: &WorkerContext, state: &Arc<RwLock<AppState>>) {
-    match AuthSession::connect(ctx.api_id, &ctx.api_hash, &ctx.session_path).await {
-        Ok(auth) => state.write().await.remember(Arc::new(auth)),
-        Err(err) => tracing::warn!(error = %err, "update stream reconnect failed"),
     }
 }
 
@@ -1481,10 +1426,12 @@ fn open_lightbox(msg_id: i32, state: &mut AppState, media: &mpsc::UnboundedSende
             .await;
             match result {
                 Ok(path) => {
-                    let pixels =
-                        crate::tg::pixels::load(path.clone(), crate::tg::pixels::LIGHTBOX_EDGE)
-                            .await
-                            .ok();
+                    let pixels = crate::tg::pixels::load_media(
+                        path.clone(),
+                        crate::tg::pixels::MediaSize::Lightbox,
+                    )
+                    .await
+                    .ok();
                     let _ = media.send(MediaResult {
                         peer: peer.id,
                         msg_id,
@@ -1595,9 +1542,7 @@ mod tests {
         assert!(state.session.is_none());
         assert!(state.dialogs.is_empty());
         assert_eq!(state.selected(), None);
-        assert!(!state.updates_started);
-        assert!(state.updates_task.is_none());
-        assert!(state.session().is_none());
+        assert!(state.client().is_none());
     }
 
     #[test]
@@ -1628,10 +1573,37 @@ mod tests {
     }
 
     #[test]
-    fn update_task_starts_only_once() {
+    fn outbox_read_markers_are_monotonic_and_scoped_to_the_peer() {
         let mut state = AppState::default();
-        assert!(state.mark_updates_started());
-        assert!(!state.mark_updates_started());
+        let peer = PeerId::user(1).unwrap();
+        let other = PeerId::user(2).unwrap();
+        state.set_dialogs(vec![dialog(1, "Alice"), dialog(2, "Bob")]);
+        state.set_open(
+            0,
+            peer,
+            vec![
+                message_at("sent", true, 4, 0, 0),
+                message_at("received", false, 5, 0, 0),
+                message_at("later", true, 7, 0, 0),
+            ],
+        );
+        let (events, mut views) = mpsc::unbounded_channel();
+        super::requests::apply_outbox_read(other, 9, &mut state, &events);
+        assert!(!state.messages()[0].is_read);
+        super::requests::apply_outbox_read(peer, 6, &mut state, &events);
+        super::requests::apply_outbox_read(peer, 3, &mut state, &events);
+        assert_eq!(state.dialog(0).unwrap().read_outbox_max_id, 6);
+        assert!(state.messages()[0].is_read);
+        assert!(!state.messages()[2].is_read);
+        assert!(matches!(
+            views.try_recv(),
+            Ok(AppEvent::ReplaceMessage {
+                index: 0,
+                row: 0,
+                ..
+            })
+        ));
+        assert!(views.try_recv().is_err());
     }
 
     #[test]

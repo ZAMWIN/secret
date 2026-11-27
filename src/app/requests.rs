@@ -7,11 +7,11 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use grammers_client::message::Message;
-use tokio::sync::{mpsc::UnboundedSender, RwLock};
+use tokio::sync::mpsc::UnboundedSender;
 
 use crate::tg::actions;
 use crate::tg::client::{
-    chat_key, get_history, get_profile, list_dialogs, list_folders, new_dialog_iter,
+    chat_key, get_history, get_profile, list_dialogs, list_folders, new_dialog_iter, History,
 };
 use crate::tg::local_index::LocalIndex;
 use crate::tg::{downloader, Client, DialogInfo, FolderInfo, MessageInfo, PeerId};
@@ -25,8 +25,8 @@ use super::{
 };
 
 /// Start one background media download; completion returns to the worker.
-pub(super) async fn queue_downloads(
-    state: &Arc<RwLock<AppState>>,
+pub(super) fn queue_downloads(
+    state: &mut AppState,
     client: &Client,
     peer: PeerId,
     messages: impl IntoIterator<Item = Message>,
@@ -35,7 +35,6 @@ pub(super) async fn queue_downloads(
     let Some(cache_dir) = downloader::media_cache_dir() else {
         return;
     };
-    let mut state = state.write().await;
     if state.selected_peer != Some(peer) {
         return;
     }
@@ -59,7 +58,8 @@ async fn download_message(
     let (path, pixels) = match downloader::download_media(&client, &message, &cache_dir).await {
         Ok(path) => {
             let pixels =
-                crate::tg::pixels::load(path.clone(), crate::tg::pixels::PREVIEW_EDGE).await;
+                crate::tg::pixels::load_media(path.clone(), crate::tg::pixels::MediaSize::Preview)
+                    .await;
             if let Err(error) = &pixels {
                 tracing::debug!(%error, msg_id, "media decode failed");
             }
@@ -80,15 +80,11 @@ async fn download_message(
 }
 
 /// Index loaded messages in a blocking task, off the UI and tokio workers.
-pub(super) async fn index_messages(
-    state: &RwLock<AppState>,
-    peer: PeerId,
-    messages: Vec<MessageInfo>,
-) {
+pub(super) async fn index_messages(state: &mut AppState, peer: PeerId, messages: Vec<MessageInfo>) {
     if messages.is_empty() {
         return;
     }
-    let existing = state.read().await.local_index.clone();
+    let existing = state.local_index.clone();
     let result = tokio::task::spawn_blocking(move || {
         let index = match existing {
             Some(index) => index,
@@ -99,15 +95,15 @@ pub(super) async fn index_messages(
     })
     .await;
     match result {
-        Ok(Ok(index)) => state.write().await.local_index = Some(index),
+        Ok(Ok(index)) => state.local_index = Some(index),
         Ok(Err(err)) => tracing::warn!(error = %err, "local indexing failed"),
         Err(err) => tracing::warn!(error = %err, "local indexing task failed"),
     }
 }
 
 /// Drop one message from the offline index after a server-side deletion.
-async fn unindex_message(state: &Arc<RwLock<AppState>>, peer: PeerId, msg_id: i32) {
-    let index = state.read().await.local_index.clone();
+async fn unindex_message(state: &AppState, peer: PeerId, msg_id: i32) {
+    let index = state.local_index.clone();
     if let Some(index) = index {
         match tokio::task::spawn_blocking(move || index.remove(peer, msg_id)).await {
             Ok(Ok(())) => {}
@@ -118,14 +114,11 @@ async fn unindex_message(state: &Arc<RwLock<AppState>>, peer: PeerId, msg_id: i3
 }
 
 /// Switch to the dialog screen and load its real conversation list.
-pub(super) async fn show_dialogs(
-    state: &Arc<RwLock<AppState>>,
-    events: &UnboundedSender<AppEvent>,
-) {
+pub(super) async fn show_dialogs(state: &mut AppState, events: &UnboundedSender<AppEvent>) {
     let _ = events.send(AppEvent::Screen(3));
     let _ = events.send(AppEvent::Status("Loading dialogs...".into()));
 
-    let Some(client) = state.read().await.client() else {
+    let Some(client) = state.client() else {
         status_error("no active Telegram session", events);
         return;
     };
@@ -151,14 +144,13 @@ pub(super) async fn show_dialogs(
             let exhausted = page.exhausted;
             // One copy for the cache, one owned copy for the UI channel.
             let visible = {
-                let mut guard = state.write().await;
-                guard.set_dialogs(page.dialogs);
-                guard.set_dialog_iter(iter);
-                guard.dialogs_exhausted = exhausted;
-                guard.set_folders(folders.clone());
-                guard.resolve_visible_selected();
-                let selected = guard.selected();
-                let visible = guard.dialog_snapshot();
+                state.set_dialogs(page.dialogs);
+                state.set_dialog_iter(iter);
+                state.dialogs_exhausted = exhausted;
+                state.set_folders(folders.clone());
+                state.resolve_visible_selected();
+                let selected = state.selected();
+                let visible = state.dialog_snapshot();
                 (visible, selected)
             };
             let _ = events.send(AppEvent::Folders(folders));
@@ -178,26 +170,22 @@ pub(super) async fn show_dialogs(
 }
 
 /// Fetch the next page of dialogs when the sidebar is scrolled to the bottom.
-pub(super) async fn load_more_dialogs(
-    state: &Arc<RwLock<AppState>>,
-    events: &UnboundedSender<AppEvent>,
-) {
+pub(super) async fn load_more_dialogs(state: &mut AppState, events: &UnboundedSender<AppEvent>) {
     let (iter, client) = {
-        let mut guard = state.write().await;
-        if guard.dialogs_loading || guard.dialogs_exhausted {
-            let _ = events.send(AppEvent::DialogsPageFinished(!guard.dialogs_exhausted));
+        if state.dialogs_loading || state.dialogs_exhausted {
+            let _ = events.send(AppEvent::DialogsPageFinished(!state.dialogs_exhausted));
             return;
         }
-        guard.dialogs_loading = true;
-        (guard.take_dialog_iter(), guard.client())
+        state.dialogs_loading = true;
+        (state.take_dialog_iter(), state.client())
     };
     let Some(mut iter) = iter else {
-        state.write().await.dialogs_loading = false;
+        state.dialogs_loading = false;
         let _ = events.send(AppEvent::DialogsPageFinished(false));
         return;
     };
     let Some(client) = client else {
-        state.write().await.put_dialog_iter(iter, false);
+        state.put_dialog_iter(iter, false);
         let _ = events.send(AppEvent::DialogsPageFinished(true));
         return;
     };
@@ -205,16 +193,15 @@ pub(super) async fn load_more_dialogs(
     match list_dialogs(&client, &mut iter, DIALOG_LIMIT).await {
         Ok(page) => {
             let (added, snapshot, exhausted) = {
-                let mut guard = state.write().await;
-                guard.put_dialog_iter(iter, page.exhausted);
-                let added = guard.merge_dialogs(page.dialogs);
-                let snapshot = (!added.is_empty() && guard.custom_folder().is_some()).then(|| {
-                    guard.resolve_visible_selected();
-                    (guard.dialog_snapshot(), guard.selected())
+                state.put_dialog_iter(iter, page.exhausted);
+                let added = state.merge_dialogs(page.dialogs);
+                let snapshot = (!added.is_empty() && state.custom_folder().is_some()).then(|| {
+                    state.resolve_visible_selected();
+                    (state.dialog_snapshot(), state.selected())
                 });
-                (added, snapshot, guard.dialogs_exhausted)
+                (added, snapshot, state.dialogs_exhausted)
             };
-            let total = state.read().await.dialogs.len();
+            let total = state.dialogs.len();
             if let Some((dialogs, selected)) = snapshot {
                 let _ = events.send(AppEvent::Dialogs(dialogs));
                 let _ = events.send(AppEvent::Selected(
@@ -228,52 +215,78 @@ pub(super) async fn load_more_dialogs(
             let _ = events.send(AppEvent::Status(format!("Loaded {total} dialogs{suffix}")));
         }
         Err(err) => {
-            state.write().await.put_dialog_iter(iter, false);
+            state.put_dialog_iter(iter, false);
             let _ = events.send(AppEvent::DialogsPageFinished(true));
             status_error(err, events);
         }
     }
 }
 
-/// Load history for the clicked dialog and attach it to the sidebar row.
-pub(super) async fn load_history(
-    index: usize,
-    state: &Arc<RwLock<AppState>>,
-    events: &UnboundedSender<AppEvent>,
-    media: &UnboundedSender<MediaResult>,
-    drafts: &Drafts,
-) {
-    load_history_at(index, None, state, events, media, drafts).await;
+/// A history request tagged with the peer, since its sidebar row can move.
+pub(super) struct OpenHistory {
+    peer: PeerId,
+    target: Option<i32>,
+    result: anyhow::Result<History>,
 }
 
-pub(super) async fn load_history_at(
+/// Fetch the requested window without blocking the application event loop.
+pub(super) fn load_history_at(
     index: usize,
     target: Option<i32>,
-    state: &Arc<RwLock<AppState>>,
+    state: &AppState,
     events: &UnboundedSender<AppEvent>,
-    media: &UnboundedSender<MediaResult>,
-    drafts: &Drafts,
+    jobs: &mut tokio::task::JoinSet<OpenHistory>,
 ) {
-    let Some(dialog) = state.read().await.dialog(index).cloned() else {
+    let Some(dialog) = state.dialog(index) else {
         return;
     };
     let _ = events.send(AppEvent::ChatSearchClear);
     let _ = events.send(AppEvent::Status("Loading history...".into()));
 
-    let Some(client) = state.read().await.client() else {
+    let Some(client) = state.client() else {
         status_error("no active Telegram session", events);
         return;
     };
 
-    match get_history(
-        &client,
-        &dialog.peer,
-        dialog.read_outbox_max_id,
-        HISTORY_LIMIT,
-        target.map(|id| id.saturating_add(1)),
-    )
-    .await
-    {
+    let peer = dialog.peer;
+    let read_marker = dialog.read_outbox_max_id;
+    *jobs = tokio::task::JoinSet::new();
+    jobs.spawn(async move {
+        let result = get_history(
+            &client,
+            &peer,
+            read_marker,
+            HISTORY_LIMIT,
+            target.map(|id| id.saturating_add(1)),
+        )
+        .await;
+        OpenHistory {
+            peer: peer.id,
+            target,
+            result,
+        }
+    });
+}
+
+pub(super) async fn finish_history(
+    OpenHistory {
+        peer,
+        target,
+        result,
+    }: OpenHistory,
+    state: &mut AppState,
+    events: &UnboundedSender<AppEvent>,
+    media: &UnboundedSender<MediaResult>,
+    drafts: &Drafts,
+) {
+    let Some(index) = state
+        .visible_dialogs()
+        .position(|dialog| dialog.peer.id == peer)
+    else {
+        return;
+    };
+    let unread = state.dialog(index).map_or(0, |dialog| dialog.unread_count);
+    match result {
         Ok(mut history) => {
             if target.is_some_and(|id| !history.messages.iter().any(|message| message.id == id)) {
                 status_error("message is no longer available", events);
@@ -283,34 +296,31 @@ pub(super) async fn load_history_at(
             let indexed = history.messages.clone();
             // Cache and channel each own their snapshot; no shared pointer needed.
             {
-                let mut guard = state.write().await;
-                guard.media_tasks.abort_all();
+                state.media_tasks.abort_all();
                 if target.is_none() {
                     history
                         .messages
-                        .extend(guard.outbox.messages(dialog.peer.id).cloned());
+                        .extend(state.outbox.messages(peer).cloned());
                 }
-                guard.set_open(index, dialog.peer.id, history.messages.clone());
-                guard.historical = target.is_some();
-                guard.history_exhausted = count < HISTORY_LIMIT;
+                state.set_open(index, peer, history.messages.clone());
+                state.historical = target.is_some();
+                state.history_exhausted = count < HISTORY_LIMIT;
             }
             let _ = events.send(AppEvent::LightboxClose);
             let _ = events.send(AppEvent::Selected(index as i32));
             let _ = events.send(AppEvent::History {
                 index,
                 messages: history.messages,
-                unread: if target.is_some() {
-                    0
-                } else {
-                    dialog.unread_count
-                },
+                unread: if target.is_some() { 0 } else { unread },
                 more: count == HISTORY_LIMIT,
-                draft: drafts.text(&chat_key(dialog.peer.id)).to_owned(),
+                draft: drafts.text(&chat_key(peer)).to_owned(),
             });
             let _ = events.send(AppEvent::Historical(target));
-            queue_downloads(state, &client, dialog.peer.id, history.downloads, media).await;
+            if let Some(client) = state.client() {
+                queue_downloads(state, &client, peer, history.downloads, media);
+            }
             let _ = events.send(AppEvent::Status(format!("Loaded {count} messages")));
-            index_messages(state, dialog.peer.id, indexed).await;
+            index_messages(state, peer, indexed).await;
         }
         Err(err) => {
             let _ = events.send(AppEvent::OlderPageFinished);
@@ -366,7 +376,7 @@ pub(super) async fn edit_text(
     index: Option<usize>,
     text: &str,
     msg_id: i32,
-    state: &Arc<RwLock<AppState>>,
+    state: &mut AppState,
     events: &UnboundedSender<AppEvent>,
 ) -> bool {
     let Some(index) = index else {
@@ -378,15 +388,13 @@ pub(super) async fn edit_text(
         return false;
     }
     let Some((peer_ref, peer)) = state
-        .read()
-        .await
         .dialog(index)
         .map(|dialog| (dialog.peer, dialog.peer.id))
     else {
         status_error("selected chat is unavailable", events);
         return false;
     };
-    let Some(client) = state.read().await.client() else {
+    let Some(client) = state.client() else {
         status_error("no active Telegram session", events);
         return false;
     };
@@ -395,10 +403,7 @@ pub(super) async fn edit_text(
     match actions::edit_message(&client, &peer_ref, msg_id, body).await {
         Ok(()) => {
             let rich_text = text_parser::format_markdown(body, &[]);
-            let edited = state
-                .write()
-                .await
-                .edit_cached(peer, msg_id, body.into(), rich_text);
+            let edited = state.edit_cached(peer, msg_id, body.into(), rich_text);
             if let Some((row, message)) = edited {
                 let _ = events.send(AppEvent::ReplaceMessage {
                     index,
@@ -420,12 +425,10 @@ pub(super) async fn edit_text(
 /// Copy a message's text to the system clipboard without touching the UI thread.
 pub(super) async fn copy_message(
     msg_id: i32,
-    state: &Arc<RwLock<AppState>>,
+    state: &AppState,
     events: &UnboundedSender<AppEvent>,
 ) {
     let text = state
-        .read()
-        .await
         .messages()
         .iter()
         .find(|message| message.id == msg_id && !message.text.is_empty())
@@ -453,27 +456,22 @@ pub(super) async fn copy_text(text: String, events: &UnboundedSender<AppEvent>) 
 }
 
 /// Show the reply banner for one cached message.
-pub(super) fn reply_message(
-    msg_id: i32,
-    state: &Arc<RwLock<AppState>>,
-    events: &UnboundedSender<AppEvent>,
-) {
-    let Some(preview) = state.try_read().ok().and_then(|guard| {
-        guard
-            .messages()
-            .iter()
-            .find(|message| message.id == msg_id)
-            .map(|message| {
-                message
-                    .text
-                    .lines()
-                    .next()
-                    .unwrap_or_default()
-                    .chars()
-                    .take(40)
-                    .collect::<String>()
-            })
-    }) else {
+pub(super) fn reply_message(msg_id: i32, state: &AppState, events: &UnboundedSender<AppEvent>) {
+    let Some(preview) = state
+        .messages()
+        .iter()
+        .find(|message| message.id == msg_id)
+        .map(|message| {
+            message
+                .text
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .chars()
+                .take(40)
+                .collect::<String>()
+        })
+    else {
         return;
     };
     let _ = events.send(AppEvent::ReplyTo { msg_id, preview });
@@ -489,18 +487,13 @@ pub(super) fn latest_editable(messages: &[MessageInfo]) -> Option<i32> {
 }
 
 /// Load an outgoing message's text into the composer for editing.
-pub(super) fn begin_edit(
-    msg_id: i32,
-    state: &Arc<RwLock<AppState>>,
-    events: &UnboundedSender<AppEvent>,
-) {
-    let Some(text) = state.try_read().ok().and_then(|guard| {
-        guard
-            .messages()
-            .iter()
-            .find(|message| message.id == msg_id && message.is_outgoing)
-            .map(|message| message.text.clone())
-    }) else {
+pub(super) fn begin_edit(msg_id: i32, state: &AppState, events: &UnboundedSender<AppEvent>) {
+    let Some(text) = state
+        .messages()
+        .iter()
+        .find(|message| message.id == msg_id && message.is_outgoing)
+        .map(|message| message.text.clone())
+    else {
         return;
     };
     let _ = events.send(AppEvent::EditDraft { msg_id, text });
@@ -509,13 +502,12 @@ pub(super) fn begin_edit(
 /// Delete one accepted message on the server and from the local cache.
 pub(super) async fn delete_message(
     msg_id: i32,
-    state: &Arc<RwLock<AppState>>,
+    state: &mut AppState,
     events: &UnboundedSender<AppEvent>,
 ) {
     let selected = {
-        let guard = state.read().await;
-        guard.selected().and_then(|index| {
-            guard.dialog(index).map(|dialog| {
+        state.selected().and_then(|index| {
+            state.dialog(index).map(|dialog| {
                 let peer = dialog.peer.id;
                 (index, dialog.peer, peer)
             })
@@ -524,13 +516,13 @@ pub(super) async fn delete_message(
     let Some((index, peer_ref, peer)) = selected else {
         return;
     };
-    let Some(client) = state.read().await.client() else {
+    let Some(client) = state.client() else {
         return;
     };
     let _ = events.send(AppEvent::Status("Deleting...".into()));
     match actions::delete_messages(&client, &peer_ref, &[msg_id]).await {
         Ok(()) => {
-            let row = state.write().await.remove_message_by_id(peer, msg_id);
+            let row = state.remove_message_by_id(peer, msg_id);
             if let Some(row) = row {
                 let _ = events.send(AppEvent::DeleteMessage { index, row });
                 unindex_message(state, peer, msg_id).await;
@@ -544,13 +536,12 @@ pub(super) async fn delete_message(
 /// Mark the open chat as read when its feed was scrolled to the bottom.
 pub(super) async fn mark_read(
     chat: String,
-    state: &Arc<RwLock<AppState>>,
+    state: &mut AppState,
     events: &UnboundedSender<AppEvent>,
 ) {
     let peer = {
-        let guard = state.read().await;
-        guard.selected().and_then(|index| {
-            let dialog = guard.dialog(index)?;
+        state.selected().and_then(|index| {
+            let dialog = state.dialog(index)?;
             (chat_key(dialog.peer.id) == chat && dialog.unread_count > 0)
                 .then_some((index, dialog.peer))
         })
@@ -558,17 +549,12 @@ pub(super) async fn mark_read(
     let Some((index, peer_ref)) = peer else {
         return;
     };
-    let Some(client) = state.read().await.client() else {
+    let Some(client) = state.client() else {
         return;
     };
     match actions::mark_as_read(&client, &peer_ref).await {
         Ok(()) => {
-            super::organization::clear_unread(
-                &mut *state.write().await,
-                peer_ref.id,
-                Some(index),
-                events,
-            );
+            super::organization::clear_unread(state, peer_ref.id, Some(index), events);
         }
         Err(err) => status_error(err, events),
     }
@@ -595,28 +581,26 @@ pub(super) async fn clear_cache(events: &UnboundedSender<AppEvent>) {
 }
 
 /// Open a chat found by global search, inserting it into the dialog cache.
-pub(super) async fn pick_search_result(
+pub(super) fn pick_search_result(
     index: usize,
-    state: &Arc<RwLock<AppState>>,
+    state: &mut AppState,
     events: &UnboundedSender<AppEvent>,
-    media: &UnboundedSender<MediaResult>,
-    drafts: &Drafts,
+    jobs: &mut tokio::task::JoinSet<OpenHistory>,
 ) {
-    let Some(hit) = state.read().await.search_result(index).cloned() else {
+    let Some(hit) = state.search_result(index).cloned() else {
         return;
     };
     let visible = {
-        let mut guard = state.write().await;
-        let archived = guard
+        let archived = state
             .dialogs
             .iter()
             .any(|dialog| dialog.peer.id == hit.peer.id && dialog.is_archived);
-        guard.set_folder_id(if archived {
+        state.set_folder_id(if archived {
             super::ARCHIVE_FOLDER_ID
         } else {
             ALL_FOLDER_ID
         });
-        guard.remember_dialog(DialogInfo {
+        state.remember_dialog(DialogInfo {
             title: hit.title,
             unread_count: 0,
             preview: hit.preview,
@@ -630,17 +614,26 @@ pub(super) async fn pick_search_result(
             muted: false,
             unread_mark: false,
         });
-        guard.set_search_results(String::new(), Vec::new());
-        let _ = events.send(AppEvent::Status(guard.folder_title()));
-        guard.dialog_snapshot()
+        state.resolve_visible_selected();
+        if state.selected().is_none() {
+            state.close_chat();
+            state.media_tasks.abort_all();
+            let _ = events.send(AppEvent::LightboxClose);
+        }
+        state.set_search_results(String::new(), Vec::new());
+        let _ = events.send(AppEvent::Status(state.folder_title()));
+        state.dialog_snapshot()
     };
     let target = visible
         .iter()
         .position(|dialog| dialog.peer.id == hit.peer.id);
     let _ = events.send(AppEvent::Dialogs(visible));
+    let _ = events.send(AppEvent::Selected(
+        state.selected().map_or(-1, |row| row as i32),
+    ));
     let _ = events.send(AppEvent::SearchCleared);
     if let Some(index) = target {
-        load_history_at(index, hit.message_id, state, events, media, drafts).await;
+        load_history_at(index, hit.message_id, state, events, jobs);
     }
 }
 
@@ -652,11 +645,11 @@ pub(super) async fn handle_live_message(
     peer: PeerId,
     message: MessageInfo,
     download: Option<Box<Message>>,
-    state: &Arc<RwLock<AppState>>,
+    state: &mut AppState,
     events: &UnboundedSender<AppEvent>,
     media: &UnboundedSender<MediaResult>,
 ) {
-    let result = state.write().await.apply_message(peer, &message);
+    let result = state.apply_message(peer, &message);
     let Some((delta, change)) = result else {
         // Unknown peer: wait for the next explicit dialog load.
         return;
@@ -672,22 +665,56 @@ pub(super) async fn handle_live_message(
         index_messages(state, peer, vec![snapshot]).await;
     }
 
-    let client = state.read().await.client();
+    let client = state.client();
     if let (Some(message), Some(client)) = (download, client) {
-        queue_downloads(state, &client, peer, [*message], media).await;
+        queue_downloads(state, &client, peer, [*message], media);
+    }
+}
+
+pub(super) fn apply_outbox_read(
+    peer: PeerId,
+    max_id: i32,
+    state: &mut AppState,
+    events: &UnboundedSender<AppEvent>,
+) {
+    let Some(dialog) = state
+        .dialogs
+        .iter_mut()
+        .find(|dialog| dialog.peer.id == peer)
+    else {
+        return;
+    };
+    if max_id <= dialog.read_outbox_max_id {
+        return;
+    }
+    dialog.read_outbox_max_id = max_id;
+    if state.selected_peer != Some(peer) {
+        return;
+    }
+    let Some(index) = state.selected() else {
+        return;
+    };
+    for (row, message) in state.messages.iter_mut().enumerate() {
+        if message.is_outgoing && !message.is_read && (1..=max_id).contains(&message.id) {
+            message.is_read = true;
+            let _ = events.send(AppEvent::ReplaceMessage {
+                index,
+                row,
+                message: message.clone(),
+            });
+        }
     }
 }
 
 pub(super) async fn apply_live_edit(
     peer: PeerId,
     mut message: MessageInfo,
-    state: &Arc<RwLock<AppState>>,
+    state: &mut AppState,
     events: &UnboundedSender<AppEvent>,
 ) {
     {
-        let mut guard = state.write().await;
-        if guard.selected_peer == Some(peer) {
-            if let Some((row, cached)) = guard
+        if state.selected_peer == Some(peer) {
+            if let Some((row, cached)) = state
                 .messages
                 .iter_mut()
                 .enumerate()
@@ -696,7 +723,7 @@ pub(super) async fn apply_live_edit(
                 message.is_read = cached.is_read;
                 message.random_id = cached.random_id;
                 *cached = message.clone();
-                if let Some(index) = guard.selected() {
+                if let Some(index) = state.selected() {
                     let _ = events.send(AppEvent::ReplaceMessage {
                         index,
                         row,
@@ -712,23 +739,22 @@ pub(super) async fn apply_live_edit(
 pub(super) async fn apply_live_deletion(
     scope: crate::tg::updates::DeleteScope,
     ids: Vec<i32>,
-    state: &Arc<RwLock<AppState>>,
+    state: &mut AppState,
     events: &UnboundedSender<AppEvent>,
 ) {
     let index = {
-        let mut guard = state.write().await;
-        if let Some((peer, index)) = guard
+        if let Some((peer, index)) = state
             .selected_peer
             .filter(|peer| scope.matches(*peer))
-            .zip(guard.selected())
+            .zip(state.selected())
         {
             for &id in &ids {
-                if let Some(row) = guard.remove_message_by_id(peer, id) {
+                if let Some(row) = state.remove_message_by_id(peer, id) {
                     let _ = events.send(AppEvent::DeleteMessage { index, row });
                 }
             }
         }
-        guard.local_index.clone()
+        state.local_index.clone()
     };
     if let Some(index) = index {
         match tokio::task::spawn_blocking(move || index.remove_deleted(scope, &ids)).await {
@@ -740,19 +766,14 @@ pub(super) async fn apply_live_deletion(
 }
 
 /// Switch folders and repaint the sidebar from the cached dialog list.
-pub(super) async fn select_folder(
-    folder: i32,
-    state: &Arc<RwLock<AppState>>,
-    events: &UnboundedSender<AppEvent>,
-) {
+pub(super) fn select_folder(folder: i32, state: &mut AppState, events: &UnboundedSender<AppEvent>) {
     let (visible, selected, title) = {
-        let mut guard = state.write().await;
-        guard.set_folder_id(folder);
-        guard.resolve_visible_selected();
+        state.set_folder_id(folder);
+        state.resolve_visible_selected();
         (
-            guard.dialog_snapshot(),
-            guard.selected(),
-            guard.folder_title(),
+            state.dialog_snapshot(),
+            state.selected(),
+            state.folder_title(),
         )
     };
 
@@ -765,9 +786,49 @@ pub(super) async fn select_folder(
         None => {
             let _ = events.send(AppEvent::Selected(-1));
             let _ = events.send(AppEvent::LightboxClose);
-            let mut guard = state.write().await;
-            guard.media_tasks.abort_all();
-            guard.close_chat();
+            state.media_tasks.abort_all();
+            state.close_chat();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::tests::dialog;
+    use tokio::sync::mpsc;
+
+    #[tokio::test]
+    async fn history_result_follows_the_peer_after_sidebar_reorder() {
+        let mut state = AppState::default();
+        let target = dialog(2, "Target");
+        let peer = target.peer.id;
+        state.set_dialogs(vec![target, dialog(1, "Other chat")]);
+        state.dialogs.swap(0, 1);
+        let (events, mut views) = mpsc::unbounded_channel();
+        let (media, _downloads) = mpsc::unbounded_channel();
+        finish_history(
+            OpenHistory {
+                peer,
+                target: None,
+                result: Ok(History {
+                    messages: Vec::new(),
+                    downloads: Vec::new(),
+                }),
+            },
+            &mut state,
+            &events,
+            &media,
+            &Drafts::default(),
+        )
+        .await;
+        assert_eq!(state.selected(), Some(1));
+        assert_eq!(state.selected_peer, Some(peer));
+        assert!(matches!(views.try_recv(), Ok(AppEvent::LightboxClose)));
+        assert!(matches!(views.try_recv(), Ok(AppEvent::Selected(1))));
+        assert!(matches!(
+            views.try_recv(),
+            Ok(AppEvent::History { index: 1, .. })
+        ));
     }
 }

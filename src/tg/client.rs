@@ -408,8 +408,8 @@ pub async fn get_profile(client: &Client) -> Result<ProfileInfo> {
 
 /// Path of the small cached avatar for `id`, under the app data directory.
 fn avatar_file(id: PeerId) -> Option<PathBuf> {
-    let name = format!("{}.jpg", id.bot_api_dialog_id()?);
-    Some(dirs::data_dir()?.join("tg-rs").join("avatars").join(name))
+    let name = format!("avatar-{}.jpg", id.bot_api_dialog_id()?);
+    Some(downloader::media_cache_dir()?.join(name))
 }
 
 /// Load a small profile photo, downloading it once into a disk cache.
@@ -751,10 +751,13 @@ mod tests {
     }
 
     #[test]
-    fn avatar_cache_uses_a_peer_named_jpeg() {
+    fn avatar_cache_uses_a_peer_named_jpeg_in_the_managed_media_directory() {
         let path = avatar_file(PeerId::user(1).expect("valid user id")).expect("avatar path");
-        assert_eq!(path.file_name(), Some(OsStr::new("1.jpg")));
-        assert!(path.parent().expect("parent").ends_with("avatars"));
+        assert_eq!(path.file_name(), Some(OsStr::new("avatar-1.jpg")));
+        assert_eq!(
+            path.parent(),
+            super::downloader::media_cache_dir().as_deref()
+        );
     }
 
     #[test]

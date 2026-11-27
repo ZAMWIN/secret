@@ -1,40 +1,38 @@
 //! Channel-backed transport with deterministic completions and live fixtures.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 
 use anyhow::Context as _;
+use tg_rs::text_send::Acknowledgement;
 use tokio::sync::{mpsc, oneshot};
 
-use super::{SentText, TgClient, TgEvent};
+use super::{SentText, TgClient};
 
 /// A recorded send; a test controls when the RPC eventually completes.
 #[derive(Debug)]
 pub struct MockSend {
     pub text: SentText,
-    pub reply: oneshot::Sender<Result<i32, String>>,
+    pub reply: oneshot::Sender<Result<Acknowledgement, String>>,
 }
 
 /// A Telegram transport with no network or session dependency.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct MockTg {
     sends: mpsc::Sender<MockSend>,
-    events: Option<mpsc::Receiver<TgEvent>>,
-    sign_outs: AtomicUsize,
+    sign_outs: Arc<AtomicUsize>,
 }
 
 impl MockTg {
-    /// Return the transport, its observed sends, and a fixture event sender.
-    pub fn new() -> (Self, mpsc::Receiver<MockSend>, mpsc::Sender<TgEvent>) {
+    /// Return the transport and its observed sends.
+    pub fn new() -> (Self, mpsc::Receiver<MockSend>) {
         let (sends, requests) = mpsc::channel(16);
-        let (updates, events) = mpsc::channel(16);
         (
             Self {
                 sends,
-                events: Some(events),
-                sign_outs: AtomicUsize::new(0),
+                sign_outs: Arc::default(),
             },
             requests,
-            updates,
         )
     }
 
@@ -49,11 +47,7 @@ impl TgClient for MockTg {
         self.sign_outs.fetch_add(1, Ordering::Relaxed);
         Ok(())
     }
-    fn take_events(&mut self) -> Option<mpsc::Receiver<TgEvent>> {
-        self.events.take()
-    }
-
-    async fn send(&self, text: SentText) -> anyhow::Result<i32> {
+    async fn send(&self, text: SentText) -> anyhow::Result<Acknowledgement> {
         let (reply, result) = oneshot::channel();
         self.sends
             .send(MockSend { text, reply })
@@ -69,17 +63,22 @@ impl TgClient for MockTg {
 #[cfg(test)]
 mod tests {
     use super::{MockTg, TgClient as _};
-    use crate::transport::{ChatId, SentText};
+    use crate::tg::transport::SentText;
+    use grammers_client::session::types::{PeerAuth, PeerId, PeerRef};
 
     #[tokio::test]
     async fn closing_the_fixture_is_a_send_error() {
-        let (transport, requests, _) = MockTg::new();
+        let (transport, requests) = MockTg::new();
         drop(requests);
         let result = transport
             .send(SentText {
-                chat: ChatId(1),
+                peer: PeerRef {
+                    id: PeerId::user(1).unwrap(),
+                    auth: PeerAuth::default(),
+                },
                 random_id: 42,
                 text: "test".into(),
+                reply_to: None,
             })
             .await;
         assert!(result.is_err());

@@ -6,8 +6,8 @@ the behavior named in the verification column has offline coverage.
 
 | Feature | Current behavior | Verification |
 | --- | --- | --- |
-| Sign-in, 2FA, proxy and updates | grammers SRP, SQLite session, SOCKS5→MTProto bridge, gap-aware updates. Live edits and deletions update loaded history and the index. Live read receipts are pending. | Auto: auth transitions, bridge byte flow, scoped index deletion; Manual-pending |
-| F1 Optimistic send | The desktop worker keeps pending or failed messages across chat switches. RPC and stream acknowledgements reconcile by nonce; Retry reuses the nonce. | Auto: nonce mapping, identical-text isolation, outbox retry; Manual-pending |
+| Sign-in, 2FA, proxy and updates | grammers SRP, SQLite session, SOCKS5→MTProto bridge, gap-aware updates. Live edits and deletions update loaded history and the index; outgoing read receipts update the loaded bubbles. | Auto: auth transitions, bridge byte flow, scoped deletion and read markers; Manual-pending |
+| F1 Optimistic send | The desktop worker keeps pending or failed messages across chat switches. RPC and stream acknowledgements reconcile by nonce; Retry reuses the nonce. | Auto: nonce mapping, identical-text isolation, desktop outbox with MockTg and early server echo; Manual-pending |
 | F2 Edit | Edit an outgoing message through its menu or press Up in an empty composer. Cancel restores the previous draft. | Auto: cache replacement; Manual-pending |
 | F3 Delete | Confirm before deleting a server-accepted outgoing message. Worker rejects stale chat targets and incoming messages. | Auto: target validation and cache removal; Manual-pending |
 | F4 Reply | Reply banner and reply RPC. A reply bubble can jump to its target in loaded history. | Auto: loaded-target jump; Manual-pending |
@@ -16,8 +16,8 @@ the behavior named in the verification column has offline coverage.
 | F7 Context menus | Message actions and dialog Mark as read, Pin/Unpin, Archive/Unarchive. | Manual-pending |
 | F8 Dialog organization | Paged dialog cursor, archive, server filter categories and exclusions, ordered custom-folder pins and folder-specific pin actions. | Auto: paging, stable selection, filter priorities and pin order; Manual-pending |
 | F9 Search | Debounced global peer/message results and merged Tantivy/Telegram chat results. Both page through Telegram results up to 250 displayed rows; message hits open the surrounding earlier history. | Auto: index round-trip, scoped deletion, merge; Manual-pending |
-| F10 Photos | Thumbnail, on-demand full-size lightbox, deduplicated disk cache, optional captions, upload progress and cancellation before sending. Completed attachment files use a 200 MiB LRU cap. | Auto: cache races and eviction, image mapping, progress; Manual-pending |
-| F11 Static stickers | Still WebP retains its original pixels; unsupported animation and broken files show placeholders. | Auto: exact-pixel WebP fixture and undecodable fallback; Manual-pending |
+| F10 Photos | Thumbnail, on-demand high-resolution lightbox, deduplicated disk cache, optional captions, upload progress and cancellation before sending. The 200 MiB cache budget includes reserved space for incomplete downloads. | Auto: cache races, cleanup and eviction, image mapping, progress; Manual-pending |
+| F11 Static stickers | Still WebP decodes with transparency and is downsampled when needed. Unsupported animation and broken files show placeholders. | Auto: exact-pixel WebP fixture and undecodable fallback; Manual-pending |
 | F12 Emoji picker | Five quick choices append to the composer. Windows prefers FemtoVG for color glyphs via system font fallback. | Auto: Unicode through styled-text conversion; Windows color rendering Manual-pending |
 | F13 Drafts | Per-chat text in atomically replaced JSON; normal drafts are kept while editing. | Auto: round-trip, edit preservation; Manual-pending |
 | F14 Typing | Throttled outgoing activity and a chat-level indicator that expires or clears on message/cancel. | Auto: throttle and expiry; Manual-pending |

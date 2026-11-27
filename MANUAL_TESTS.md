@@ -1,21 +1,21 @@
 # Windows smoke test
 
-Use a test account and a private conversation with another test account. Record
+Use a test account and private conversations with another test account. Record
 `PASS` or `FAIL` in the last column, with the build hash and any failure details.
-Live checks are **Manual-pending**. Rows marked **Pending implementation** are
-acceptance criteria for future changes; leave their result blank until available.
+The account owner marks verification **Done** after the Windows smoke. The
+offline workload and how to reproduce it are in [FINAL_REPORT.md](FINAL_REPORT.md).
 
 | # | Steps | Expected result | Status | PASS/FAIL |
 | --- | --- | --- | --- | --- |
 | 1 | Start from a signed-out profile; submit the phone and code. | Chat list opens; the code never appears in logs. | Manual-pending | ___ |
 | 2 | Use a test account with 2FA; try a wrong password, then the right one. | Wrong password keeps the prompt usable; correct password signs in. | Manual-pending | ___ |
 | 3 | Close and reopen. Repeat with the configured local MTProto bridge. | Existing session restores; dialogs and history load through the bridge. | Manual-pending | ___ |
-| 4 | Disconnect briefly; send a message from the second account and reconnect. | The missed message appears once after update catch-up. | Manual-pending | ___ |
+| 4 | Disconnect briefly; send a message from the second account and reconnect. Open another dialog, then send a reply. | The missed message appears once after catch-up; history and sending use the reconnected session. | Manual-pending | ___ |
 | 5 | Click Chats, Archive, a server folder and Settings in the rail. | Each route opens; the icons remain legible in both themes. | Manual-pending | ___ |
 | 6 | Open a chat, resize from minimum to wide, and increase font size. | Short and long bubbles lay out inside the pane; the composer stays at the bottom. | Manual-pending | ___ |
 | 7 | Compare a several-days-old dialog preview, its day separator and its bubble. | Preview is relative or numeric; the bubble shows local `HH:MM`. | Manual-pending | ___ |
-| 8 | Scroll up for earlier pages while another device sends new messages. | The old visible content stays anchored and new messages do not drag the view down. | Manual-pending | ___ |
-| 9 | Send the same text twice rapidly. Then fail a separate send, switch away and back, and retry from the failed bubble's menu. | Both identical sends remain distinct; the retry produces one accepted message. | Manual-pending | ___ |
+| 8 | Scroll up for earlier pages while another device sends new messages. Open two chats in quick succession. | The old content stays anchored while prepending pages; new messages do not pull the reader down. The last selected chat wins. | Manual-pending | ___ |
+| 9 | Send the same text twice, then open the conversation on the other account. Fail a separate send, switch away and back, and retry it from the bubble's menu. | Both identical sends remain distinct and show double checks when read; the retry produces one accepted message. | Manual-pending | ___ |
 | 10 | Edit an outgoing message via its menu, then with Up in the empty composer. Cancel one edit with a draft set first. | The correct outgoing row is edited; focus stays in the composer; cancel restores the draft. | Manual-pending | ___ |
 | 11 | Delete an outgoing message; cancel the first prompt and confirm the second. Open the menu on an incoming message. | Cancel preserves the row; confirmation removes it; incoming Delete is disabled. | Manual-pending | ___ |
 | 12 | Reply to a message and click the reply header while the original is in loaded history. | Reply keeps the original target; the header jumps to it. | Manual-pending | ___ |
@@ -24,7 +24,7 @@ acceptance criteria for future changes; leave their result blank until available
 | 15 | Open a large folder, scroll past the first dialog page, inspect its pins. Pin/unpin a chat there and move a separate chat to Archive. | More dialogs appear; excluded peers stay hidden, folder pins keep order, and the archived chat moves to Archive. | Manual-pending | ___ |
 | 16 | Search a term that matches cached and older server messages. Load another page, open a result, then jump to latest. | Hits from both sources are deduplicated; the selected message opens in history and latest restores the live feed. | Manual-pending | ___ |
 | 17 | Search globally for an exact peer and a distinctive message; open each. | The peer opens the correct chat; the message opens the matching bubble, including in archived chats. | Manual-pending | ___ |
-| 18 | Open a photo, close the lightbox with Esc, and open the same photo again. | Preview is replaced by the full image; repeat open reuses cached data. | Manual-pending | ___ |
+| 18 | Open a photo, close the lightbox with Esc, and open the same photo again. | Preview is replaced by a higher-resolution image; repeat open reuses cached data. | Manual-pending | ___ |
 | 19 | Open Attach, enter a caption, choose a photo, cancel while it is uploading, then choose the file again. | Progress is visible. A cancelled upload sends no message. On retry, the accepted photo and caption appear once. | Manual-pending | ___ |
 | 20 | Open a static WebP sticker, use the emoji popup and send a message containing ❤️, 👩🏽‍💻 and 🇬🇧 on Windows. | The still sticker renders; unsupported animated stickers show a placeholder. Emoji stay intact and supported system glyphs display in color. | Manual-pending | ___ |
 | 21 | Type drafts in two chats, switch between them and restart. | Each chat restores its own draft. | Manual-pending | ___ |

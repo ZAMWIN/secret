@@ -5,7 +5,7 @@ use slint::{Model as _, ModelRc, VecModel};
 
 use crate::app::settings::Preferences;
 use crate::tg::client::{chat_key, ProfileInfo};
-use crate::tg::pixels::{to_image, Pixels};
+use crate::tg::pixels::{to_image, MediaPixels, Pixels};
 use crate::tg::{DialogInfo, FolderInfo, MediaKind, MessageInfo, SearchHit};
 use crate::utils::date_format;
 
@@ -101,14 +101,14 @@ pub enum AppEvent {
         /// Server id of the message whose attachment is ready.
         msg_id: i32,
         /// Bounded preview pixels, or a placeholder when decoding failed.
-        pixels: Option<Pixels>,
+        pixels: Option<MediaPixels>,
     },
     /// The high-resolution copy finished downloading.
     FullMediaReady {
         /// Server id of the message whose full image is ready.
         msg_id: i32,
         /// Bounded high-resolution pixels.
-        pixels: Pixels,
+        pixels: MediaPixels,
     },
     /// Hide the lightbox overlay.
     LightboxClose,
@@ -218,7 +218,7 @@ pub enum UserAction {
     /// The user pressed "Back" on the code/password screen.
     BackToPhone,
     /// The user picked a dialog row.
-    PickDialog(usize),
+    PickDialog(String),
     /// The user submitted the composer (send, reply, or edit).
     SendText {
         /// Chat displayed when this draft was submitted.
@@ -354,8 +354,15 @@ pub fn attach_callbacks(
     });
 
     let tx = actions.clone();
+    let weak = window.as_weak();
     window.on_pick_dialog(move |index| {
-        let _ = tx.send(UserAction::PickDialog(index as usize));
+        let Some(row) = weak
+            .upgrade()
+            .and_then(|window| window.get_dialogs().row_data(index as usize))
+        else {
+            return;
+        };
+        let _ = tx.send(UserAction::PickDialog(row.peer_key.to_string()));
     });
 
     let tx = actions.clone();
@@ -685,13 +692,13 @@ pub fn apply_event(window: &slint::Weak<AppWindow>, event: AppEvent) {
                         .row_data(row)
                         .is_some_and(|bubble| bubble.id == msg_id)
                 }) {
-                    set_bubble_image(&messages, row, pixels.as_ref());
+                    set_bubble_image(&messages, row, pixels.as_ref().map(|frame| &frame.pixels));
                 }
             }
         }
         AppEvent::FullMediaReady { msg_id, pixels } => {
             if window.get_lightbox_open() && window.get_lightbox_msg_id() == msg_id {
-                window.set_lightbox_image(to_image(Some(&pixels)));
+                window.set_lightbox_image(to_image(Some(&pixels.pixels)));
             }
         }
         AppEvent::LightboxClose => {
@@ -1156,7 +1163,7 @@ mod tests {
         let _event = AppEvent::Status("ready".into());
         let _event = AppEvent::Dialogs(Vec::new());
         let _event = AppEvent::DialogsAppend(Vec::new());
-        let _action = UserAction::PickDialog(0);
+        let _action = UserAction::PickDialog("42".into());
         let _action = UserAction::LoadMoreDialogs;
         let _action = UserAction::SendText {
             chat: "1".into(),

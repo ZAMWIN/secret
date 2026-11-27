@@ -17,6 +17,7 @@ mod cache;
 
 /// Maximum number of media files downloaded at the same time.
 pub const MAX_CONCURRENT_DOWNLOADS: usize = 3;
+const MAX_FILE_BYTES: u64 = 16 * 1024 * 1024;
 
 /// Shared limiter; extra downloads queue instead of flooding the DC.
 static DOWNLOAD_LIMIT: Semaphore = Semaphore::const_new(MAX_CONCURRENT_DOWNLOADS);
@@ -132,7 +133,13 @@ pub fn media_cache_dir() -> Option<PathBuf> {
     Some(dirs::data_dir()?.join("tg-rs").join("media"))
 }
 
-/// Clear the attachment cache, leaving the session and avatars alone.
+/// Remove interrupted downloads and enforce cache headroom before use.
+pub async fn prepare_media_cache() -> Result<()> {
+    let dir = media_cache_dir().context("no media cache directory")?;
+    cache::prepare(dir).await
+}
+
+/// Clear cached attachments and avatar files without touching the session.
 pub async fn clear_media_cache() -> Result<usize> {
     let dir = media_cache_dir().context("no media cache directory")?;
     cache::clear(&dir).await.context("clear media cache")
@@ -237,10 +244,7 @@ pub(super) async fn fetch_to_cache<D: Downloadable>(
         let mut total = 0u64;
         while let Some(chunk) = download.next().await.context("download media chunk")? {
             total = total.saturating_add(chunk.len() as u64);
-            anyhow::ensure!(
-                total <= cache::DISK_LIMIT,
-                "attachment exceeds the cache limit"
-            );
+            anyhow::ensure!(total <= MAX_FILE_BYTES, "image exceeds the per-file limit");
             file.write_all(&chunk).await?;
         }
         file.flush().await?;

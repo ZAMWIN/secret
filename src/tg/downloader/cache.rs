@@ -8,24 +8,30 @@ use std::sync::OnceLock;
 use std::time::SystemTime;
 
 use anyhow::{Context as _, Result};
-use tokio::sync::{Mutex, RwLock};
+use tokio::sync::{Mutex, RwLock, SemaphorePermit};
 
-use super::DOWNLOAD_LIMIT;
+use super::{DOWNLOAD_LIMIT, MAX_CONCURRENT_DOWNLOADS, MAX_FILE_BYTES};
 
 // Fixed stripes avoid an ever-growing table of locks for previously seen files.
 static FILE_LOCKS: OnceLock<[Mutex<()>; 64]> = OnceLock::new();
 static CACHE_ACCESS: RwLock<()> = RwLock::const_new(());
 static PUBLICATION: std::sync::Mutex<()> = std::sync::Mutex::new(());
-pub(super) const DISK_LIMIT: u64 = 200 * 1024 * 1024;
+const DISK_LIMIT: u64 = 200 * 1024 * 1024;
+const COMPLETED_LIMIT: u64 = DISK_LIMIT - MAX_CONCURRENT_DOWNLOADS as u64 * MAX_FILE_BYTES;
 
-struct Temporary(PathBuf);
+struct Temporary {
+    path: PathBuf,
+    slot: Option<SemaphorePermit<'static>>,
+}
 
 impl Drop for Temporary {
     fn drop(&mut self) {
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-            let path = std::mem::take(&mut self.0);
+            let path = std::mem::take(&mut self.path);
+            let slot = self.slot.take();
             runtime.spawn_blocking(move || {
                 let _ = std::fs::remove_file(path);
+                drop(slot);
             });
         }
     }
@@ -57,12 +63,16 @@ fn publish(source: &Path, target: &Path, limit: u64) -> Result<()> {
         "download size exceeds the cache limit or is empty"
     );
     let dir = target.parent().context("cache path has no parent")?;
-    let mut total = bytes;
+    evict(dir, Some(target), bytes, limit)?;
+    std::fs::rename(source, target).context("publish cached file")
+}
+
+fn evict(dir: &Path, target: Option<&Path>, mut total: u64, limit: u64) -> Result<()> {
     let mut files = Vec::new();
     for entry in dir.read_dir()? {
         let entry = entry?;
         let path = entry.path();
-        if path == target
+        if Some(path.as_path()) == target
             || path.extension().is_some_and(|ext| ext == "part")
             || !entry.file_type()?.is_file()
         {
@@ -84,7 +94,32 @@ fn publish(source: &Path, target: &Path, limit: u64) -> Result<()> {
         std::fs::remove_file(path).context("evict media cache entry")?;
         total -= size;
     }
-    std::fs::rename(source, target).context("publish cached file")
+    Ok(())
+}
+
+fn prepare_directory(dir: &Path, limit: u64) -> Result<()> {
+    let entries = match dir.read_dir() {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.into()),
+    };
+    for entry in entries {
+        let entry = entry?;
+        if entry.file_type()?.is_file() && entry.path().extension().is_some_and(|ext| ext == "part")
+        {
+            std::fs::remove_file(entry.path()).context("remove incomplete media download")?;
+        }
+    }
+    evict(dir, None, 0, limit)
+}
+
+pub(super) async fn prepare(dir: PathBuf) -> Result<()> {
+    let guard = CACHE_ACCESS.write().await;
+    tokio::task::spawn_blocking(move || {
+        let _guard = guard;
+        prepare_directory(&dir, COMPLETED_LIMIT)
+    })
+    .await?
 }
 
 /// Clear only regular files; serialize against cache publication.
@@ -111,7 +146,7 @@ where
     F: FnOnce(PathBuf) -> Download,
     Download: Future<Output = Result<()>>,
 {
-    populate_bounded(path, DISK_LIMIT, download).await
+    populate_bounded(path, COMPLETED_LIMIT, download).await
 }
 
 async fn populate_bounded<F, Download>(path: &Path, limit: u64, download: F) -> Result<()>
@@ -123,7 +158,7 @@ where
     path.hash(&mut hasher);
     let locks = FILE_LOCKS.get_or_init(|| std::array::from_fn(|_| Mutex::new(())));
     let _file = locks[hasher.finish() as usize % locks.len()].lock().await;
-    let _permit = DOWNLOAD_LIMIT
+    let slot = DOWNLOAD_LIMIT
         .acquire()
         .await
         .context("media download limit closed")?;
@@ -143,9 +178,12 @@ where
     // Give each attempt its own file so a retry never writes to the same inode.
     let mut name = path.as_os_str().to_os_string();
     name.push(format!(".{:016x}.part", rand::random::<u64>()));
-    let temporary = Temporary(PathBuf::from(name));
-    if let Err(err) = download(temporary.0.clone()).await {
-        let _ = tokio::fs::remove_file(&temporary.0).await;
+    let temporary = Temporary {
+        path: PathBuf::from(name),
+        slot: Some(slot),
+    };
+    if let Err(err) = download(temporary.path.clone()).await {
+        let _ = tokio::fs::remove_file(&temporary.path).await;
         return Err(err);
     }
     // Move the temporary and guard into the blocking job so cancellation
@@ -153,7 +191,7 @@ where
     let target = path.to_owned();
     tokio::task::spawn_blocking(move || {
         let _access = access;
-        let result = publish(&temporary.0, &target, limit);
+        let result = publish(&temporary.path, &target, limit);
         drop(temporary);
         result
     })
@@ -165,6 +203,29 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::{clear, populate};
+
+    #[test]
+    fn startup_reclaims_incomplete_files_and_evicts_to_the_completed_limit() -> anyhow::Result<()> {
+        let dir = std::env::temp_dir().join(format!("tg-rs-cache-init-{}", rand::random::<u64>()));
+        std::fs::create_dir(&dir)?;
+        let avatar = dir.join("avatar-1.jpg");
+        let photo = dir.join("2_full.jpg");
+        let incomplete = dir.join("3.jpg.old.part");
+        for path in [&avatar, &photo, &incomplete] {
+            std::fs::write(path, b"1234")?;
+        }
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&photo)?
+            .set_modified(std::time::SystemTime::UNIX_EPOCH)?;
+        super::prepare_directory(&dir, 4)?;
+        assert_eq!(std::fs::read_dir(&dir)?.count(), 1);
+        assert!(avatar.exists());
+        assert!(!incomplete.exists());
+        std::fs::remove_file(avatar)?;
+        std::fs::remove_dir(dir)?;
+        Ok(())
+    }
 
     #[tokio::test]
     async fn publication_evicts_the_least_recently_used_complete_file() -> anyhow::Result<()> {

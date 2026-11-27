@@ -46,6 +46,10 @@ pub enum LiveEvent {
         nonce: i64,
         id: i32,
     },
+    OutboxRead {
+        peer: PeerId,
+        max_id: i32,
+    },
     /// Typing state for a chat, with expiry determined by the app worker.
     Typing {
         peer: PeerId,
@@ -55,8 +59,6 @@ pub enum LiveEvent {
         peer: PeerId,
         status: super::profile::Presence,
     },
-    /// The stream failed; the caller will retry after [`RECONNECT_DELAY`].
-    StreamFailed(String),
 }
 
 /// Channel message IDs are peer-scoped; other IDs are account-scoped.
@@ -109,6 +111,14 @@ pub fn classify(update: Update) -> Option<LiveEvent> {
             tl::enums::Update::MessageId(id) => Some(LiveEvent::MessageId {
                 nonce: id.random_id,
                 id: id.id,
+            }),
+            tl::enums::Update::ReadHistoryOutbox(update) => Some(LiveEvent::OutboxRead {
+                peer: PeerId::from(update.peer.clone()),
+                max_id: update.max_id,
+            }),
+            tl::enums::Update::ReadChannelOutbox(update) => Some(LiveEvent::OutboxRead {
+                peer: PeerId::channel(update.channel_id)?,
+                max_id: update.max_id,
             }),
             tl::enums::Update::UserTyping(update) => {
                 typing(PeerId::user(update.user_id), &update.action)
@@ -188,16 +198,5 @@ mod tests {
             rx.try_recv(),
             Ok(LiveEvent::MessagesDeleted { .. })
         ));
-    }
-
-    #[test]
-    fn stream_failure_is_reported_as_a_single_line_event() {
-        let (tx, rx) = mpsc::channel();
-        tx.send(LiveEvent::StreamFailed("offline\nretry".into()))
-            .expect("send event");
-        match rx.try_recv().expect("failure event") {
-            LiveEvent::StreamFailed(text) => assert_eq!(text, "offline\nretry"),
-            other => panic!("unexpected event: {other:?}"),
-        }
     }
 }

@@ -1,13 +1,14 @@
 //! Pending text sends, keyed by nonce until acknowledged by Telegram.
 
 use anyhow::{ensure, Result};
-use tokio::sync::{mpsc::UnboundedSender, RwLock};
+use tokio::sync::mpsc::UnboundedSender;
 use tokio::task::JoinSet;
 
+use crate::tg::transport::{SentText, TgClient};
 use crate::tg::{client::optimistic_message, MessageInfo, PeerId};
 use crate::ui::AppEvent;
 use crate::utils::date_format;
-use tg_rs::text_send::{self, Acknowledgement};
+use tg_rs::text_send::Acknowledgement;
 
 use super::{requests, status_error, AppState};
 
@@ -75,6 +76,7 @@ pub(super) enum Text<'a> {
 
 /// Publish the pending bubble before running the transport job off the worker.
 pub(super) fn start(
+    transport: impl TgClient,
     chat: &str,
     text: Text<'_>,
     state: &mut AppState,
@@ -94,9 +96,6 @@ pub(super) fn start(
         chat_key(peer.id) == chat,
         "conversation changed before sending"
     );
-    let client = state
-        .client()
-        .ok_or_else(|| anyhow::anyhow!("no active Telegram session"))?;
     let pending = match text {
         Text::New { body, reply_to } => {
             let body = body.trim();
@@ -132,7 +131,14 @@ pub(super) fn start(
     }
     jobs.spawn(async move {
         let nonce = pending.random_id;
-        let result = text_send::send(&client, peer, pending.text, nonce, pending.reply_to).await;
+        let result = transport
+            .send(SentText {
+                peer,
+                random_id: nonce,
+                text: pending.text,
+                reply_to: pending.reply_to,
+            })
+            .await;
         (nonce, result)
     });
     Ok(())
@@ -141,16 +147,15 @@ pub(super) fn start(
 /// Apply both RPC and stream acknowledgements through the same nonce lookup.
 pub(super) async fn finish(
     (nonce, result): SendResult,
-    state: &RwLock<AppState>,
+    state: &mut AppState,
     events: &UnboundedSender<AppEvent>,
 ) {
     let accepted = {
-        let mut guard = state.write().await;
         match result {
             Err(err) => {
-                if let Some((peer, message)) = guard.outbox.fail(nonce) {
-                    if guard.selected_peer == Some(peer) {
-                        if let Some((delta, change)) = guard.apply_message(peer, &message) {
+                if let Some((peer, message)) = state.outbox.fail(nonce) {
+                    if state.selected_peer == Some(peer) {
+                        if let Some((delta, change)) = state.apply_message(peer, &message) {
                             requests::emit_message_change(
                                 events,
                                 delta.from.unwrap_or(0),
@@ -164,11 +169,11 @@ pub(super) async fn finish(
                 return;
             }
             Ok(ack) => {
-                let Some((peer, mut message)) = guard.outbox.accept(nonce) else {
+                let Some((peer, mut message)) = state.outbox.accept(nonce) else {
                     return;
                 };
-                if guard.selected_peer == Some(peer) {
-                    if let Some(server) = guard
+                if state.selected_peer == Some(peer) {
+                    if let Some(server) = state
                         .messages()
                         .iter()
                         .find(|row| row.id == ack.id)
@@ -176,7 +181,7 @@ pub(super) async fn finish(
                     {
                         message = server;
                         if let (Some(row), Some(index)) =
-                            (guard.remove_message(peer, nonce), guard.selected())
+                            (state.remove_message(peer, nonce), state.selected())
                         {
                             let _ = events.send(AppEvent::DeleteMessage { index, row });
                         }
@@ -188,7 +193,7 @@ pub(super) async fn finish(
                     message.date = date;
                     message.date_label = date_format::format_date(date);
                 }
-                if let Some((delta, change)) = guard.apply_message(peer, &message) {
+                if let Some((delta, change)) = state.apply_message(peer, &message) {
                     requests::emit_message_change(events, delta.from.unwrap_or(0), delta, change);
                 }
                 (peer, message)
