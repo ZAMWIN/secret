@@ -2,6 +2,7 @@
 import { ListView, Palette, ScrollView } from "std-widgets.slint";
 import { TelegramTheme } from "theme.slint";
 import { Avatar, DarkInput, GhostButton, PrimaryButton } from "widgets.slint";
+import { SettingsPanel } from "settings.slint";
 
 export struct ChatMessage {
     id: int,
@@ -60,13 +61,13 @@ component AuthForm inherits Rectangle {
         Text {
             text: root.heading;
             color: TelegramTheme.text;
-            font-size: 24px;
+            font-size: 24px * TelegramTheme.font-scale;
             font-weight: 700;
         }
         Text {
             text: root.hint;
             color: TelegramTheme.secondary;
-            font-size: 13px;
+            font-size: 13px * TelegramTheme.font-scale;
         }
         DarkInput {
             value <=> root.value;
@@ -99,13 +100,13 @@ component FolderButton inherits Rectangle {
         spacing: 4px;
         Text {
             text: root.icon;
-            font-size: 17px;
+            font-size: 17px * TelegramTheme.font-scale;
             horizontal-alignment: center;
         }
         Text {
             text: root.label;
             color: TelegramTheme.secondary;
-            font-size: 10px;
+            font-size: 10px * TelegramTheme.font-scale;
             horizontal-alignment: center;
         }
     }
@@ -127,10 +128,16 @@ export component AppWindow inherits Window {
     title: "tg-rs";
     background: TelegramTheme.bg;
 
-    init => { Palette.color-scheme = ColorScheme.dark; }
+    init => { Palette.color-scheme = root.dark-mode ? ColorScheme.dark : ColorScheme.light; }
+    changed dark-mode => {
+        Palette.color-scheme = root.dark-mode ? ColorScheme.dark : ColorScheme.light;
+    }
 
-    // 0 = phone, 1 = code, 2 = password, 3 = dialogs.
+    // 0 = phone, 1 = code, 2 = password, 3 = dialogs, 4 = settings.
     in-out property <int> screen: 0;
+    changed screen => {
+        if root.screen == 3 || root.screen == 4 { keys.focus(); }
+    }
     in-out property <string> status: "";
     in-out property <string> phone: "";
     in-out property <string> code: "";
@@ -187,8 +194,15 @@ export component AppWindow inherits Window {
     in-out property <bool> chat-search-active: false;
     in-out property <[ChatMessage]> chat-results: [];
     in-out property <string> profile-name: "";
+    in-out property <string> profile-letter: "";
     in-out property <string> profile-username: "";
+    in-out property <string> profile-id: "";
+    in-out property <string> profile-phone: "";
     in-out property <image> profile-photo;
+    in-out property <string> cache-size: "…";
+    in-out property <bool> dark-mode <=> TelegramTheme.dark;
+    in-out property <int> font-percent <=> TelegramTheme.font-percent;
+    in-out property <bool> vim-enabled: true;
     in-out property <int> vim-cursor: 0;
     in-out property <int> focus-request: 0;
     in-out property <int> unfocus-request: 0;
@@ -200,6 +214,8 @@ export component AppWindow inherits Window {
     callback close_settings();
     callback log_out();
     callback clear_cache();
+    callback copy_profile_id(string);
+    callback save_preferences(bool, int, bool);
     callback global_search(string);
     callback pick_search_result(int);
     callback local_search(string);
@@ -319,7 +335,7 @@ export component AppWindow inherits Window {
                             y: 18px;
                             text: "Chats";
                             color: TelegramTheme.text;
-                            font-size: 18px;
+                            font-size: 18px * TelegramTheme.font-scale;
                             font-weight: 700;
                         }
                     }
@@ -341,11 +357,11 @@ export component AppWindow inherits Window {
                         HorizontalLayout {
                             padding: 12px;
                             spacing: 10px;
-                            Text { text: "📁"; font-size: 16px; }
+                            Text { text: "📁"; font-size: 16px * TelegramTheme.font-scale; }
                             Text {
                                 text: "Archived chats";
                                 color: TelegramTheme.text;
-                                font-size: 14px;
+                                font-size: 14px * TelegramTheme.font-scale;
                                 font-weight: 600;
                                 vertical-alignment: center;
                             }
@@ -368,13 +384,13 @@ export component AppWindow inherits Window {
                                 Text {
                                     text: hit.title;
                                     color: TelegramTheme.text;
-                                    font-size: 14px;
+                                    font-size: 14px * TelegramTheme.font-scale;
                                     font-weight: 600;
                                 }
                                 Text {
                                     text: hit.preview;
                                     color: TelegramTheme.secondary;
-                                    font-size: 11px;
+                                    font-size: 11px * TelegramTheme.font-scale;
                                     overflow: elide;
                                 }
                             }
@@ -397,7 +413,7 @@ export component AppWindow inherits Window {
                         for d[idx] in root.dialogs : Rectangle {
                             height: 64px;
                             background: idx == root.selected ? TelegramTheme.outgoing :
-                                (idx == root.vim-cursor ? TelegramTheme.hover :
+                                (root.vim-enabled && idx == root.vim-cursor ? TelegramTheme.hover :
                                 (area.has-hover ? TelegramTheme.hover : TelegramTheme.sidebar));
                             HorizontalLayout {
                                 padding: 10px;
@@ -408,21 +424,21 @@ export component AppWindow inherits Window {
                                     Text {
                                         text: (d.is-pinned ? "📌 " : "") + d.title;
                                         color: TelegramTheme.text;
-                                        font-size: 14px;
+                                        font-size: 14px * TelegramTheme.font-scale;
                                         font-weight: 600;
                                         overflow: elide;
                                     }
                                     Text {
                                         text: d.preview;
                                         color: TelegramTheme.secondary;
-                                        font-size: 12px;
+                                        font-size: 12px * TelegramTheme.font-scale;
                                         overflow: elide;
                                     }
                                 }
                                 Text {
                                     text: d.date;
                                     color: TelegramTheme.secondary;
-                                    font-size: 10px;
+                                    font-size: 10px * TelegramTheme.font-scale;
                                 }
                                 if d.unread > 0 : Rectangle {
                                     width: 24px;
@@ -434,7 +450,7 @@ export component AppWindow inherits Window {
                                         height: 100%;
                                         text: "\{d.unread}";
                                         color: TelegramTheme.text;
-                                        font-size: 11px;
+                                        font-size: 11px * TelegramTheme.font-scale;
                                         horizontal-alignment: center;
                                         vertical-alignment: center;
                                     }
@@ -478,7 +494,7 @@ export component AppWindow inherits Window {
                                 text: root.selected >= 0 && root.selected < root.dialogs.length
                                     ? root.dialogs[root.selected].title : "Telegram";
                                 color: TelegramTheme.text;
-                                font-size: 16px;
+                                font-size: 16px * TelegramTheme.font-scale;
                                 font-weight: 600;
                                 vertical-alignment: center;
                                 horizontal-stretch: 1;
@@ -509,10 +525,10 @@ export component AppWindow inherits Window {
                                     Text {
                                         text: msg.text;
                                         color: TelegramTheme.text;
-                                        font-size: 13px;
+                                        font-size: 13px * TelegramTheme.font-scale;
                                         overflow: elide;
                                     }
-                                    Text { text: msg.time; color: TelegramTheme.secondary; font-size: 10px; }
+                                    Text { text: msg.time; color: TelegramTheme.secondary; font-size: 10px * TelegramTheme.font-scale; }
                                 }
                             }
                         }
@@ -571,14 +587,14 @@ export component AppWindow inherits Window {
                                     if msg.day != "" : Text {
                                         text: msg.day;
                                         color: TelegramTheme.secondary;
-                                        font-size: 11px;
+                                        font-size: 11px * TelegramTheme.font-scale;
                                         horizontal-alignment: center;
                                     }
                                     if msg.unread-before : Rectangle {
                                         height: 18px;
                                         HorizontalLayout {
                                             Rectangle { height: 1px; background: TelegramTheme.divider; }
-                                            Text { text: "Unread messages"; color: TelegramTheme.accent; font-size: 10px; }
+                                            Text { text: "Unread messages"; color: TelegramTheme.accent; font-size: 10px * TelegramTheme.font-scale; }
                                             Rectangle { height: 1px; background: TelegramTheme.divider; }
                                         }
                                     }
@@ -632,7 +648,7 @@ export component AppWindow inherits Window {
                                                     color: TelegramTheme.secondary;
                                                     horizontal-alignment: center;
                                                     vertical-alignment: center;
-                                                    font-size: 12px;
+                                                    font-size: 12px * TelegramTheme.font-scale;
                                                 }
                                                 if !msg.image-failed && msg.image.width > 0 : Image {
                                                     source: msg.image;
@@ -650,7 +666,7 @@ export component AppWindow inherits Window {
                                             msg-body := StyledText {
                                                 text: msg.rich-text;
                                                 default-color: TelegramTheme.text;
-                                                default-font-size: 14px;
+                                                default-font-size: 14px * TelegramTheme.font-scale;
                                                 link-color: TelegramTheme.accent;
                                                 selectable: true;
                                             }
@@ -660,12 +676,12 @@ export component AppWindow inherits Window {
                                                 Text {
                                                     text: msg.time;
                                                     color: TelegramTheme.secondary;
-                                                    font-size: 10px;
+                                                    font-size: 10px * TelegramTheme.font-scale;
                                                 }
                                                 if msg.is-outgoing : Text {
                                                     text: msg.is-read ? "✓✓" : "✓";
                                                     color: msg.is-read ? TelegramTheme.accent : TelegramTheme.secondary;
-                                                    font-size: 11px;
+                                                    font-size: 11px * TelegramTheme.font-scale;
                                                 }
                                             }
                                         }
@@ -696,14 +712,14 @@ export component AppWindow inherits Window {
                             Text {
                                 text: root.editing-id > 0 ? "Editing message" : "Reply to " + root.reply-to-text;
                                 color: TelegramTheme.accent;
-                                font-size: 12px;
+                                font-size: 12px * TelegramTheme.font-scale;
                                 vertical-alignment: center;
                             }
                             Rectangle { horizontal-stretch: 1; }
                             Text {
                                 text: "✕";
                                 color: TelegramTheme.secondary;
-                                font-size: 12px;
+                                font-size: 12px * TelegramTheme.font-scale;
                                 vertical-alignment: center;
                             }
                             TouchArea {
@@ -745,55 +761,43 @@ export component AppWindow inherits Window {
         }
         }
 
-        Rectangle {
-            height: 24px;
+        status-bar := Rectangle {
+            height: max(24px, 22px * TelegramTheme.font-scale);
             background: TelegramTheme.divider;
             Text {
                 x: 10px;
-                y: 5px;
+                width: parent.width - 20px;
+                height: parent.height;
+                vertical-alignment: center;
+                overflow: elide;
                 text: root.status;
                 color: TelegramTheme.secondary;
-                font-size: 11px;
+                font-size: 11px * TelegramTheme.font-scale;
             }
         }
         }
 
-        if root.screen == 4 : Rectangle {
+        if root.screen == 4 : SettingsPanel {
             x: 0px;
             y: 0px;
             width: parent.width;
-            height: parent.height;
-            background: TelegramTheme.bg;
-            VerticalLayout {
-                alignment: center;
-                padding: 40px;
-                spacing: 12px;
-                Avatar { letter: root.profile-name; photo: root.profile-photo; }
-                Text {
-                    text: root.profile-name;
-                    color: TelegramTheme.text;
-                    font-size: 22px;
-                    font-weight: 700;
-                    horizontal-alignment: center;
-                }
-                Text {
-                    text: "@" + root.profile-username;
-                    color: TelegramTheme.secondary;
-                    font-size: 14px;
-                    horizontal-alignment: center;
-                }
-                PrimaryButton {
-                    label: "Clear Cache";
-                    clicked => { root.clear_cache(); }
-                }
-                GhostButton {
-                    label: "Log Out";
-                    clicked => { root.log_out(); }
-                }
-                GhostButton {
-                    label: "Back";
-                    clicked => { root.close_settings(); }
-                }
+            height: parent.height - status-bar.height;
+            name: root.profile-name;
+            letter: root.profile-letter;
+            username: root.profile-username;
+            account-id: root.profile-id;
+            phone: root.profile-phone;
+            photo: root.profile-photo;
+            cache-size: root.cache-size;
+            dark <=> root.dark-mode;
+            font-percent <=> root.font-percent;
+            vim <=> root.vim-enabled;
+            close => { root.close_settings(); }
+            copy-id(id) => { root.copy_profile_id(id); }
+            log-out => { root.log_out(); }
+            clear-cache => { root.clear_cache(); }
+            preferences-edited => {
+                root.save_preferences(root.dark-mode, root.font-percent, root.vim-enabled);
             }
         }
 
@@ -830,7 +834,7 @@ export component AppWindow inherits Window {
                     height: 100%;
                     text: "✕";
                     color: TelegramTheme.text;
-                    font-size: 18px;
+                    font-size: 18px * TelegramTheme.font-scale;
                     horizontal-alignment: center;
                     vertical-alignment: center;
                 }
@@ -846,16 +850,21 @@ export component AppWindow inherits Window {
 
         // Vim keys are handled here; focused TextInputs consume their own keys.
         key-pressed(ev) => {
-            if ev.text == "j" && !ev.modifiers.control && !ev.modifiers.meta {
+            if root.screen == 4 && ev.text == Key.Escape {
+                root.close_settings();
+                accept
+            } else if root.screen != 3 {
+                reject
+            } else if root.vim-enabled && ev.text == "j" && !ev.modifiers.control && !ev.modifiers.meta {
                 root.vim_key("j");
                 accept
-            } else if ev.text == "k" && !ev.modifiers.control && !ev.modifiers.meta {
+            } else if root.vim-enabled && ev.text == "k" && !ev.modifiers.control && !ev.modifiers.meta {
                 root.vim_key("k");
                 accept
-            } else if ev.text == "i" && !ev.modifiers.control && !ev.modifiers.meta {
+            } else if root.vim-enabled && ev.text == "i" && !ev.modifiers.control && !ev.modifiers.meta {
                 root.vim_key("i");
                 accept
-            } else if ev.text == "\n" || ev.text == Key.Return {
+            } else if root.vim-enabled && (ev.text == "\n" || ev.text == Key.Return) {
                 root.vim_key("enter");
                 accept
             } else if ev.text == Key.Escape {

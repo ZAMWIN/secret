@@ -242,15 +242,26 @@ fn parse_filters(filters: tl::types::messages::DialogFilters) -> Vec<FolderInfo>
     result
 }
 
-/// The logged-in user's public profile snapshot.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// The logged-in user's profile snapshot.
 pub struct ProfileInfo {
     /// Display name built from first and last name.
     pub name: String,
     /// Public `@username`, or an empty string when unset.
     pub username: String,
+    /// Telegram's numeric user ID, kept as text for lossless display and copy.
+    pub id: String,
+    /// The account's phone, if Telegram returned it.
+    pub phone: String,
     /// Cached profile photo bytes, or `None` when unavailable.
     pub photo: Option<Vec<u8>>,
+}
+
+impl std::fmt::Debug for ProfileInfo {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ProfileInfo")
+            .finish_non_exhaustive()
+    }
 }
 
 /// Fetch the current account's profile for the settings screen.
@@ -260,12 +271,21 @@ pub struct ProfileInfo {
 /// Returns an error when `users.getSelf` fails.
 pub async fn get_profile(client: &Client) -> Result<ProfileInfo> {
     let me = client.get_me().await.context("fetch own profile")?;
-    let peer = Peer::User(me.clone());
-    Ok(ProfileInfo {
+    let id = me.id();
+    let mut profile = ProfileInfo {
         name: me.full_name(),
         username: me.username().unwrap_or_default().to_owned(),
-        photo: load_avatar(client, &peer, me.id()).await,
-    })
+        id: chat_key(id),
+        phone: me
+            .phone()
+            .filter(|phone| !phone.is_empty())
+            .map_or_else(String::new, |phone| {
+                format!("+{}", phone.trim_start_matches('+'))
+            }),
+        photo: None,
+    };
+    profile.photo = load_avatar(client, &Peer::User(me), id).await;
+    Ok(profile)
 }
 
 /// Path of the small cached avatar for `id`, under the app data directory.
@@ -281,12 +301,15 @@ fn avatar_file(id: PeerId) -> Option<PathBuf> {
 pub(crate) async fn load_avatar(client: &Client, peer: &Peer, id: PeerId) -> Option<Vec<u8>> {
     let path = avatar_file(id)?;
     if let Ok(bytes) = tokio::fs::read(&path).await {
-        return Some(bytes);
+        if !bytes.is_empty() {
+            return Some(bytes);
+        }
     }
 
     let photo = peer.photo(false).await.ok()??;
-    tokio::fs::create_dir_all(path.parent()?).await.ok()?;
-    client.download_media(&photo, &path).await.ok()?;
+    downloader::fetch_to_cache(client, &photo, &path)
+        .await
+        .ok()?;
     tokio::fs::read(&path).await.ok()
 }
 

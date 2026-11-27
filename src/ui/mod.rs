@@ -5,7 +5,8 @@ use std::path::{Path, PathBuf};
 
 use slint::{Model as _, ModelRc, VecModel};
 
-use crate::tg::client::chat_key;
+use crate::app::settings::Preferences;
+use crate::tg::client::{chat_key, ProfileInfo};
 use crate::tg::{DialogInfo, FolderInfo, MediaKind, MessageInfo, SearchHit};
 use crate::utils::date_format;
 
@@ -124,14 +125,13 @@ pub enum AppEvent {
         index: usize,
     },
     /// Show the logged-in account on the settings screen.
-    Profile {
-        /// Display name.
-        name: String,
-        /// Public `@username`, possibly empty.
-        username: String,
-        /// Cached profile photo bytes.
-        photo: Option<Vec<u8>>,
-    },
+    Profile(ProfileInfo),
+    /// Drop the profile snapshot when the account signs out.
+    ProfileCleared,
+    /// Apply locally stored appearance and keyboard settings.
+    Preferences(Preferences),
+    /// Display the current size of the media cache.
+    CacheSize(String),
     /// Replace the sidebar with global search results.
     SearchResults(Vec<SearchHit>),
     /// Return the sidebar to the normal dialog list.
@@ -209,6 +209,10 @@ pub enum UserAction {
     LogOut,
     /// Delete all cached media files.
     ClearCache,
+    /// Copy the Telegram account's numeric ID.
+    CopyProfileId(String),
+    /// Persist appearance and keyboard settings locally.
+    SavePreferences(Preferences),
     /// The sidebar search box changed.
     SearchGlobal(String),
     /// A global search result was clicked.
@@ -339,6 +343,18 @@ pub fn attach_callbacks(
     let tx = actions.clone();
     window.on_clear_cache(move || {
         let _ = tx.send(UserAction::ClearCache);
+    });
+
+    let tx = actions.clone();
+    window.on_copy_profile_id(move |id| {
+        let _ = tx.send(UserAction::CopyProfileId(id.into()));
+    });
+
+    let tx = actions.clone();
+    window.on_save_preferences(move |dark, size, vim| {
+        let _ = tx.send(UserAction::SavePreferences(Preferences::new(
+            dark, size, vim,
+        )));
     });
 
     let tx = actions.clone();
@@ -564,15 +580,28 @@ pub fn apply_event(window: &slint::Weak<AppWindow>, event: AppEvent) {
                 }
             }
         }
-        AppEvent::Profile {
-            name,
-            username,
-            photo,
-        } => {
-            window.set_profile_name(name.into());
-            window.set_profile_username(username.into());
-            window.set_profile_photo(avatar_image(photo.as_deref()));
+        AppEvent::Profile(profile) => {
+            window.set_profile_letter(avatar(&profile.name).into());
+            window.set_profile_name(profile.name.into());
+            window.set_profile_username(profile.username.into());
+            window.set_profile_id(profile.id.into());
+            window.set_profile_phone(profile.phone.into());
+            window.set_profile_photo(avatar_image(profile.photo.as_deref()));
         }
+        AppEvent::ProfileCleared => {
+            window.set_profile_letter("".into());
+            window.set_profile_name("".into());
+            window.set_profile_username("".into());
+            window.set_profile_id("".into());
+            window.set_profile_phone("".into());
+            window.set_profile_photo(slint::Image::default());
+        }
+        AppEvent::Preferences(preferences) => {
+            window.set_dark_mode(preferences.dark);
+            window.set_font_percent(preferences.font_percent);
+            window.set_vim_enabled(preferences.vim);
+        }
+        AppEvent::CacheSize(size) => window.set_cache_size(size.into()),
         AppEvent::SearchResults(hits) => {
             window.set_search_active(true);
             window.set_search_results(map_search_hits(&hits));
@@ -923,11 +952,13 @@ mod tests {
         let _event = AppEvent::ComposerModeClear;
         let _event = AppEvent::DeleteMessage { index: 0, row: 0 };
         let _event = AppEvent::UnreadCleared { index: 0 };
-        let _event = AppEvent::Profile {
+        let _event = AppEvent::Profile(crate::tg::client::ProfileInfo {
             name: "Me".into(),
             username: "me".into(),
+            id: "100".into(),
+            phone: String::new(),
             photo: None,
-        };
+        });
         let _event = AppEvent::SearchResults(Vec::new());
         let _event = AppEvent::SearchCleared;
         let _event = AppEvent::ChatSearch(Vec::new());
@@ -1299,13 +1330,14 @@ mod tests {
             markup.contains("root.open_settings();"),
             "settings must be reachable from the sidebar"
         );
-        assert!(markup.contains("Log Out"), "logout button must exist");
+        let settings = include_str!("../../ui/settings.slint");
+        assert!(settings.contains("Log Out"), "logout button must exist");
         assert!(
-            markup.contains("Clear Cache"),
+            settings.contains("Clear Cache"),
             "cache clearing button must exist"
         );
         assert!(
-            markup.contains("\"@\" + root.profile-username;"),
+            settings.contains("\"@\" + root.username;"),
             "settings must show the username"
         );
         assert!(

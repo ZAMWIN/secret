@@ -1,12 +1,16 @@
-// Telegram Desktop Dark palette, shared by every UI module.
+// Telegram palettes shared by the app, controls and settings.
 export global TelegramTheme {
-    in-out property <color> bg: #0e1621;
-    in-out property <color> sidebar: #17212b;
-    in-out property <color> incoming: #182533;
-    in-out property <color> outgoing: #2b5278;
-    in-out property <color> accent: #5288c1;
-    in-out property <color> text: #ffffff;
-    in-out property <color> secondary: #708499;
-    in-out property <color> divider: #101921;
-    in-out property <color> hover: #202b36;
+    in-out property <bool> dark: true;
+    in-out property <int> font-percent: 100;
+    out property <float> font-scale: font-percent / 100.0;
+    out property <color> bg: dark ? #0e1621 : #f7f9fc;
+    out property <color> sidebar: dark ? #17212b : #ffffff;
+    out property <color> incoming: dark ? #182533 : #e8eef5;
+    out property <color> outgoing: dark ? #2b5278 : #d9ecfb;
+    out property <color> accent: dark ? #5288c1 : #145c96;
+    out property <color> text: dark ? #ffffff : #152737;
+    out property <color> secondary: dark ? #9aadc1 : #4c6175;
+    out property <color> divider: dark ? #101921 : #d6dfe9;
+    out property <color> hover: dark ? #202b36 : #e2edf7;
+    out property <color> danger: dark ? #ff8383 : #b72832;
 }

@@ -4,6 +4,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::future::Future;
 use std::hash::{Hash as _, Hasher as _};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use anyhow::{Context as _, Result};
 use tokio::sync::{Mutex, RwLock};
@@ -11,7 +12,7 @@ use tokio::sync::{Mutex, RwLock};
 use super::DOWNLOAD_LIMIT;
 
 // Fixed stripes avoid an ever-growing table of locks for previously seen files.
-static FILE_LOCKS: [Mutex<()>; 64] = [const { Mutex::const_new(()) }; 64];
+static FILE_LOCKS: OnceLock<[Mutex<()>; 64]> = OnceLock::new();
 static CACHE_ACCESS: RwLock<()> = RwLock::const_new(());
 
 /// Clear only regular files; serialize against cache publication.
@@ -40,9 +41,8 @@ where
 {
     let mut hasher = DefaultHasher::new();
     path.hash(&mut hasher);
-    let _file = FILE_LOCKS[hasher.finish() as usize % FILE_LOCKS.len()]
-        .lock()
-        .await;
+    let locks = FILE_LOCKS.get_or_init(|| std::array::from_fn(|_| Mutex::new(())));
+    let _file = locks[hasher.finish() as usize % locks.len()].lock().await;
     let _permit = DOWNLOAD_LIMIT
         .acquire()
         .await

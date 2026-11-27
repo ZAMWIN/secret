@@ -614,25 +614,13 @@ pub(super) async fn mark_read(
     }
 }
 
-/// Load the account profile and show the settings screen.
-pub(super) async fn show_settings(
-    state: &Arc<RwLock<AppState>>,
-    events: &UnboundedSender<AppEvent>,
-) {
-    let Some(client) = state.read().await.client() else {
-        status_error("no active Telegram session", events);
-        return;
-    };
+/// Load the account profile independently of the settings screen's navigation.
+pub(super) async fn load_profile(client: Client, events: UnboundedSender<AppEvent>) {
     match get_profile(&client).await {
         Ok(profile) => {
-            let _ = events.send(AppEvent::Profile {
-                name: profile.name,
-                username: profile.username,
-                photo: profile.photo,
-            });
-            let _ = events.send(AppEvent::Screen(4));
+            let _ = events.send(AppEvent::Profile(profile));
         }
-        Err(err) => status_error(err, events),
+        Err(err) => status_error(err, &events),
     }
 }
 

@@ -138,6 +138,27 @@ pub async fn clear_media_cache() -> Result<usize> {
     cache::clear(&dir).await.context("clear media cache")
 }
 
+/// Sum regular files in the flat attachment cache.
+pub async fn media_cache_size() -> Result<u64> {
+    let dir = media_cache_dir().context("no media cache directory")?;
+    let mut entries = match tokio::fs::read_dir(dir).await {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(err) => return Err(err.into()),
+    };
+    let mut size: u64 = 0;
+    while let Some(entry) = entries.next_entry().await? {
+        if entry.file_type().await?.is_file() {
+            match entry.metadata().await {
+                Ok(metadata) => size = size.saturating_add(metadata.len()),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => return Err(err.into()),
+            }
+        }
+    }
+    Ok(size)
+}
+
 /// Download a message's photo or sticker unless it is already cached.
 ///
 /// # Errors

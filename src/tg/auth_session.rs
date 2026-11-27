@@ -96,7 +96,7 @@ pub struct AuthSession {
     _session: Arc<SqliteSession>,
     session_path: PathBuf,
     api_hash: String,
-    _runner: JoinSet<()>,
+    runner: JoinSet<()>,
     state: Mutex<FlowState>,
     /// The single updates receiver from the sender pool. It is taken once by
     /// the live update stream; a reconnect rebuilds the whole session.
@@ -141,7 +141,7 @@ impl AuthSession {
             _session: session,
             session_path: session_path.to_path_buf(),
             api_hash: api_hash.to_owned(),
-            _runner: runner_tasks,
+            runner: runner_tasks,
             state: Mutex::new(FlowState {
                 phase,
                 login_token: None,
@@ -154,6 +154,11 @@ impl AuthSession {
     /// Return the current step, or `None` when a phone number is still needed.
     pub async fn current_step(&self) -> Option<AuthStep> {
         self.state.lock().await.phase.public()
+    }
+
+    /// Stop network work and release SQLite before deleting the local session.
+    pub async fn shutdown(mut self) {
+        self.runner.shutdown().await;
     }
 
     /// Clone the authorized client for protocol requests.

@@ -13,6 +13,7 @@ use tokio::sync::{mpsc, RwLock};
 
 mod history;
 mod requests;
+pub(crate) mod settings;
 
 use crate::tg::auth::resolve_session_path;
 use crate::tg::local_index::LocalIndex;
@@ -641,6 +642,12 @@ async fn drive_login(
         events,
         media_tx,
     } = channels;
+    match settings::Preferences::load().await {
+        Ok(preferences) => {
+            let _ = events.send(AppEvent::Preferences(preferences));
+        }
+        Err(err) => tracing::warn!(error = %err, "could not load preferences"),
+    }
     let status = if ctx.session_path.is_file() {
         "Restoring session..."
     } else {
@@ -656,6 +663,7 @@ async fn drive_login(
     let mut auth = Arc::new(auth);
     state.write().await.remember(Arc::clone(&auth));
     let mut older_page = tokio::task::JoinSet::new();
+    let mut profile_task = tokio::task::JoinSet::new();
 
     match step {
         Some(AuthStep::LoggedIn) => {
@@ -743,30 +751,63 @@ async fn drive_login(
                     requests::mark_read(chat, &state, &events).await;
                 }
                 UserAction::OpenSettings => {
-                    requests::show_settings(&state, &events).await;
+                    let _ = events.send(AppEvent::Screen(4));
+                    if profile_task.is_empty() {
+                        if let Some(client) = state.read().await.client() {
+                            profile_task.spawn(requests::load_profile(client, events.clone()));
+                        }
+                    }
+                    settings::show_cache_size(&events).await;
                 }
                 UserAction::CloseSettings => {
                     let _ = events.send(AppEvent::Screen(3));
                 }
                 UserAction::LogOut => {
+                    profile_task.shutdown().await;
                     older_page.shutdown().await;
-                    if let Some(handle) = state.write().await.updates_task.take() {
+                    let mut guard = state.write().await;
+                    let updates = guard.updates_task.take();
+                    let mut downloads = std::mem::take(&mut guard.media_tasks);
+                    drop(guard);
+                    downloads.shutdown().await;
+                    if let Some(handle) = updates {
                         handle.abort();
+                        let _ = handle.await;
                     }
-                    if let Err(err) = auth.client().sign_out().await {
-                        tracing::warn!(error = %err, "sign out request failed");
+                    while live.try_recv().is_ok() {}
+                    while media.try_recv().is_ok() {}
+                    let session = state.read().await.session();
+                    let active = session.as_deref().unwrap_or(&auth);
+                    if let Err(err) = active.client().sign_out().await {
+                        tracing::debug!(error = %err, "sign out request failed");
                     }
-                    let _ = tokio::fs::remove_file(&ctx.session_path).await;
                     *state.write().await = AppState::default();
-                    drop(auth);
+                    let same_session = session.as_ref().is_some_and(|s| Arc::ptr_eq(s, &auth));
+                    if same_session { drop(auth); } else { close_session(auth).await; }
+                    if let Some(session) = session { close_session(session).await; }
+                    let _ = events.send(AppEvent::ProfileCleared);
+                    let _ = events.send(AppEvent::Screen(0));
+                    let _ = events.send(AppEvent::Dialogs(Vec::new()));
+                    let _ = events.send(AppEvent::DialogsPageFinished(false));
+                    let _ = events.send(AppEvent::Folders(Vec::new()));
+                    let _ = events.send(AppEvent::Selected(-1));
+                    let _ = events.send(AppEvent::ClearDraft);
+                    let _ = events.send(AppEvent::ComposerModeClear);
+                    let _ = events.send(AppEvent::SearchCleared);
+                    let _ = events.send(AppEvent::ChatSearchClear);
+                    let _ = events.send(AppEvent::LightboxClose);
+                    match tokio::fs::remove_file(&ctx.session_path).await {
+                        Ok(()) => {}
+                        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                        Err(err) => {
+                            status_error(format!("could not remove local session: {err}"), &events);
+                            return Ok(());
+                        }
+                    }
                     match AuthSession::connect(ctx.api_id, &ctx.api_hash, &ctx.session_path).await {
                         Ok(fresh) => {
                             auth = Arc::new(fresh);
                             state.write().await.remember(Arc::clone(&auth));
-                            let _ = events.send(AppEvent::Screen(0));
-                            let _ = events.send(AppEvent::Dialogs(Vec::new()));
-                            let _ = events.send(AppEvent::Folders(Vec::new()));
-                            let _ = events.send(AppEvent::Selected(-1));
                             let _ = events.send(AppEvent::Status("Signed out".into()));
                         }
                         Err(err) => {
@@ -777,6 +818,13 @@ async fn drive_login(
                 }
                 UserAction::ClearCache => {
                     requests::clear_cache(&events).await;
+                    settings::show_cache_size(&events).await;
+                }
+                UserAction::CopyProfileId(id) => requests::copy_text(id, &events).await,
+                UserAction::SavePreferences(preferences) => {
+                    if let Err(err) = preferences.save().await {
+                        status_error(err, &events);
+                    }
                 }
                 UserAction::SearchGlobal(query) => {
                     requests::search_global(&query, &state, &events).await;
@@ -849,6 +897,11 @@ async fn drive_login(
                 }
             }
         }
+        Some(result) = profile_task.join_next() => {
+            if let Err(err) = result {
+                status_error(err, &events);
+            }
+        }
 
         Some(update) = live.recv() => {
             match update {
@@ -889,6 +942,12 @@ async fn drive_login(
         }
     }
     Ok(())
+}
+
+async fn close_session(session: Arc<AuthSession>) {
+    if let Ok(session) = Arc::try_unwrap(session) {
+        session.shutdown().await;
+    }
 }
 
 /// Push the next screen for a successful step, or a non-fatal error status.
