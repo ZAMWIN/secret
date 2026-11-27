@@ -246,6 +246,17 @@ impl AppState {
         self.messages.clear();
     }
 
+    /// Reset the unread badge for a chat that was just read.
+    fn clear_unread(&mut self, peer: PeerId) {
+        if let Some(dialog) = self
+            .dialogs
+            .iter_mut()
+            .find(|dialog| dialog.peer.id == peer)
+        {
+            dialog.unread_count = 0;
+        }
+    }
+
     /// Forget the open chat when it is filtered out of the current folder.
     fn close_chat(&mut self) {
         self.selected = None;
@@ -581,6 +592,9 @@ async fn drive_login(
                 UserAction::EditMessage(msg_id) => requests::begin_edit(msg_id, &state, &events),
                 UserAction::CancelComposerMode => {
                     let _ = events.send(AppEvent::ComposerModeClear);
+                }
+                UserAction::MarkRead(index) => {
+                    requests::mark_read(index, &state, &events).await;
                 }
                 UserAction::PickFolder(id) => {
                     requests::select_folder(id, &state, &events).await;
@@ -1115,6 +1129,16 @@ mod tests {
             Some(path.as_path())
         );
         assert!(!state.set_media_path(9, &path));
+    }
+
+    #[test]
+    fn reading_a_chat_resets_its_unread_badge() {
+        let mut state = AppState::default();
+        state.set_dialogs(vec![dialog(1, "Alice"), dialog(2, "Bob")]);
+        state.dialogs[1].unread_count = 5;
+        state.clear_unread(PeerId::user(2).expect("valid peer"));
+        assert_eq!(state.dialogs[1].unread_count, 0);
+        assert_eq!(state.dialogs[0].unread_count, 0);
     }
 
     #[test]

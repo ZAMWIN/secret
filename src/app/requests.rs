@@ -163,6 +163,7 @@ pub(super) async fn load_history(
             let _ = events.send(AppEvent::History {
                 index,
                 messages: history.messages,
+                unread: dialog.unread_count,
             });
             if let Some(cache_dir) = downloader::media_cache_dir() {
                 for message in history.downloads {
@@ -304,7 +305,11 @@ pub(super) async fn send_text(
                 guard.remove_message(peer, random_id);
                 guard.messages().to_vec()
             };
-            let _ = events.send(AppEvent::History { index, messages });
+            let _ = events.send(AppEvent::History {
+                index,
+                messages,
+                unread: 0,
+            });
             status_error(err, events);
         }
     }
@@ -476,6 +481,37 @@ pub(super) async fn delete_message(
     }
 }
 
+/// Mark the open chat as read when its feed was scrolled to the bottom.
+pub(super) async fn mark_read(
+    index: i32,
+    state: &Arc<RwLock<AppState>>,
+    events: &mpsc::Sender<AppEvent>,
+) {
+    let index = match usize::try_from(index) {
+        Ok(index) => index,
+        Err(_) => return,
+    };
+    let peer = {
+        let guard = state.read().await;
+        guard
+            .dialog(index)
+            .map(|dialog| (dialog.peer, dialog.peer.id))
+    };
+    let Some((peer_ref, peer_id)) = peer else {
+        return;
+    };
+    let Some(client) = state.read().await.client() else {
+        return;
+    };
+    match actions::mark_as_read(&client, &peer_ref).await {
+        Ok(()) => {
+            state.write().await.clear_unread(peer_id);
+            let _ = events.send(AppEvent::UnreadCleared { index });
+        }
+        Err(err) => status_error(err, events),
+    }
+}
+
 /// Apply a live message to the in-memory dialog cache and emit a UI delta.
 ///
 /// There is deliberately no `list_dialogs()` here: one RPC per incoming
@@ -512,14 +548,19 @@ pub(super) async fn select_folder(
     state: &Arc<RwLock<AppState>>,
     events: &mpsc::Sender<AppEvent>,
 ) {
-    let (visible, selected, messages, title) = {
+    let (visible, selected, messages, unread, title) = {
         let mut guard = state.write().await;
         guard.set_folder_id(folder);
         guard.resolve_visible_selected();
+        let unread = guard
+            .selected()
+            .and_then(|index| guard.dialog(index))
+            .map_or(0, |dialog| dialog.unread_count);
         (
             guard.visible_dialogs(),
             guard.selected(),
             guard.messages().to_vec(),
+            unread,
             guard.folder_title(),
         )
     };
@@ -530,7 +571,11 @@ pub(super) async fn select_folder(
         Some(index) => {
             let _ = events.send(AppEvent::Selected(index as i32));
             if !messages.is_empty() {
-                let _ = events.send(AppEvent::History { index, messages });
+                let _ = events.send(AppEvent::History {
+                    index,
+                    messages,
+                    unread,
+                });
             }
         }
         None => {

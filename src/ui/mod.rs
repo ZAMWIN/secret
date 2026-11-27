@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use slint::{Model as _, ModelRc, VecModel};
 
 use crate::tg::{DialogInfo, FolderInfo, MediaKind, MessageInfo};
+use crate::utils::date_format;
 
 slint::include_modules!();
 
@@ -26,6 +27,8 @@ pub enum AppEvent {
         index: usize,
         /// Messages in chronological order.
         messages: Vec<MessageInfo>,
+        /// Unread count used to draw the "Unread messages" marker.
+        unread: i32,
     },
     /// Select a dialog row by index (`-1` clears the selection).
     Selected(i32),
@@ -93,6 +96,11 @@ pub enum AppEvent {
         /// Bubble row to remove.
         row: usize,
     },
+    /// Clear the unread marker after the chat was read.
+    UnreadCleared {
+        /// Row index of the dialog in the sidebar.
+        index: usize,
+    },
     /// Move one existing sidebar row, updating only its fields.
     DialogMoved {
         /// Previous index of the row.
@@ -146,6 +154,8 @@ pub enum UserAction {
     EditMessage(i32),
     /// The user cancelled an active reply or edit banner.
     CancelComposerMode,
+    /// The feed was scrolled to its bottom and the chat can be marked read.
+    MarkRead(i32),
 }
 
 /// Empty or whitespace-only drafts never become send actions.
@@ -235,13 +245,26 @@ pub fn attach_callbacks(window: &AppWindow, actions: std::sync::mpsc::Sender<Use
     window.on_cancel_composer_mode(move || {
         let _ = tx.send(UserAction::CancelComposerMode);
     });
+
+    let tx = actions.clone();
+    window.on_feed_bottom_reached(move |index| {
+        let _ = tx.send(UserAction::MarkRead(index));
+    });
 }
 
-/// Jump the chat feed to its newest bubble. The Flickable clamps the offset,
-/// so a large negative value always lands at the bottom of the content.
+/// Smoothly scroll the chat feed to its newest bubble.
 fn scroll_feed_to_bottom(window: &AppWindow) {
-    window.set_feed_scroll(0.0);
-    window.set_feed_scroll(-1_000_000.0);
+    let dialogs = window.get_dialogs();
+    let selected = window.get_selected();
+    let rows = if selected >= 0 {
+        dialogs
+            .row_data(selected as usize)
+            .map_or(0, |dialog| dialog.messages.row_count())
+    } else {
+        0
+    };
+    window.set_scroll_rows(rows as i32);
+    window.set_scroll_request(window.get_scroll_request() + 1);
 }
 
 /// Apply one queued event to the window; called by the Slint polling timer.
@@ -317,6 +340,20 @@ pub fn apply_event(window: &slint::Weak<AppWindow>, event: AppEvent) {
                 }
             }
         }
+        AppEvent::UnreadCleared { index } => {
+            let model = window.get_dialogs();
+            if let Some(dialog) = model.row_data(index) {
+                for row in 0..dialog.messages.row_count() {
+                    if let Some(mut bubble) = dialog.messages.row_data(row) {
+                        if bubble.unread_before {
+                            bubble.unread_before = false;
+                            dialog.messages.set_row_data(row, bubble);
+                        }
+                    }
+                }
+                model.set_row_data(index, dialog);
+            }
+        }
         AppEvent::DialogMoved {
             from,
             to,
@@ -360,10 +397,14 @@ pub fn apply_event(window: &slint::Weak<AppWindow>, event: AppEvent) {
                 }
             }
         }
-        AppEvent::History { index, messages } => {
+        AppEvent::History {
+            index,
+            messages,
+            unread,
+        } => {
             let model = window.get_dialogs();
             if let Some(mut row) = model.row_data(index) {
-                row.messages = map_messages(&messages);
+                row.messages = map_messages_with_unread(&messages, unread);
                 model.set_row_data(index, row);
                 scroll_feed_to_bottom(&window);
             }
@@ -402,8 +443,33 @@ pub fn map_folders(items: &[FolderInfo]) -> ModelRc<FolderItem> {
 }
 
 /// Map protocol messages into the Slint model used by the chat pane.
+#[cfg(test)]
 pub fn map_messages(items: &[MessageInfo]) -> ModelRc<ChatMessage> {
-    let rows = items.iter().map(map_one_message).collect::<Vec<_>>();
+    map_messages_with_unread(items, 0)
+}
+
+/// Map messages with an unread marker before the first unread bubble.
+pub fn map_messages_with_unread(items: &[MessageInfo], unread: i32) -> ModelRc<ChatMessage> {
+    let unread_from = (unread > 0).then(|| {
+        items
+            .len()
+            .saturating_sub(usize::try_from(unread).unwrap_or(usize::MAX))
+    });
+    let mut previous_day = String::new();
+    let rows = items
+        .iter()
+        .enumerate()
+        .map(|(index, message)| {
+            let mut bubble = map_one_message(message);
+            let day = date_format::format_day_separator(message.date);
+            if !day.is_empty() && day != previous_day {
+                bubble.day = day.clone().into();
+            }
+            previous_day = day;
+            bubble.unread_before = unread_from == Some(index);
+            bubble
+        })
+        .collect::<Vec<_>>();
     ModelRc::new(VecModel::from(rows))
 }
 
@@ -424,6 +490,8 @@ pub fn map_one_message(message: &MessageInfo) -> ChatMessage {
         is_outgoing: message.is_outgoing,
         time: message.date_label.as_str().into(),
         is_read: message.is_read,
+        day: "".into(),
+        unread_before: false,
     }
 }
 
@@ -520,8 +588,9 @@ mod tests {
     use slint::Model as _;
 
     use super::{
-        avatar, avatar_image, id_or_none, map_dialogs, map_folders, map_messages, map_one_message,
-        should_send, styled_text, AppEvent, DialogInfo, FolderInfo, MessageInfo, UserAction,
+        avatar, avatar_image, id_or_none, map_dialogs, map_folders, map_messages,
+        map_messages_with_unread, map_one_message, should_send, styled_text, AppEvent, DialogInfo,
+        FolderInfo, MessageInfo, UserAction,
     };
     use crate::tg::downloader::MediaRef;
     use crate::tg::MediaKind;
@@ -640,6 +709,25 @@ mod tests {
         assert!(!should_send("   \n\t"));
         assert!(should_send("hello"));
         assert!(should_send("first line\nsecond line"));
+    }
+
+    #[test]
+    fn day_separators_and_unread_marker_are_mapped_once() {
+        let now = chrono::Utc::now().timestamp() as i32;
+        let messages = vec![
+            message("older", false, now - 86_400, true),
+            message("today", false, now, true),
+        ];
+        let model = map_messages_with_unread(&messages, 1);
+        let first = model.row_data(0).expect("first bubble");
+        let last = model.row_data(1).expect("last bubble");
+        assert_eq!(first.day.as_str(), "Вчера");
+        assert_eq!(last.day.as_str(), "Сегодня");
+        assert!(!first.unread_before);
+        assert!(last.unread_before);
+
+        let plain = map_messages(&messages);
+        assert!(!plain.row_data(1).expect("last").unread_before);
     }
 
     #[test]
@@ -957,8 +1045,21 @@ mod tests {
         );
         assert!(
             markup.contains("content-y <=> root.feed-scroll;"),
-            "auto-scroll must be wired to the feed"
+            "auto-scroll must be wired to the feed's viewport-y alias"
         );
+        assert!(
+            markup.contains("ensure-row-visible(root.scroll-rows - 1, ScrollBehavior.smooth)"),
+            "new messages must scroll smoothly to the bottom"
+        );
+        assert!(
+            markup.contains("msg.day != \"\""),
+            "day separators must be rendered in the feed"
+        );
+        assert!(
+            markup.contains("Unread messages"),
+            "unread marker must be rendered in the feed"
+        );
+
         let widgets = include_str!("../../ui/widgets.slint");
         assert!(
             widgets.contains("min-height: root.multiline ? 64px : 42px;"),

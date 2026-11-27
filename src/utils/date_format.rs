@@ -92,3 +92,40 @@ pub fn format_dialogs_date_at(timestamp: i32, now: DateTime<Local>) -> String {
 pub fn format_dialogs_date(timestamp: i32) -> String {
     format_dialogs_date_at(timestamp, Local::now())
 }
+
+/// Russian genitive month names used by feed day separators.
+const MONTHS: [&str; 12] = [
+    "января",
+    "февраля",
+    "марта",
+    "апреля",
+    "мая",
+    "июня",
+    "июля",
+    "августа",
+    "сентября",
+    "октября",
+    "ноября",
+    "декабря",
+];
+
+/// Label for a day separator above the first message of that day.
+pub fn format_day_separator_at(timestamp: i32, now: DateTime<Local>) -> String {
+    let Some(when) = local_time(timestamp) else {
+        return String::new();
+    };
+    let today = now.date_naive();
+    let day = when.date_naive();
+    if day == today {
+        return "Сегодня".to_owned();
+    }
+    if day == today - Duration::days(1) {
+        return "Вчера".to_owned();
+    }
+    format!("{} {}", day.day(), MONTHS[(day.month() - 1) as usize])
+}
+
+/// [`format_day_separator_at`] against the current local clock.
+pub fn format_day_separator(timestamp: i32) -> String {
+    format_day_separator_at(timestamp, Local::now())
+}

@@ -14,6 +14,8 @@ export struct ChatMessage {
     is-outgoing: bool,
     time: string,
     is-read: bool,
+    day: string,
+    unread-before: bool,
 }
 
 export struct FolderItem {
@@ -146,8 +148,12 @@ export component AppWindow inherits Window {
     callback send_message(string, int, int);
     callback pick_folder(int);
 
-    // Two-way bound to the chat feed, so Rust can jump to the newest message.
+    // Two-way bound to the chat feed (Slint's deprecated viewport-y alias).
     in-out property <length> feed-scroll: 0px;
+    // Incrementing the request triggers a smooth scroll inside the feed.
+    in-out property <int> scroll-request: 0;
+    in-out property <int> scroll-rows: 0;
+    callback feed_bottom_reached(int);
 
     // Plain parent keeps the lightbox layer out of the main vertical layout.
     Rectangle {
@@ -328,11 +334,39 @@ export component AppWindow inherits Window {
                     feed := ListView {
                         vertical-stretch: 1;
                         content-y <=> root.feed-scroll;
+                        in-out property <int> scroll-request: root.scroll-request;
+                        changed scroll-request => {
+                            if root.scroll-rows > 0 {
+                                feed.ensure-row-visible(root.scroll-rows - 1, ScrollBehavior.smooth);
+                            }
+                        }
+                        animate content-y { duration: 180ms; easing: ease-out; }
+                        scrolled() => {
+                            if feed.content-y <= feed.visible-height - feed.content-height + 8px {
+                                root.feed_bottom_reached(root.selected);
+                            }
+                        }
                         for d[idx] in root.dialogs : VerticalLayout {
                             if idx == root.selected : VerticalLayout {
                                 padding: 12px;
                                 spacing: 8px;
-                                for msg in d.messages : HorizontalLayout {
+                                for msg in d.messages : VerticalLayout {
+                                    spacing: 4px;
+                                    if msg.day != "" : Text {
+                                        text: msg.day;
+                                        color: TelegramTheme.secondary;
+                                        font-size: 11px;
+                                        horizontal-alignment: center;
+                                    }
+                                    if msg.unread-before : Rectangle {
+                                        height: 18px;
+                                        HorizontalLayout {
+                                            Rectangle { height: 1px; background: TelegramTheme.divider; }
+                                            Text { text: "Unread messages"; color: TelegramTheme.accent; font-size: 10px; }
+                                            Rectangle { height: 1px; background: TelegramTheme.divider; }
+                                        }
+                                    }
+                                    HorizontalLayout {
                                     spacing: 4px;
                                     Rectangle { horizontal-stretch: msg.is-outgoing ? 1 : 0; }
                                     ContextMenuArea {
@@ -420,6 +454,7 @@ export component AppWindow inherits Window {
                                     }
                                     Rectangle { horizontal-stretch: msg.is-outgoing ? 0 : 1; }
                                 }
+                            }
                             }
                         }
                     }
@@ -538,4 +573,5 @@ export component AppWindow inherits Window {
             }
         }
     }
+
 }

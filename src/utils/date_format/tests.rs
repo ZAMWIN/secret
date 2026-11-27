@@ -3,7 +3,7 @@
 use chrono::{DateTime, Local, TimeZone as _};
 
 use crate::utils::date_format::{
-    format_date_at, format_dialogs_date_at, format_time, weekday_name,
+    format_date_at, format_day_separator_at, format_dialogs_date_at, format_time, weekday_name,
 };
 
 fn local(year: i32, month: u32, day: u32, hour: u32, minute: u32) -> DateTime<Local> {
@@ -71,6 +71,24 @@ fn dialogs_date_keeps_the_twenty_hour_window() {
     let now = local(2026, 11, 27, 10, 0);
     let late_yesterday = local(2026, 11, 26, 20, 0);
     assert_eq!(format_dialogs_date_at(stamp(late_yesterday), now), "20:00");
+}
+
+#[test]
+fn day_separator_names_today_yesterday_and_a_date() {
+    let now = local(2026, 11, 27, 15, 42);
+    assert_eq!(
+        format_day_separator_at(stamp(local(2026, 11, 27, 9, 0)), now),
+        "Сегодня"
+    );
+    assert_eq!(
+        format_day_separator_at(stamp(local(2026, 11, 26, 23, 30)), now),
+        "Вчера"
+    );
+    assert_eq!(
+        format_day_separator_at(stamp(local(2026, 11, 25, 12, 0)), now),
+        "25 ноября"
+    );
+    assert_eq!(format_day_separator_at(0, now), "");
 }
 
 #[test]

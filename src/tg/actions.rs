@@ -101,6 +101,16 @@ pub async fn delete_messages(client: &Client, peer: &PeerRef, ids: &[i32]) -> Re
     Ok(())
 }
 
+/// Mark every message in `peer` as read.
+///
+/// # Errors
+///
+/// Returns an error when Telegram refuses the read update.
+pub async fn mark_as_read(client: &Client, peer: &PeerRef) -> Result<()> {
+    client.mark_as_read(*peer).await.context("mark as read")?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::Path;
