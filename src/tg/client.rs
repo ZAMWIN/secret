@@ -37,6 +37,25 @@ pub struct DialogInfo {
     pub is_archived: bool,
 }
 
+/// A user-defined chat filter ("folder") returned by Telegram.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FolderInfo {
+    /// Filter id; `0` is the implicit "All chats" folder.
+    pub id: i32,
+    /// Title as stored in the filter.
+    pub title: String,
+    /// Explicitly included conversations.
+    pub include_peers: Vec<PeerId>,
+    /// Explicitly excluded conversations.
+    pub exclude_peers: Vec<PeerId>,
+    /// Whether this filter includes small groups by kind.
+    pub groups: bool,
+    /// Whether this filter includes channels by kind.
+    pub broadcasts: bool,
+    /// Whether archived conversations are excluded by the filter.
+    pub exclude_archived: bool,
+}
+
 /// A single message as shown in the chat pane.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MessageInfo {
@@ -104,6 +123,68 @@ pub async fn list_dialogs(client: &Client, limit: usize) -> Result<Vec<DialogInf
     });
 
     Ok(result.into_iter().map(|(dialog, _)| dialog).collect())
+}
+
+/// Load the user's chat filters; the implicit default folder is omitted.
+///
+/// # Errors
+///
+/// Returns an error when `messages.getDialogFilters` fails.
+pub async fn list_folders(client: &Client) -> Result<Vec<FolderInfo>> {
+    let result = client
+        .invoke(&tl::functions::messages::GetDialogFilters {})
+        .await
+        .context("fetch dialog filters")?;
+    match result {
+        tl::enums::messages::DialogFilters::Filters(filters) => Ok(parse_filters(filters)),
+    }
+}
+
+/// Translate raw TL filters into the plain folder snapshots used by the UI.
+fn parse_filters(filters: tl::types::messages::DialogFilters) -> Vec<FolderInfo> {
+    let mut result = Vec::with_capacity(filters.filters.len());
+    for filter in filters.filters {
+        match filter {
+            tl::enums::DialogFilter::Filter(filter) => {
+                let tl::enums::TextWithEntities::Entities(title) = filter.title;
+                result.push(FolderInfo {
+                    id: filter.id,
+                    title: title.text,
+                    include_peers: filter
+                        .include_peers
+                        .into_iter()
+                        .map(|peer| PeerRef::from(peer).id)
+                        .collect(),
+                    exclude_peers: filter
+                        .exclude_peers
+                        .into_iter()
+                        .map(|peer| PeerRef::from(peer).id)
+                        .collect(),
+                    groups: filter.groups,
+                    broadcasts: filter.broadcasts,
+                    exclude_archived: filter.exclude_archived,
+                });
+            }
+            tl::enums::DialogFilter::Chatlist(filter) => {
+                let tl::enums::TextWithEntities::Entities(title) = filter.title;
+                result.push(FolderInfo {
+                    id: filter.id,
+                    title: title.text,
+                    include_peers: filter
+                        .include_peers
+                        .into_iter()
+                        .map(|peer| PeerRef::from(peer).id)
+                        .collect(),
+                    exclude_peers: Vec::new(),
+                    groups: false,
+                    broadcasts: false,
+                    exclude_archived: false,
+                });
+            }
+            tl::enums::DialogFilter::Default => {}
+        }
+    }
+    result
 }
 
 /// Path of the small cached avatar for `id`, under the app data directory.
@@ -332,7 +413,8 @@ mod tests {
 
     use super::{
         avatar_file, display_text, is_archived, is_pinned, media_label, message_snapshot,
-        optimistic_message, outgoing_is_read, read_outbox_max_id, unread_count, MediaLabel,
+        optimistic_message, outgoing_is_read, parse_filters, read_outbox_max_id, unread_count,
+        MediaLabel,
     };
 
     fn raw_dialog(
@@ -443,5 +525,61 @@ mod tests {
         assert_eq!(bubble.random_id, 123);
         assert!(bubble.is_outgoing);
         assert_eq!(bubble.text, "hello");
+    }
+
+    fn input_user(id: i64) -> tl::enums::InputPeer {
+        tl::types::InputPeerUser {
+            user_id: id,
+            access_hash: 0,
+        }
+        .into()
+    }
+
+    fn filter(id: i32, title: &str, include: Vec<tl::enums::InputPeer>) -> tl::enums::DialogFilter {
+        tl::types::DialogFilter {
+            contacts: false,
+            non_contacts: false,
+            groups: false,
+            broadcasts: false,
+            bots: false,
+            exclude_muted: false,
+            exclude_read: false,
+            exclude_archived: true,
+            title_noanimate: false,
+            id,
+            title: tl::enums::TextWithEntities::Entities(tl::types::TextWithEntities {
+                text: title.into(),
+                entities: Vec::new(),
+            }),
+            emoticon: None,
+            color: None,
+            pinned_peers: Vec::new(),
+            include_peers: include,
+            exclude_peers: Vec::new(),
+        }
+        .into()
+    }
+
+    #[test]
+    fn parsed_filters_keep_ids_titles_and_peer_lists() {
+        let folders = parse_filters(tl::types::messages::DialogFilters {
+            tags_enabled: false,
+            filters: vec![filter(2, "Work", vec![input_user(7)])],
+        });
+        assert_eq!(folders.len(), 1);
+        assert_eq!(folders[0].id, 2);
+        assert_eq!(folders[0].title, "Work");
+        assert_eq!(folders[0].include_peers, vec![PeerId::user(7).unwrap()]);
+        assert!(folders[0].exclude_peers.is_empty());
+        assert!(folders[0].exclude_archived);
+    }
+
+    #[test]
+    fn default_filter_is_not_a_user_folder() {
+        let folders = parse_filters(tl::types::messages::DialogFilters {
+            tags_enabled: false,
+            filters: vec![tl::enums::DialogFilter::Default],
+        });
+        assert!(folders.is_empty());
     }
 }

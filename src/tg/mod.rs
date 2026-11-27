@@ -10,7 +10,7 @@ pub use grammers_client::session::types::{PeerId, PeerKind};
 pub use grammers_client::Client;
 
 pub use auth_session::{AuthSession, AuthStep};
-pub use client::{DialogInfo, MessageInfo};
+pub use client::{DialogInfo, FolderInfo, MessageInfo};
 
 #[cfg(test)]
 mod tests {
