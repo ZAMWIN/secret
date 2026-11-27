@@ -3,7 +3,7 @@
 
 use slint::{Model as _, ModelRc, VecModel};
 
-use crate::tg::{DialogInfo, MessageInfo};
+use crate::tg::{DialogInfo, FolderInfo, MessageInfo};
 
 slint::include_modules!();
 
@@ -16,6 +16,8 @@ pub enum AppEvent {
     Status(String),
     /// Replace the dialog list model with real conversations.
     Dialogs(Vec<DialogInfo>),
+    /// Replace the sidebar buttons with the user's chat filters.
+    Folders(Vec<FolderInfo>),
     /// Attach loaded message history to the dialog row at `index`.
     History {
         /// Row index in the dialog list.
@@ -71,8 +73,8 @@ pub enum UserAction {
     PickDialog(usize),
     /// The user submitted a message from the composer.
     SendText(String),
-    /// The user picked a sidebar folder (`all`, `personal`, `groups`, `news`, `archived`).
-    SelectFolder(String),
+    /// The user picked a sidebar folder by filter id (`-1` = archive).
+    PickFolder(i32),
 }
 
 /// Empty or whitespace-only drafts never become send actions.
@@ -115,8 +117,8 @@ pub fn attach_callbacks(window: &AppWindow, actions: std::sync::mpsc::Sender<Use
     });
 
     let tx = actions.clone();
-    window.on_select_folder(move |value| {
-        let _ = tx.send(UserAction::SelectFolder(value.into()));
+    window.on_pick_folder(move |value| {
+        let _ = tx.send(UserAction::PickFolder(value));
     });
 }
 
@@ -138,6 +140,7 @@ pub fn apply_event(window: &slint::Weak<AppWindow>, event: AppEvent) {
         AppEvent::Selected(index) => window.set_selected(index),
         AppEvent::ClearDraft => window.set_draft("".into()),
         AppEvent::Dialogs(items) => window.set_dialogs(map_dialogs(&items)),
+        AppEvent::Folders(items) => window.set_folders(map_folders(&items)),
         AppEvent::DialogMoved {
             from,
             to,
@@ -210,6 +213,18 @@ pub fn map_dialogs(items: &[DialogInfo]) -> ModelRc<DialogItem> {
     ModelRc::new(VecModel::from(rows))
 }
 
+/// Map real chat filters into the dynamic Slint sidebar model.
+pub fn map_folders(items: &[FolderInfo]) -> ModelRc<FolderItem> {
+    let rows = items
+        .iter()
+        .map(|folder| FolderItem {
+            id: folder.id,
+            title: folder.title.as_str().into(),
+        })
+        .collect::<Vec<_>>();
+    ModelRc::new(VecModel::from(rows))
+}
+
 /// Map protocol messages into the Slint model used by the chat pane.
 pub fn map_messages(items: &[MessageInfo]) -> ModelRc<ChatMessage> {
     let rows = items.iter().map(map_one_message).collect::<Vec<_>>();
@@ -267,8 +282,8 @@ mod tests {
     use slint::Model as _;
 
     use super::{
-        avatar, avatar_image, map_dialogs, map_messages, map_one_message, should_send, styled_text,
-        AppEvent, DialogInfo, MessageInfo, UserAction,
+        avatar, avatar_image, map_dialogs, map_folders, map_messages, map_one_message, should_send,
+        styled_text, AppEvent, DialogInfo, FolderInfo, MessageInfo, UserAction,
     };
 
     fn dialog(title: &str, unread: i32, preview: &str) -> DialogInfo {
@@ -307,7 +322,16 @@ mod tests {
         let _event = AppEvent::Status("ready".into());
         let _action = UserAction::PickDialog(0);
         let _action = UserAction::SendText("hello".into());
-        let _action = UserAction::SelectFolder("archived".into());
+        let _action = UserAction::PickFolder(-1);
+        let _event = AppEvent::Folders(vec![FolderInfo {
+            id: 2,
+            title: "Work".into(),
+            include_peers: Vec::new(),
+            exclude_peers: Vec::new(),
+            groups: false,
+            broadcasts: false,
+            exclude_archived: true,
+        }]);
         let _event = AppEvent::ClearDraft;
         let _event = AppEvent::AppendMessage {
             index: 0,
@@ -344,6 +368,36 @@ mod tests {
         assert_eq!(row.avatar.as_str(), "A");
         assert_eq!(row.photo, slint::Image::default());
         assert_eq!(row.messages.row_count(), 0);
+    }
+
+    #[test]
+    fn folder_mapping_keeps_real_ids_and_titles() {
+        let folders = vec![
+            FolderInfo {
+                id: 0,
+                title: "All chats".into(),
+                include_peers: Vec::new(),
+                exclude_peers: Vec::new(),
+                groups: false,
+                broadcasts: false,
+                exclude_archived: false,
+            },
+            FolderInfo {
+                id: 2,
+                title: "Work".into(),
+                include_peers: Vec::new(),
+                exclude_peers: Vec::new(),
+                groups: false,
+                broadcasts: false,
+                exclude_archived: true,
+            },
+        ];
+        let model = map_folders(&folders);
+        assert_eq!(model.row_count(), 2);
+        assert_eq!(model.row_data(0).unwrap().id, 0);
+        assert_eq!(model.row_data(0).unwrap().title.as_str(), "All chats");
+        assert_eq!(model.row_data(1).unwrap().id, 2);
+        assert_eq!(model.row_data(1).unwrap().title.as_str(), "Work");
     }
 
     #[test]
@@ -510,12 +564,18 @@ mod tests {
     #[test]
     fn slint_sidebar_has_folders_and_archive_entry() {
         let markup = include_str!("../../ui/app.slint");
-        for key in ["all", "personal", "groups", "news", "archived"] {
-            assert!(
-                markup.contains(&format!("folder-key: \"{key}\";")),
-                "folder button {key} must exist"
-            );
-        }
+        assert!(
+            markup.contains("for f in root.folders : FolderButton {"),
+            "folder buttons must come from the dynamic model"
+        );
+        assert!(
+            markup.contains("callback pick_folder(int);"),
+            "folder clicks must carry a real filter id"
+        );
+        assert!(
+            markup.contains("root.pick_folder(-1)"),
+            "archive stays a separate bottom button"
+        );
         assert!(markup.contains("Archived chats"), "archive row must exist");
         assert!(markup.contains("d.is-pinned"), "pin indicator must exist");
         assert!(

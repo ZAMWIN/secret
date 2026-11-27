@@ -7,12 +7,14 @@ use std::sync::{mpsc, Arc};
 
 use tokio::sync::RwLock;
 
-use crate::tg::client::{get_history, list_dialogs, optimistic_message, send_text as tg_send_text};
-use crate::tg::{MessageInfo, PeerId};
+use crate::tg::client::{
+    get_history, list_dialogs, list_folders, optimistic_message, send_text as tg_send_text,
+};
+use crate::tg::{FolderInfo, MessageInfo, PeerId};
 use crate::ui::AppEvent;
 
 use super::{
-    status_error, AppState, DialogDelta, Folder, MessageChange, DIALOG_LIMIT, HISTORY_LIMIT,
+    status_error, AppState, DialogDelta, MessageChange, ALL_FOLDER_ID, DIALOG_LIMIT, HISTORY_LIMIT,
 };
 
 /// Switch to the dialog screen and load its real conversation list.
@@ -25,18 +27,36 @@ pub(super) async fn show_dialogs(state: &Arc<RwLock<AppState>>, events: &mpsc::S
         return;
     };
 
-    match list_dialogs(&client, DIALOG_LIMIT).await {
+    let (dialogs_result, folders_result) =
+        tokio::join!(list_dialogs(&client, DIALOG_LIMIT), list_folders(&client));
+    let mut folders = vec![FolderInfo {
+        id: ALL_FOLDER_ID,
+        title: "All chats".into(),
+        include_peers: Vec::new(),
+        exclude_peers: Vec::new(),
+        groups: false,
+        broadcasts: false,
+        exclude_archived: false,
+    }];
+    match folders_result {
+        Ok(real) => folders.extend(real),
+        Err(err) => tracing::warn!(error = %err, "chat filters unavailable"),
+    }
+
+    match dialogs_result {
         Ok(dialogs) => {
             let count = dialogs.len();
             // One copy for the cache, one owned copy for the UI channel.
             let visible = {
                 let mut guard = state.write().await;
                 guard.set_dialogs(dialogs);
+                guard.set_folders(folders.clone());
                 guard.resolve_visible_selected();
                 let selected = guard.selected();
                 let visible = guard.visible_dialogs();
                 (visible, selected)
             };
+            let _ = events.send(AppEvent::Folders(folders));
             let _ = events.send(AppEvent::Dialogs(visible.0));
             if let Some(index) = visible.1 {
                 let _ = events.send(AppEvent::Selected(index as i32));
@@ -204,23 +224,24 @@ pub(super) async fn handle_live_message(
 
 /// Switch folders and repaint the sidebar from the cached dialog list.
 pub(super) async fn select_folder(
-    folder: Folder,
+    folder: i32,
     state: &Arc<RwLock<AppState>>,
     events: &mpsc::Sender<AppEvent>,
 ) {
-    let (visible, selected, messages) = {
+    let (visible, selected, messages, title) = {
         let mut guard = state.write().await;
-        guard.set_folder(folder);
+        guard.set_folder_id(folder);
         guard.resolve_visible_selected();
         (
             guard.visible_dialogs(),
             guard.selected(),
             guard.messages().to_vec(),
+            guard.folder_title(),
         )
     };
 
     let _ = events.send(AppEvent::Dialogs(visible));
-    let _ = events.send(AppEvent::Status(folder.label().into()));
+    let _ = events.send(AppEvent::Status(title));
     match selected {
         Some(index) => {
             let _ = events.send(AppEvent::Selected(index as i32));
