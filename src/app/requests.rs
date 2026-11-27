@@ -67,26 +67,6 @@ async fn download_message(
         }
         Err(err) => {
             tracing::debug!(error = %err, msg_id, "media download failed");
-            return;
-        }
-    }
-    // The preview is visible now; fetch the high-resolution copy in the
-    // background so opening the lightbox never waits for the network.
-    if downloader::message_media_ref(&message)
-        .is_some_and(|media| media.kind == crate::tg::MediaKind::Photo)
-    {
-        match downloader::download_full_photo(&client, &message, &cache_dir).await {
-            Ok(path) => {
-                let _ = media.send(MediaResult {
-                    peer,
-                    msg_id,
-                    path,
-                    full: true,
-                });
-            }
-            Err(err) => {
-                tracing::debug!(error = %err, msg_id, "full photo download failed");
-            }
         }
     }
 }
@@ -423,50 +403,6 @@ pub(super) async fn edit_text(
             status_error(err, events);
             false
         }
-    }
-}
-
-/// Pick a local file with the native dialog and upload it to the open chat.
-pub(super) async fn pick_attachment(
-    state: &Arc<RwLock<AppState>>,
-    events: &UnboundedSender<AppEvent>,
-) {
-    let selected = {
-        let guard = state.read().await;
-        guard.selected().and_then(|index| {
-            guard
-                .dialog(index)
-                .map(|dialog| (index, dialog.peer, dialog.peer.id))
-        })
-    };
-    let Some((index, peer_ref, peer)) = selected else {
-        status_error("select a chat before attaching a file", events);
-        return;
-    };
-    let Some(client) = state.read().await.client() else {
-        status_error("no active Telegram session", events);
-        return;
-    };
-    // File dialogs block: keep them off both the UI thread and the tokio worker.
-    let picked = tokio::task::spawn_blocking(|| {
-        rfd::FileDialog::new()
-            .add_filter("Images", &["png", "jpg", "jpeg", "webp", "gif"])
-            .add_filter("Documents", &["pdf", "txt", "doc", "docx"])
-            .pick_file()
-    })
-    .await;
-    let Some(path) = picked.ok().flatten() else {
-        return;
-    };
-    let _ = events.send(AppEvent::Status("Uploading...".into()));
-    match actions::send_file(&client, &peer_ref, &path).await {
-        Ok(message) => {
-            if let Some((delta, change)) = state.write().await.apply_message(peer, &message) {
-                emit_message_change(events, index, delta, change);
-            }
-            let _ = events.send(AppEvent::Status("Attachment sent".into()));
-        }
-        Err(err) => status_error(err, events),
     }
 }
 

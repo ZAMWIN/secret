@@ -13,6 +13,8 @@ use grammers_client::{tl, Client};
 use super::client::message_info;
 use super::MessageInfo;
 
+mod upload;
+
 /// Extensions Telegram accepts as an inline photo rather than a document.
 const PHOTO_EXTENSIONS: [&str; 5] = ["jpg", "jpeg", "png", "webp", "gif"];
 
@@ -32,21 +34,37 @@ pub fn is_photo(path: &Path) -> bool {
 /// # Errors
 ///
 /// Returns an error when the file cannot be uploaded or Telegram rejects it.
-pub async fn send_file(client: &Client, peer: &PeerRef, path: &Path) -> Result<MessageInfo> {
-    let uploaded = client
-        .upload_file(path)
-        .await
-        .context("upload attachment")?;
+pub async fn send_file(
+    client: &Client,
+    peer: PeerRef,
+    path: &Path,
+    caption: String,
+    mut cancel: tokio::sync::oneshot::Receiver<()>,
+    mut progress: impl FnMut(UploadProgress) + Unpin,
+) -> Result<Option<grammers_client::message::Message>> {
+    let uploaded = tokio::select! {
+        biased;
+        _ = &mut cancel => return Ok(None),
+        result = upload::upload(client, path, |percent| progress(UploadProgress::Reading(percent))) => result?,
+    };
+    progress(UploadProgress::Sending);
+    let input = InputMessage::new().text(caption);
     let input = if is_photo(path) {
-        InputMessage::new().photo(uploaded)
+        input.photo(uploaded)
     } else {
-        InputMessage::new().document(uploaded)
+        input.document(uploaded)
     };
     let sent = client
-        .send_message(*peer, input)
+        .send_message(peer, input)
         .await
         .context("send attachment")?;
-    Ok(message_info(&sent, 0))
+    Ok(Some(sent))
+}
+
+/// Upload byte progress followed by the final Telegram send request.
+pub enum UploadProgress {
+    Reading(i32),
+    Sending,
 }
 
 /// Replace the text of an already sent message.

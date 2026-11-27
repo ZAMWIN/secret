@@ -16,7 +16,7 @@ the behavior named in the verification column has offline coverage.
 | F7 Context menus | Message actions and dialog Mark as read, Pin/Unpin, Archive/Unarchive. | Manual-pending |
 | F8 Dialog organization | Paged dialog cursor, archive, server filter categories and exclusions, ordered custom-folder pins and folder-specific pin actions. | Auto: paging, stable selection, filter priorities and pin order; Manual-pending |
 | F9 Search | Debounced global peer/message results and merged Tantivy/Telegram chat results. Both page through Telegram results up to 250 displayed rows; message hits open the surrounding earlier history. | Auto: index round-trip, scoped deletion, merge; Manual-pending |
-| F10 Photos | Thumbnail and full download, lightbox, file picker; cache dedup and publication. No byte limit, upload progress or caption workflow. | Auto: cache race, image mapping; Manual-pending |
+| F10 Photos | Thumbnail, on-demand full-size lightbox, deduplicated disk cache, optional captions, upload progress and cancellation before sending. Completed attachment files use a 200 MiB LRU cap. | Auto: cache races and eviction, image mapping, progress; Manual-pending |
 | F11 Static stickers | WebP path and Slint decoder; failures show placeholders. | Auto: undecodable fallback; Manual-pending |
 | F12 Emoji picker | Five quick choices append to the composer. | Manual-pending |
 | F13 Drafts | Per-chat text in atomically replaced JSON; normal drafts are kept while editing. | Auto: round-trip, edit preservation; Manual-pending |

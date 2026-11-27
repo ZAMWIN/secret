@@ -11,6 +11,7 @@ use grammers_client::client::DialogIter;
 use slint::{ComponentHandle as _, Timer, TimerMode};
 use tokio::sync::{mpsc, RwLock};
 
+mod attachments;
 mod conversations;
 mod drafts;
 mod history;
@@ -161,6 +162,7 @@ pub struct AppState {
     updates_task: Option<tokio::task::JoinHandle<()>>,
     /// Join set cancellation drops downloads when their chat or session is closed.
     media_tasks: tokio::task::JoinSet<()>,
+    full_photo: Option<(PeerId, i32, tokio::task::JoinHandle<()>)>,
 }
 
 /// How many messages of the previous chat remain cached after switching away.
@@ -405,6 +407,7 @@ impl AppState {
 
     /// Forget the open chat when it is filtered out of the current folder.
     fn close_chat(&mut self) {
+        self.cancel_full_photo();
         self.historical = false;
         self.selected = None;
         self.selected_peer = None;
@@ -413,11 +416,18 @@ impl AppState {
 
     /// Record the chat that was just opened and its loaded history.
     fn set_open(&mut self, index: usize, peer: PeerId, messages: Vec<MessageInfo>) {
+        self.cancel_full_photo();
         self.historical = false;
         self.selected = Some(index);
         self.selected_peer = Some(peer);
         self.messages = messages;
         self.history_exhausted = false;
+    }
+
+    fn cancel_full_photo(&mut self) {
+        if let Some((_, _, task)) = self.full_photo.take() {
+            task.abort();
+        }
     }
 
     /// Apply one message to the cached dialogs without any network call.
@@ -687,6 +697,7 @@ async fn drive_login(
     let mut typing = typing::Typing::default();
     let mut typing_jobs = tokio::task::JoinSet::new();
     let mut search = search::Search::default();
+    let mut attachments = attachments::Attachments::default();
 
     match step {
         Some(AuthStep::LoggedIn) => {
@@ -811,9 +822,10 @@ async fn drive_login(
                         }
                     }
                 }
-                UserAction::PickAttachment => {
-                    requests::pick_attachment(&state, &events).await;
+                UserAction::PickAttachment { chat, caption } => {
+                    attachments.start(&*state.read().await, &chat, caption, &events);
                 }
+                UserAction::CancelAttachment => attachments.cancel(),
                 UserAction::MessageMenu { chat, id, command } => {
                     use ui::MessageCommand;
                     if !conversations::open_chat_matches(&*state.read().await, &chat) {
@@ -873,6 +885,9 @@ async fn drive_login(
                     let _ = events.send(AppEvent::Screen(3));
                 }
                 UserAction::LogOut => {
+                    attachments = attachments::Attachments::default();
+                    state.write().await.cancel_full_photo();
+                    let _ = events.send(AppEvent::AttachmentProgress { label: String::new(), cancel: false });
                     search.clear_chat();
                     search.clear_global();
                     typing_jobs.shutdown().await;
@@ -1040,7 +1055,7 @@ async fn drive_login(
                     }
                 }
                 UserAction::OpenLightbox(msg_id) => {
-                    open_lightbox(msg_id, &state, &events);
+                    open_lightbox(msg_id, &mut *state.write().await, &events, &media_tx);
                 }
                 UserAction::CloseLightbox => {
                     let _ = events.send(AppEvent::LightboxClose);
@@ -1051,6 +1066,22 @@ async fn drive_login(
             match result {
                 Ok(result) => outbox::finish(result, &state, &events).await,
                 Err(err) => tracing::error!(error = %err, "text send job failed"),
+            }
+        }
+        Some(result) = attachments.jobs.join_next() => {
+            let _ = events.send(AppEvent::AttachmentProgress { label: String::new(), cancel: false });
+            match result {
+                Ok(result) => match result.message {
+                    Ok(Some(message)) => {
+                        let snapshot = crate::tg::client::message_info(&message, 0);
+                        let download = (snapshot.media.is_some() && snapshot.media_path.is_none()).then(|| Box::new(message));
+                        requests::handle_live_message(result.peer, snapshot, download, &state, &events, &media_tx).await;
+                        let _ = events.send(AppEvent::Status("Attachment sent".into()));
+                    }
+                    Ok(None) => { let _ = events.send(AppEvent::Status("Attachment cancelled".into())); }
+                    Err(err) => status_error(err, &events),
+                },
+                Err(err) => status_error(err, &events),
             }
         }
         Some(result) = search.global.join_next() => {
@@ -1174,6 +1205,7 @@ async fn drive_login(
         }
         organization::publish_unread(&mut *state.write().await, &events);
     }
+    state.write().await.cancel_full_photo();
     drafts.save(&draft_path).await?;
     Ok(())
 }
@@ -1281,28 +1313,86 @@ async fn reconnect_session(ctx: &WorkerContext, state: &Arc<RwLock<AppState>>) {
 }
 
 /// Best cached image for a message: the full copy, then the feed preview.
-fn lightbox_path(message: &MessageInfo, cache_dir: Option<PathBuf>) -> Option<PathBuf> {
-    let reference = message.media.as_ref()?;
-    let dir = cache_dir?;
-    downloader::cached_full_path(&dir, reference.file_id).or_else(|| message.media_path.clone())
+fn lightbox_path(message: &MessageInfo, cache_dir: &Path) -> (Option<PathBuf>, bool) {
+    let full = message
+        .media
+        .as_ref()
+        .and_then(|reference| downloader::cached_full_path(cache_dir, reference.file_id));
+    let complete = full.is_some();
+    (full.or_else(|| message.media_path.clone()), complete)
 }
 
 /// Show the best cached image for `msg_id` in the lightbox overlay.
 fn open_lightbox(
     msg_id: i32,
-    state: &Arc<RwLock<AppState>>,
+    state: &mut AppState,
     events: &mpsc::UnboundedSender<AppEvent>,
+    media: &mpsc::UnboundedSender<MediaResult>,
 ) {
-    let path = state.try_read().ok().and_then(|guard| {
-        let message = guard
-            .messages()
-            .iter()
-            .find(|message| message.id == msg_id)?;
-        lightbox_path(message, downloader::media_cache_dir())
-    });
+    let target = state
+        .selected()
+        .and_then(|index| state.dialog(index))
+        .map(|dialog| dialog.peer);
+    let Some((peer, message)) =
+        target.zip(state.messages().iter().find(|message| message.id == msg_id))
+    else {
+        return;
+    };
+    if !message
+        .media
+        .as_ref()
+        .is_some_and(|reference| reference.kind == crate::tg::MediaKind::Photo)
+    {
+        return;
+    }
+    let Some(dir) = downloader::media_cache_dir() else {
+        return;
+    };
+    let (path, complete) = lightbox_path(message, &dir);
     if let Some(path) = path {
         let _ = events.send(AppEvent::Lightbox { msg_id, path });
     }
+    if complete
+        || state
+            .full_photo
+            .as_ref()
+            .is_some_and(|(current, id, task)| {
+                *current == peer.id && *id == msg_id && !task.is_finished()
+            })
+    {
+        return;
+    }
+    let Some(client) = state.client() else { return };
+    state.cancel_full_photo();
+    let media = media.clone();
+    state.full_photo = Some((
+        peer.id,
+        msg_id,
+        tokio::spawn(async move {
+            let result = async {
+                let message = client
+                    .get_messages_by_id(peer, &[msg_id])
+                    .await?
+                    .into_iter()
+                    .flatten()
+                    .next()
+                    .context("photo is no longer available")?;
+                downloader::download_full_photo(&client, &message, &dir).await
+            }
+            .await;
+            match result {
+                Ok(path) => {
+                    let _ = media.send(MediaResult {
+                        peer: peer.id,
+                        msg_id,
+                        path,
+                        full: true,
+                    });
+                }
+                Err(err) => tracing::debug!(%err, "could not download full photo"),
+            }
+        }),
+    ));
 }
 
 /// Show a failure in the status bar without panicking or leaving the app.
@@ -1878,10 +1968,10 @@ mod tests {
         photo.media_path = Some(preview.clone());
 
         assert_eq!(
-            super::lightbox_path(&photo, Some(dir.clone())),
-            Some(full.clone())
+            super::lightbox_path(&photo, &dir),
+            (Some(full.clone()), true)
         );
         std::fs::remove_file(&full).expect("remove full");
-        assert_eq!(super::lightbox_path(&photo, Some(dir)), Some(preview));
+        assert_eq!(super::lightbox_path(&photo, &dir), (Some(preview), false));
     }
 }

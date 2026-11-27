@@ -153,6 +153,10 @@ pub enum AppEvent {
     Preferences(Preferences),
     /// Display the current size of the media cache.
     CacheSize(String),
+    AttachmentProgress {
+        label: String,
+        cancel: bool,
+    },
     /// Replace the sidebar with global search results.
     SearchResults(Vec<SearchHit>, bool),
     SearchPending(bool),
@@ -243,7 +247,11 @@ pub enum UserAction {
     /// The user closed the lightbox.
     CloseLightbox,
     /// The user clicked the attachment button.
-    PickAttachment,
+    PickAttachment {
+        chat: String,
+        caption: String,
+    },
+    CancelAttachment,
     /// A message menu command scoped to the chat shown when it was chosen.
     MessageMenu {
         chat: String,
@@ -396,8 +404,15 @@ pub fn attach_callbacks(
     });
 
     let tx = actions.clone();
-    window.on_pick_attachment(move || {
-        let _ = tx.send(UserAction::PickAttachment);
+    window.on_pick_attachment(move |chat, caption| {
+        let _ = tx.send(UserAction::PickAttachment {
+            chat: chat.into(),
+            caption: caption.into(),
+        });
+    });
+    let tx = actions.clone();
+    window.on_cancel_attachment(move || {
+        let _ = tx.send(UserAction::CancelAttachment);
     });
 
     let tx = actions.clone();
@@ -820,6 +835,10 @@ pub fn apply_event(window: &slint::Weak<AppWindow>, event: AppEvent) {
             window.set_vim_enabled(preferences.vim);
         }
         AppEvent::CacheSize(size) => window.set_cache_size(size.into()),
+        AppEvent::AttachmentProgress { label, cancel } => {
+            window.set_attachment_status(label.into());
+            window.set_cancel_upload(cancel);
+        }
         AppEvent::SearchResults(hits, more) => {
             window.set_search_active(true);
             window.set_search_results(map_search_hits(&hits));
@@ -1213,7 +1232,10 @@ mod tests {
         let _event = AppEvent::LightboxClose;
         let _action = UserAction::OpenLightbox(42);
         let _action = UserAction::CloseLightbox;
-        let _action = UserAction::PickAttachment;
+        let _action = UserAction::PickAttachment {
+            chat: "1".into(),
+            caption: String::new(),
+        };
         let _action = UserAction::MessageMenu {
             chat: "1".into(),
             id: 42,
@@ -1593,7 +1615,7 @@ mod tests {
             markup.contains("root.message_action(\"delete\", root.prompt-chat, root.prompt-id)")
         );
         assert!(
-            markup.contains("root.pick_attachment();"),
+            markup.contains("root.pick_attachment(root.feed-chat, root.attachment-caption);"),
             "composer must expose the attachment button"
         );
         assert!(

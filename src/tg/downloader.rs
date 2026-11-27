@@ -90,7 +90,7 @@ pub fn full_path(cache_dir: &Path, file_id: i64) -> PathBuf {
 /// Return the cached high-resolution photo, if it has already been downloaded.
 pub fn cached_full_path(cache_dir: &Path, file_id: i64) -> Option<PathBuf> {
     let path = full_path(cache_dir, file_id);
-    path.is_file().then_some(path)
+    cache::hit(&path).then_some(path)
 }
 
 /// Return the cached path only when the file is already on disk.
@@ -99,12 +99,12 @@ pub fn cached_full_path(cache_dir: &Path, file_id: i64) -> Option<PathBuf> {
 pub fn cached_media_path(cache_dir: &Path, file_id: i64, kind: MediaKind) -> Option<PathBuf> {
     if kind == MediaKind::Photo {
         let thumb = thumb_path(cache_dir, file_id);
-        if thumb.is_file() {
+        if cache::hit(&thumb) {
             return Some(thumb);
         }
     }
     let path = cache_path(cache_dir, file_id, kind);
-    path.is_file().then_some(path)
+    cache::hit(&path).then_some(path)
 }
 
 /// Smallest photo size that can still be decoded and drawn in the feed.
@@ -213,7 +213,7 @@ pub async fn download_full_photo(
     };
     let id = photo.id();
     let path = full_path(cache_dir, id);
-    if path.is_file() {
+    if cache::hit(&path) {
         tracing::debug!(path = ?path, "full photo cache hit");
         return Ok(path);
     }
@@ -234,7 +234,13 @@ pub(super) async fn fetch_to_cache<D: Downloadable>(
         // cancelling this future also stops further requests for the file.
         let mut download = client.iter_download(item);
         let mut file = tokio::fs::File::create_new(temporary).await?;
+        let mut total = 0u64;
         while let Some(chunk) = download.next().await.context("download media chunk")? {
+            total = total.saturating_add(chunk.len() as u64);
+            anyhow::ensure!(
+                total <= cache::DISK_LIMIT,
+                "attachment exceeds the cache limit"
+            );
             file.write_all(&chunk).await?;
         }
         file.flush().await?;
