@@ -2,11 +2,12 @@
 import { TelegramTheme } from "theme.slint";
 import { ScrollView } from "std-widgets.slint";
 
-export struct FolderItem { id: int, title: string }
+export struct FolderItem { id: int, title: string, unread: int }
 
 component RailButton inherits Rectangle {
     in property <image> icon;
     in property <string> label;
+    in property <int> unread;
     callback clicked;
 
     height: TelegramTheme.rail-row-height;
@@ -34,6 +35,22 @@ component RailButton inherits Rectangle {
         }
     }
 
+    if root.unread > 0 : Rectangle {
+        x: root.width - self.width - 4px;
+        y: 4px;
+        width: max(16px, badge.preferred-width + 6px);
+        height: 16px;
+        border-radius: 8px;
+        background: TelegramTheme.accent;
+        badge := Text {
+            text: root.unread > 99 ? "99+" : "\{root.unread}";
+            font-size: 9px;
+            color: TelegramTheme.text;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+
     touch := TouchArea {
         width: 100%;
         height: 100%;
@@ -44,6 +61,8 @@ component RailButton inherits Rectangle {
 
 export component FolderRail inherits Rectangle {
     in property <[FolderItem]> folders;
+    in property <int> inbox-unread;
+    in property <int> archive-unread;
     callback choose(int);
     callback open-settings;
 
@@ -53,11 +72,13 @@ export component FolderRail inherits Rectangle {
         RailButton {
             icon: @image-url("icons/chats.svg");
             label: "Chats";
+            unread: root.inbox-unread;
             clicked => { root.choose(0); }
         }
         RailButton {
             icon: @image-url("icons/archive.svg");
             label: "Archive";
+            unread: root.archive-unread;
             clicked => { root.choose(-1); }
         }
         ScrollView {
@@ -71,6 +92,7 @@ export component FolderRail inherits Rectangle {
                     visible: f.id != 0 && f.id != -1;
                     icon: @image-url("icons/folder.svg");
                     label: f.title;
+                    unread: f.unread;
                     clicked => { root.choose(f.id); }
                 }
             }

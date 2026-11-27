@@ -40,6 +40,10 @@ arboard = "3"
 # Offline full-text index over messages already loaded into the client.
 tantivy = "0.22"
 
+[target.'cfg(windows)'.dependencies]
+slint = { version = "1", features = ["unstable-winit-030"] }
+windows = { version = "0.62", features = ["Win32_System_Com", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+
 [build-dependencies]
 slint-build = "1"
 

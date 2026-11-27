@@ -14,7 +14,7 @@ the behavior named in the verification column has offline coverage.
 | F5 Forward | Choose a destination from loaded conversations; Telegram preserves original attribution and media. | Manual-pending |
 | F6 Copy | Message text via arboard on blocking pool. | Manual-pending |
 | F7 Context menus | Message actions and dialog Mark as read, Pin/Unpin, Archive/Unarchive. | Manual-pending |
-| F8 Dialog organization | 100-dialog cursor, server filters, archive row and global pins; filter semantics and per-folder pin order incomplete. | Auto: merge, archive, simple inclusion; Manual-pending |
+| F8 Dialog organization | Paged dialog cursor, archive, server filter categories and exclusions, ordered custom-folder pins and folder-specific pin actions. | Auto: paging, stable selection, filter priorities and pin order; Manual-pending |
 | F9 Search | Global messages and in-chat search; local Tantivy first, server fallback. No peer discovery, debounce window, pagination or result jump. | Auto: index round-trip; Manual-pending |
 | F10 Photos | Thumbnail and full download, lightbox, file picker; cache dedup and publication. No byte limit, upload progress or caption workflow. | Auto: cache race, image mapping; Manual-pending |
 | F11 Static stickers | WebP path and Slint decoder; failures show placeholders. | Auto: undecodable fallback; Manual-pending |
@@ -24,7 +24,7 @@ the behavior named in the verification column has offline coverage.
 | F15 Presence | No online/last-seen information. | Pending |
 | F16 Peer profile | Only current account details via settings. | Pending |
 | F17 Settings | My Account, Chat Settings, Advanced, Help; theme/font/Vim preferences use key/value storage; cache size and clear actions. | Auto: preferences round-trip; Manual-pending |
-| F18 Unread | Chat-list badges and feed marker; no rail/title/taskbar aggregation. | Auto: cache unread and feed marker; Manual-pending |
+| F18 Unread | Chat-list badges and feed marker, per-folder totals, and inbox totals in the title and Windows taskbar overlay. Totals cover loaded conversations. | Auto: totals, feed marker, overlay bitmap; Manual-pending |
 | F19 Keyboard | Enter/Shift+Enter, Esc, j/k navigation, Up to edit; Ctrl+F is pending. | Manual-pending |
 | F20 Log out | Confirmation in settings, invalidation attempt, session removal, return to login; no mock end-to-end path. | Manual-pending |
 | History and layout | Bubbles size to content within the pane, show a local clock, and group consecutive messages from the same sender. Older pages stay anchored, and the reader can jump to the latest message. | Auto: headless width/height, prepend, conditional follow and jump; sender/day/unread grouping; Manual-pending |

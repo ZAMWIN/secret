@@ -11,6 +11,8 @@ use crate::tg::{DialogInfo, FolderInfo, MediaKind, MessageInfo, SearchHit};
 use crate::utils::date_format;
 
 mod history;
+#[cfg(windows)]
+mod taskbar;
 
 slint::include_modules!();
 
@@ -31,6 +33,12 @@ pub enum AppEvent {
     DialogsPageFinished(bool),
     /// Replace the sidebar buttons with the user's chat filters.
     Folders(Vec<FolderInfo>),
+    /// Account unread counts for the inbox, archive and each custom folder.
+    UnreadTotals {
+        inbox: i32,
+        archive: i32,
+        folders: Vec<(i32, i32)>,
+    },
     /// Attach loaded message history to the dialog row at `index`.
     History {
         /// Row index in the dialog list.
@@ -571,6 +579,32 @@ pub fn apply_event(window: &slint::Weak<AppWindow>, event: AppEvent) {
         }
 
         AppEvent::Folders(items) => window.set_folders(map_folders(&items)),
+        AppEvent::UnreadTotals {
+            inbox,
+            archive,
+            folders,
+        } => {
+            let changed = window.get_inbox_unread() != inbox;
+            window.set_inbox_unread(inbox);
+            window.set_archive_unread(archive);
+            let model = window.get_folders();
+            for (index, mut row) in model.iter().enumerate() {
+                let count = folders
+                    .iter()
+                    .find(|(id, _)| *id == row.id)
+                    .map_or(0, |(_, count)| *count);
+                if row.unread != count {
+                    row.unread = count;
+                    model.set_row_data(index, row);
+                }
+            }
+            #[cfg(windows)]
+            if changed {
+                taskbar::update(window.window(), inbox);
+            }
+            #[cfg(not(windows))]
+            let _ = changed;
+        }
         AppEvent::MediaReady {
             index,
             msg_id,
@@ -700,6 +734,12 @@ pub fn apply_event(window: &slint::Weak<AppWindow>, event: AppEvent) {
             if let Some(mut row) = model.row_data(index) {
                 history::append(&row.messages, &message);
                 row.preview = message.text.as_str().into();
+                if !message.is_outgoing
+                    && window.get_feed_follow_end()
+                    && !window.get_chat_search_active()
+                {
+                    window.invoke_feed_bottom_reached(row.peer_key.clone());
+                }
                 model.set_row_data(index, row);
             }
         }
@@ -818,7 +858,7 @@ pub fn map_dialog(dialog: &DialogInfo) -> DialogItem {
     DialogItem {
         peer_key: chat_key(dialog.peer.id).into(),
         title: dialog.title.as_str().into(),
-        unread: dialog.unread_count,
+        unread: dialog.unread_count.max(i32::from(dialog.unread_mark)),
         preview: dialog.preview.as_str().into(),
         date: dialog.date.as_str().into(),
         avatar: avatar(&dialog.title).into(),
@@ -842,6 +882,7 @@ pub fn map_folders(items: &[FolderInfo]) -> ModelRc<FolderItem> {
         .map(|folder| FolderItem {
             id: folder.id,
             title: folder.title.as_str().into(),
+            unread: 0,
         })
         .collect::<Vec<_>>();
     ModelRc::new(VecModel::from(rows))
@@ -1032,6 +1073,9 @@ mod tests {
             photo: None,
             is_pinned: false,
             is_archived: false,
+            kind: Default::default(),
+            muted: false,
+            unread_mark: false,
         }
     }
 
@@ -1076,6 +1120,7 @@ mod tests {
             groups: false,
             broadcasts: false,
             exclude_archived: true,
+            ..FolderInfo::default()
         }]);
         let _event = AppEvent::ClearDraft;
         let _event = AppEvent::AppendMessage {
@@ -1227,6 +1272,7 @@ mod tests {
                 groups: false,
                 broadcasts: false,
                 exclude_archived: false,
+                ..FolderInfo::default()
             },
             FolderInfo {
                 id: 2,
@@ -1236,6 +1282,7 @@ mod tests {
                 groups: false,
                 broadcasts: false,
                 exclude_archived: true,
+                ..FolderInfo::default()
             },
         ];
         let model = map_folders(&folders);

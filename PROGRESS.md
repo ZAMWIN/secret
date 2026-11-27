@@ -7,3 +7,4 @@
 - 2026-11-28 02:02 +04:00 — S2 `5965143`: theme-tinted SVG rail, loading and empty states, and local `HH:MM` separate from dialog preview dates. Gates passed: 135 default / 143 all-feature tests; visual smoke Manual-pending.
 - 2026-11-28 02:05 +04:00 — S3 `95a90d2`: measured width and wrapping, sender grouping, unread boundary, anchored history prepend and jump to latest. Gates passed: 136 default / 144 all-feature tests; live history smoke Manual-pending.
 - 2026-11-28 02:12 +04:00 — S4 `fffb9dc`: desktop nonce send/retry/dismiss, persistent drafts, composer shortcuts, cached reply jumps, typing and quick emoji. Gates passed: 141 default / 148 all-feature tests; live composer smoke Manual-pending.
+- 2026-11-28 02:16 +04:00 — S5 `d12ed93`: stable message/dialog menu targets, outgoing delete confirmation, forward picker, and read/pin/archive actions. Gates passed: 142 default / 149 all-feature tests; live menu workflows Manual-pending.

@@ -10,7 +10,7 @@ pub mod local_index;
 pub mod search;
 pub mod updates;
 
-pub use grammers_client::session::types::{PeerId, PeerKind};
+pub use grammers_client::session::types::PeerId;
 pub use grammers_client::Client;
 
 pub use auth_session::{AuthSession, AuthStep};

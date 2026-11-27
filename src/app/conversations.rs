@@ -97,11 +97,31 @@ pub(super) async fn change(
         guard
             .client()
             .zip(dialog_by_key(&guard, key))
-            .map(|(client, dialog)| (client, dialog.peer))
+            .map(|(client, dialog)| {
+                (
+                    client,
+                    dialog.peer,
+                    guard.custom_folder().map(|folder| folder.id),
+                    dialog.kind,
+                )
+            })
     };
-    let Some((client, peer)) = request else {
+    let Some((client, peer, folder, kind)) = request else {
         return;
     };
+    if let (DialogCommand::Pin(pin), Some(folder)) = (action, folder) {
+        let own_chat = kind == crate::tg::client::DialogKind::Saved;
+        match crate::tg::client::pin_in_folder(&client, folder, peer, pin, own_chat).await {
+            Ok(folders) => {
+                let mut guard = state.write().await;
+                guard.set_folders(folders.clone());
+                let _ = events.send(AppEvent::Folders(folders));
+                refresh_dialogs(&mut guard, events);
+            }
+            Err(err) => status_error(err, events),
+        }
+        return;
+    }
     let result = match action {
         DialogCommand::Read => actions::mark_as_read(&client, &peer).await,
         DialogCommand::Archive(archive) => actions::archive_dialog(&client, peer, archive).await,
@@ -121,16 +141,16 @@ pub(super) async fn change(
     };
     match action {
         DialogCommand::Read => {
-            guard.clear_unread(peer.id);
-            if let Some(index) = guard
+            let index = guard
                 .visible_dialogs()
-                .position(|dialog| dialog.peer.id == peer.id)
-            {
-                let _ = events.send(AppEvent::UnreadCleared { index });
-            }
+                .position(|dialog| dialog.peer.id == peer.id);
+            super::organization::clear_unread(&mut guard, peer.id, index, events);
             return;
         }
-        DialogCommand::Archive(archive) => guard.dialogs[index].is_archived = archive,
+        DialogCommand::Archive(archive) => {
+            guard.dialogs[index].is_archived = archive;
+            guard.unread_dirty = true;
+        }
         DialogCommand::Pin(pin) => {
             let mut dialog = guard.dialogs.remove(index);
             dialog.is_pinned = pin;
@@ -142,15 +162,17 @@ pub(super) async fn change(
             guard.dialogs.insert(position, dialog);
         }
     }
-    guard.resolve_visible_selected();
-    if guard.selected().is_none() && guard.selected_peer.is_some() {
-        guard.close_chat();
+    refresh_dialogs(&mut guard, events);
+}
+
+fn refresh_dialogs(state: &mut AppState, events: &UnboundedSender<AppEvent>) {
+    state.resolve_visible_selected();
+    if state.selected().is_none() && state.selected_peer.is_some() {
+        state.close_chat();
     }
-    let _ = events.send(AppEvent::Dialogs(
-        guard.visible_dialogs().cloned().collect(),
-    ));
+    let _ = events.send(AppEvent::Dialogs(state.dialog_snapshot()));
     let _ = events.send(AppEvent::Selected(
-        guard.selected().map_or(-1, |index| index as i32),
+        state.selected().map_or(-1, |index| index as i32),
     ));
 }
 

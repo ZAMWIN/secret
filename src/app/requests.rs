@@ -150,13 +150,8 @@ pub(super) async fn show_dialogs(
         list_folders(&client)
     );
     let mut folders = vec![FolderInfo {
-        id: ALL_FOLDER_ID,
         title: "All chats".into(),
-        include_peers: Vec::new(),
-        exclude_peers: Vec::new(),
-        groups: false,
-        broadcasts: false,
-        exclude_archived: false,
+        ..FolderInfo::default()
     }];
     match folders_result {
         Ok(real) => folders.extend(real),
@@ -176,7 +171,7 @@ pub(super) async fn show_dialogs(
                 guard.set_folders(folders.clone());
                 guard.resolve_visible_selected();
                 let selected = guard.selected();
-                let visible = guard.visible_dialogs().cloned().collect();
+                let visible = guard.dialog_snapshot();
                 (visible, selected)
             };
             let _ = events.send(AppEvent::Folders(folders));
@@ -223,13 +218,23 @@ pub(super) async fn load_more_dialogs(
     match list_dialogs(&client, &mut iter, DIALOG_LIMIT).await {
         Ok(page) => {
             let exhausted = page.exhausted;
-            let added = {
+            let (added, snapshot) = {
                 let mut guard = state.write().await;
                 guard.put_dialog_iter(iter, page.exhausted);
-                guard.merge_dialogs(page.dialogs)
+                let added = guard.merge_dialogs(page.dialogs);
+                let snapshot = (!added.is_empty() && guard.custom_folder().is_some()).then(|| {
+                    guard.resolve_visible_selected();
+                    (guard.dialog_snapshot(), guard.selected())
+                });
+                (added, snapshot)
             };
             let total = state.read().await.dialogs.len();
-            if !added.is_empty() {
+            if let Some((dialogs, selected)) = snapshot {
+                let _ = events.send(AppEvent::Dialogs(dialogs));
+                let _ = events.send(AppEvent::Selected(
+                    selected.map_or(-1, |index| index as i32),
+                ));
+            } else if !added.is_empty() {
                 let _ = events.send(AppEvent::DialogsAppend(added));
             }
             let _ = events.send(AppEvent::DialogsPageFinished(!exhausted));
@@ -327,7 +332,9 @@ pub(super) fn emit_message_change(
             MessageChange::None => {}
         }
     }
-    if let (Some(from), Some(to)) = (delta.from, delta.to) {
+    if let Some(dialogs) = delta.refresh {
+        let _ = events.send(AppEvent::Dialogs(dialogs));
+    } else if let (Some(from), Some(to)) = (delta.from, delta.to) {
         let _ = events.send(AppEvent::DialogMoved {
             from,
             to,
@@ -587,8 +594,12 @@ pub(super) async fn mark_read(
     };
     match actions::mark_as_read(&client, &peer_ref).await {
         Ok(()) => {
-            state.write().await.clear_unread(peer_ref.id);
-            let _ = events.send(AppEvent::UnreadCleared { index });
+            super::organization::clear_unread(
+                &mut *state.write().await,
+                peer_ref.id,
+                Some(index),
+                events,
+            );
         }
         Err(err) => status_error(err, events),
     }
@@ -671,8 +682,11 @@ pub(super) async fn pick_search_result(
             photo: None,
             is_pinned: false,
             is_archived: false,
+            kind: Default::default(),
+            muted: false,
+            unread_mark: false,
         });
-        guard.visible_dialogs().cloned().collect::<Vec<_>>()
+        guard.dialog_snapshot()
     };
     let target = visible
         .iter()
@@ -776,7 +790,7 @@ pub(super) async fn select_folder(
         guard.set_folder_id(folder);
         guard.resolve_visible_selected();
         (
-            guard.visible_dialogs().cloned().collect(),
+            guard.dialog_snapshot(),
             guard.selected(),
             guard.folder_title(),
         )

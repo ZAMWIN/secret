@@ -43,10 +43,40 @@ pub struct DialogInfo {
     pub is_pinned: bool,
     /// Whether this conversation lives in the archive folder (`folder_id = 1`).
     pub is_archived: bool,
+    /// Telegram category used when evaluating folder rules.
+    pub kind: DialogKind,
+    /// True when this chat is muted independently of other chats.
+    pub muted: bool,
+    /// A manually marked unread chat can have zero unread messages.
+    pub unread_mark: bool,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum DialogKind {
+    #[default]
+    User,
+    Saved,
+    Contact,
+    Bot,
+    Group,
+    Channel,
+}
+
+impl DialogKind {
+    pub fn of(peer: &Peer) -> Self {
+        match peer {
+            Peer::User(user) if user.is_self() => Self::Saved,
+            Peer::User(user) if user.is_bot() => Self::Bot,
+            Peer::User(user) if user.contact() => Self::Contact,
+            Peer::User(_) => Self::User,
+            Peer::Group(_) | Peer::Community(_) => Self::Group,
+            Peer::Channel(_) => Self::Channel,
+        }
+    }
 }
 
 /// A user-defined chat filter ("folder") returned by Telegram.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct FolderInfo {
     /// Filter id; `0` is the implicit "All chats" folder.
     pub id: i32,
@@ -56,6 +86,13 @@ pub struct FolderInfo {
     pub include_peers: Vec<PeerId>,
     /// Explicitly excluded conversations.
     pub exclude_peers: Vec<PeerId>,
+    /// Explicit pins, in the order set by Telegram.
+    pub pinned_peers: Vec<PeerId>,
+    pub contacts: bool,
+    pub non_contacts: bool,
+    pub bots: bool,
+    pub exclude_muted: bool,
+    pub exclude_read: bool,
     /// Whether this filter includes small groups by kind.
     pub groups: bool,
     /// Whether this filter includes channels by kind.
@@ -144,9 +181,13 @@ pub async fn list_dialogs(
 
     // Pinned chats first; within each group, newest conversation first.
     result.sort_by(|a, b| {
-        b.0.is_pinned
-            .cmp(&a.0.is_pinned)
-            .then_with(|| b.1.cmp(&a.1))
+        b.0.is_pinned.cmp(&a.0.is_pinned).then_with(|| {
+            if a.0.is_pinned {
+                std::cmp::Ordering::Equal
+            } else {
+                b.1.cmp(&a.1)
+            }
+        })
     });
 
     Ok(DialogPage {
@@ -157,9 +198,10 @@ pub async fn list_dialogs(
 
 /// Build one dialog snapshot, skipping folder placeholder entries.
 async fn dialog_info(client: &Client, dialog: &PeerDialog) -> Option<(DialogInfo, i32)> {
-    if matches!(dialog.raw, tl::enums::Dialog::Folder(_)) {
+    let tl::enums::Dialog::Dialog(raw) = &dialog.raw else {
         return None;
-    }
+    };
+    let tl::enums::PeerNotifySettings::Settings(notify) = &raw.notify_settings;
     let peer = dialog.peer();
     let last_date = dialog
         .last_message
@@ -181,6 +223,11 @@ async fn dialog_info(client: &Client, dialog: &PeerDialog) -> Option<(DialogInfo
             photo: load_avatar(client, peer, peer.id()).await,
             is_pinned: is_pinned(&dialog.raw),
             is_archived: is_archived(&dialog.raw),
+            kind: DialogKind::of(peer),
+            muted: notify
+                .mute_until
+                .is_some_and(|until| i64::from(until) > chrono::Utc::now().timestamp()),
+            unread_mark: raw.unread_mark,
         },
         last_date,
     ))
@@ -192,13 +239,66 @@ async fn dialog_info(client: &Client, dialog: &PeerDialog) -> Option<(DialogInfo
 ///
 /// Returns an error when `messages.getDialogFilters` fails.
 pub async fn list_folders(client: &Client) -> Result<Vec<FolderInfo>> {
+    Ok(parse_filters(raw_folders(client).await?))
+}
+
+async fn raw_folders(client: &Client) -> Result<tl::types::messages::DialogFilters> {
     let result = client
         .invoke(&tl::functions::messages::GetDialogFilters {})
         .await
         .context("fetch dialog filters")?;
     match result {
-        tl::enums::messages::DialogFilters::Filters(filters) => Ok(parse_filters(filters)),
+        tl::enums::messages::DialogFilters::Filters(filters) => Ok(filters),
     }
+}
+
+/// Set a custom folder pin while preserving the server's other filter fields.
+pub async fn pin_in_folder(
+    client: &Client,
+    id: i32,
+    peer: PeerRef,
+    pin: bool,
+    own_chat: bool,
+) -> Result<Vec<FolderInfo>> {
+    let mut filters = raw_folders(client).await?;
+    let target = filters
+        .filters
+        .iter_mut()
+        .find(|row| match row {
+            tl::enums::DialogFilter::Filter(row) => row.id == id,
+            tl::enums::DialogFilter::Chatlist(row) => row.id == id,
+            tl::enums::DialogFilter::Default => false,
+        })
+        .context("folder no longer exists")?;
+    let (pins, included) = match target {
+        tl::enums::DialogFilter::Filter(row) => (&mut row.pinned_peers, &mut row.include_peers),
+        tl::enums::DialogFilter::Chatlist(row) => (&mut row.pinned_peers, &mut row.include_peers),
+        tl::enums::DialogFilter::Default => anyhow::bail!("default folder uses regular chat pins"),
+    };
+    let matches = |value: &tl::enums::InputPeer| {
+        let id = PeerRef::from(value.clone()).id;
+        id == peer.id || (own_chat && id == PeerId::self_user())
+    };
+    let was_pinned = pins.iter().any(matches);
+    if was_pinned != pin {
+        if pin {
+            pins.insert(0, peer.into());
+        } else {
+            pins.retain(|value| !matches(value));
+            if !included.iter().any(matches) {
+                included.push(peer.into());
+            }
+        }
+        let rpc = tl::functions::messages::UpdateDialogFilter {
+            id,
+            filter: Some(target.clone()),
+        };
+        anyhow::ensure!(
+            client.invoke(&rpc).await.context("save folder pin")?,
+            "Telegram did not change the folder pin"
+        );
+    }
+    Ok(parse_filters(filters))
 }
 
 /// Translate raw TL filters into the plain folder snapshots used by the UI.
@@ -221,6 +321,16 @@ fn parse_filters(filters: tl::types::messages::DialogFilters) -> Vec<FolderInfo>
                         .into_iter()
                         .map(|peer| PeerRef::from(peer).id)
                         .collect(),
+                    pinned_peers: filter
+                        .pinned_peers
+                        .into_iter()
+                        .map(|peer| PeerRef::from(peer).id)
+                        .collect(),
+                    contacts: filter.contacts,
+                    non_contacts: filter.non_contacts,
+                    bots: filter.bots,
+                    exclude_muted: filter.exclude_muted,
+                    exclude_read: filter.exclude_read,
                     groups: filter.groups,
                     broadcasts: filter.broadcasts,
                     exclude_archived: filter.exclude_archived,
@@ -236,10 +346,12 @@ fn parse_filters(filters: tl::types::messages::DialogFilters) -> Vec<FolderInfo>
                         .into_iter()
                         .map(|peer| PeerRef::from(peer).id)
                         .collect(),
-                    exclude_peers: Vec::new(),
-                    groups: false,
-                    broadcasts: false,
-                    exclude_archived: false,
+                    pinned_peers: filter
+                        .pinned_peers
+                        .into_iter()
+                        .map(|peer| PeerRef::from(peer).id)
+                        .collect(),
+                    ..FolderInfo::default()
                 });
             }
             tl::enums::DialogFilter::Default => {}

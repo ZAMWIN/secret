@@ -97,7 +97,9 @@ export component AppWindow inherits Window {
     min-height: 480px;
     preferred-width: 900px;
     preferred-height: 600px;
-    title: "tg-rs";
+    title: root.inbox-unread > 0 ? "tg-rs (\{root.inbox-unread})" : "tg-rs";
+    in property <int> inbox-unread;
+    in property <int> archive-unread;
     background: TelegramTheme.bg;
 
     init => { Palette.color-scheme = root.dark-mode ? ColorScheme.dark : ColorScheme.light; }
@@ -295,6 +297,8 @@ export component AppWindow inherits Window {
                 horizontal-stretch: 0;
                 vertical-stretch: 1;
                 folders: root.folders;
+                inbox-unread: root.inbox-unread;
+                archive-unread: root.archive-unread;
                 choose(id) => { root.pick_folder(id); }
                 open-settings => { root.open_settings(); }
             }

@@ -14,6 +14,7 @@ use tokio::sync::{mpsc, RwLock};
 mod conversations;
 mod drafts;
 mod history;
+mod organization;
 mod outbox;
 mod requests;
 pub(crate) mod settings;
@@ -24,7 +25,7 @@ use crate::tg::local_index::LocalIndex;
 use crate::tg::updates::{self, LiveEvent, RECONNECT_DELAY};
 use crate::tg::{
     downloader, AuthSession, AuthStep, Client, DialogInfo, FolderInfo, MessageInfo, PeerId,
-    PeerKind, SearchHit,
+    SearchHit,
 };
 use crate::ui::{self, AppEvent, AppWindow, UserAction};
 
@@ -94,6 +95,8 @@ pub struct DialogDelta {
     pub selected: Option<usize>,
     /// `true` only when the selected row actually changed.
     pub selected_changed: bool,
+    /// A filter started or stopped matching this dialog.
+    pub refresh: Option<Vec<DialogInfo>>,
 }
 
 /// How the open chat's feed changed after a message was received.
@@ -130,6 +133,7 @@ pub struct AppState {
     dialogs_loading: bool,
     /// User chat filters, with the implicit "All chats" folder first.
     folders: Vec<FolderInfo>,
+    unread_dirty: bool,
     /// Id of the selected sidebar folder (`0` = all, `-1` = archive).
     folder: i32,
     /// Row currently open in the chat pane, if any.
@@ -160,23 +164,6 @@ pub struct AppState {
 /// How many messages of the previous chat remain cached after switching away.
 const CACHED_CHAT_TAIL: usize = 50;
 
-/// Compare peers from filters and dialogs, normalizing Telegram's self peer.
-///
-/// `inputPeerSelf` is stored as a synthetic `PeerId` with no bare id, while a
-/// saved-messages dialog carries the real user id. Treating both as the same
-/// "user" keeps folders that explicitly include self-chat from appearing empty.
-pub fn peer_matches(left: PeerId, right: PeerId) -> bool {
-    if left == right {
-        return true;
-    }
-    match (left.bare_id(), right.bare_id()) {
-        (None, Some(_)) | (Some(_), None) => {
-            left.kind() == PeerKind::User && right.kind() == PeerKind::User
-        }
-        _ => false,
-    }
-}
-
 /// Move the Vim cursor inside the visible dialog list.
 pub fn vim_move(current: i32, delta: i32, len: usize) -> i32 {
     if len == 0 {
@@ -204,6 +191,7 @@ impl AppState {
     /// Replace the cached dialog snapshot after a successful fetch.
     fn set_dialogs(&mut self, dialogs: Vec<DialogInfo>) {
         self.dialogs = dialogs;
+        self.unread_dirty = true;
     }
 
     /// Install a fresh server-side cursor for a new dialog session.
@@ -232,12 +220,13 @@ impl AppState {
             if self
                 .dialogs
                 .iter()
-                .any(|known| peer_matches(known.peer.id, dialog.peer.id))
+                .any(|known| known.peer.id == dialog.peer.id)
             {
                 continue;
             }
             let visible = self.folder_matches(&dialog);
             self.dialogs.push(dialog.clone());
+            self.unread_dirty = true;
             if visible {
                 added.push(dialog);
             }
@@ -256,50 +245,55 @@ impl AppState {
         let Some(folder) = self.folders.iter().find(|f| f.id == self.folder) else {
             return !dialog.is_archived;
         };
-        if folder
-            .exclude_peers
-            .iter()
-            .any(|peer| peer_matches(*peer, dialog.peer.id))
-        {
-            return false;
-        }
-        if !folder.include_peers.is_empty()
-            && !folder
-                .include_peers
-                .iter()
-                .any(|peer| peer_matches(*peer, dialog.peer.id))
-        {
-            return false;
-        }
-        if folder.groups || folder.broadcasts {
-            let kind = dialog.peer.id.kind();
-            let matches_kind = (folder.groups && kind == PeerKind::Chat)
-                || (folder.broadcasts && kind == PeerKind::Channel);
-            if !matches_kind {
-                return false;
-            }
-        }
-        !(folder.exclude_archived && dialog.is_archived)
+        organization::matches_folder(folder, dialog)
     }
 
     /// Look up a dialog in the currently visible folder by row index.
     fn dialog(&self, index: usize) -> Option<&DialogInfo> {
-        self.dialogs
-            .iter()
-            .filter(|dialog| self.folder_matches(dialog))
-            .nth(index)
+        self.visible_dialogs().nth(index)
     }
 
     /// Conversations shown in the selected folder.
     fn visible_dialogs(&self) -> impl Iterator<Item = &DialogInfo> {
-        self.dialogs
-            .iter()
-            .filter(|dialog| self.folder_matches(dialog))
+        let folder = self.custom_folder();
+        let pins = folder
+            .into_iter()
+            .flat_map(|folder| &folder.pinned_peers)
+            .filter_map(|peer| {
+                self.dialogs.iter().find(|dialog| {
+                    organization::filter_peer(*peer, dialog) && self.folder_matches(dialog)
+                })
+            });
+        let remainder = self.dialogs.iter().filter(move |dialog| {
+            self.folder_matches(dialog)
+                && !folder.is_some_and(|folder| organization::pinned(folder, dialog))
+        });
+        pins.chain(remainder)
+    }
+
+    fn custom_folder(&self) -> Option<&FolderInfo> {
+        organization::is_custom_folder(self.folder)
+            .then(|| self.folders.iter().find(|folder| folder.id == self.folder))
+            .flatten()
+    }
+
+    fn dialog_snapshot(&self) -> Vec<DialogInfo> {
+        let folder = self.custom_folder();
+        self.visible_dialogs()
+            .map(|dialog| {
+                let mut dialog = dialog.clone();
+                if let Some(folder) = folder {
+                    dialog.is_pinned = organization::pinned(folder, &dialog);
+                }
+                dialog
+            })
+            .collect()
     }
 
     /// Replace the folder list loaded from Telegram.
     fn set_folders(&mut self, folders: Vec<FolderInfo>) {
         self.folders = folders;
+        self.unread_dirty = true;
     }
 
     /// Change the active sidebar folder by its id.
@@ -391,6 +385,7 @@ impl AppState {
             return;
         }
         self.dialogs.insert(0, dialog);
+        self.unread_dirty = true;
     }
 
     /// Reset the unread badge for a chat that was just read.
@@ -401,6 +396,8 @@ impl AppState {
             .find(|dialog| dialog.peer.id == peer)
         {
             dialog.unread_count = 0;
+            dialog.unread_mark = false;
+            self.unread_dirty = true;
         }
     }
 
@@ -457,17 +454,20 @@ impl AppState {
         };
 
         let preview = message.text.clone();
-        let unread = if message.is_outgoing || open_chat {
-            self.dialogs[from].unread_count
-        } else {
-            self.dialogs[from].unread_count.saturating_add(1)
-        };
+        let old_unread = self.dialogs[from].unread_count;
+        let unread =
+            if message.is_outgoing || (open_chat && !matches!(change, MessageChange::Append(_))) {
+                self.dialogs[from].unread_count
+            } else {
+                self.dialogs[from].unread_count.saturating_add(1)
+            };
         self.dialogs[from].preview = preview.clone();
         self.dialogs[from].unread_count = unread;
+        self.unread_dirty |= old_unread != unread;
 
         // Keep pinned chats above the freshly active one.
         let insert_at = if self.dialogs[from].is_pinned {
-            0
+            from
         } else {
             self.dialogs.iter().take_while(|d| d.is_pinned).count()
         };
@@ -492,6 +492,8 @@ impl AppState {
                 open_chat,
                 selected,
                 selected_changed: old_selected != selected,
+                refresh: (visible_from.is_some() != visible_to.is_some())
+                    .then(|| self.dialog_snapshot()),
             },
             change,
         ))
@@ -689,6 +691,7 @@ async fn drive_login(
             let _ = events.send(AppEvent::Status("Enter your phone number".into()));
         }
     }
+    organization::publish_unread(&mut *state.write().await, &events);
 
     loop {
         tokio::select! {
@@ -884,6 +887,7 @@ async fn drive_login(
                         tracing::debug!(error = %err, "sign out request failed");
                     }
                     *state.write().await = AppState::default();
+                    state.write().await.unread_dirty = true;
                     drafts.clear();
                     if let Err(err) = drafts.save(&draft_path).await {
                         status_error(err, &events);
@@ -1077,6 +1081,7 @@ async fn drive_login(
         }
 
         }
+        organization::publish_unread(&mut *state.write().await, &events);
     }
     drafts.save(&draft_path).await?;
     Ok(())
@@ -1223,14 +1228,14 @@ mod tests {
     use grammers_client::session::types::{PeerAuth, PeerRef};
 
     use super::{
-        peer_matches, status_error, vim_move, AppState, DialogInfo, FolderInfo, MessageChange,
-        MessageInfo, PeerId, SearchHit, ARCHIVE_FOLDER_ID, CACHED_CHAT_TAIL, UI_POLL_INTERVAL,
+        status_error, vim_move, AppState, DialogInfo, FolderInfo, MessageChange, MessageInfo,
+        PeerId, SearchHit, ARCHIVE_FOLDER_ID, CACHED_CHAT_TAIL, UI_POLL_INTERVAL,
     };
     use crate::tg::downloader::{self, MediaRef};
     use crate::tg::MediaKind;
     use crate::ui::AppEvent;
 
-    fn dialog(id: i64, title: &str) -> DialogInfo {
+    pub(super) fn dialog(id: i64, title: &str) -> DialogInfo {
         DialogInfo {
             title: title.into(),
             unread_count: 0,
@@ -1244,6 +1249,9 @@ mod tests {
             photo: None,
             is_pinned: false,
             is_archived: false,
+            kind: Default::default(),
+            muted: false,
+            unread_mark: false,
         }
     }
 
@@ -1279,6 +1287,7 @@ mod tests {
     fn chat_dialog(id: i64, title: &str) -> DialogInfo {
         let mut row = dialog(id, title);
         row.peer.id = PeerId::chat(id).expect("valid chat id");
+        row.kind = crate::tg::client::DialogKind::Group;
         row
     }
 
@@ -1291,6 +1300,7 @@ mod tests {
             groups: false,
             broadcasts: false,
             exclude_archived: true,
+            ..FolderInfo::default()
         }
     }
 
@@ -1373,7 +1383,7 @@ mod tests {
     }
 
     #[test]
-    fn live_message_in_open_chat_does_not_increment_unread() {
+    fn live_message_in_open_chat_stays_unread_until_the_feed_reports_bottom() {
         let mut state = AppState::default();
         state.set_dialogs(vec![dialog(1, "Alice"), dialog(2, "Bob")]);
         let peer = PeerId::user(2).unwrap();
@@ -1383,7 +1393,7 @@ mod tests {
             .apply_message(peer, &message("new", false))
             .expect("cached dialog");
         assert!(delta.open_chat);
-        assert_eq!(delta.unread, 0);
+        assert_eq!(delta.unread, 1);
         assert_eq!(delta.selected, Some(0));
         assert!(delta.selected_changed);
         assert_eq!(state.messages.len(), 2);
@@ -1432,24 +1442,23 @@ mod tests {
 
     #[test]
     fn self_peer_in_a_folder_matches_the_saved_messages_dialog() {
-        let self_user = PeerId::self_user();
         let real_user = PeerId::user(7).expect("valid user");
-        assert!(peer_matches(self_user, real_user));
-        assert!(peer_matches(real_user, self_user));
-        assert!(!peer_matches(
-            self_user,
-            PeerId::chat(7).expect("valid chat")
-        ));
 
         let mut state = AppState::default();
         let mut saved = dialog(7, "Saved Messages");
-        saved.peer.id = self_user;
+        saved.kind = crate::tg::client::DialogKind::Saved;
         state.set_dialogs(vec![dialog(1, "Alice"), saved]);
-        state.set_folders(vec![folder(2, "Self", vec![real_user], Vec::new())]);
+        state.set_folders(vec![folder(
+            2,
+            "Self",
+            vec![PeerId::self_user()],
+            Vec::new(),
+        )]);
         state.set_folder_id(2);
         let visible: Vec<_> = state.visible_dialogs().collect();
         assert_eq!(visible.len(), 1);
         assert_eq!(visible[0].title, "Saved Messages");
+        assert_eq!(visible[0].peer.id, real_user);
     }
 
     #[test]
@@ -1660,6 +1669,9 @@ mod tests {
             photo: None,
             is_pinned: false,
             is_archived: false,
+            kind: Default::default(),
+            muted: false,
+            unread_mark: false,
         });
         state.remember_dialog(DialogInfo {
             title: "Alice".into(),
@@ -1671,6 +1683,9 @@ mod tests {
             photo: None,
             is_pinned: false,
             is_archived: false,
+            kind: Default::default(),
+            muted: false,
+            unread_mark: false,
         });
         assert_eq!(state.dialogs.len(), 1);
     }
