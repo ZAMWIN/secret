@@ -346,6 +346,26 @@ mod tests {
     }
 
     #[test]
+    fn already_top_dialog_is_updated_in_place() {
+        let model = map_dialogs(&[dialog("alice", 0, "")]);
+        let mut row = model.row_data(0).expect("top row");
+        row.messages = map_messages(&[message("kept", true, 0, false)]);
+        model.set_row_data(0, row);
+
+        // from == 0 takes the set_row_data branch, not remove/insert.
+        let mut row = model.row_data(0).expect("top row");
+        row.preview = "new".into();
+        row.unread = 1;
+        model.set_row_data(0, row);
+
+        let updated = model.row_data(0).expect("updated row");
+        assert_eq!(model.row_count(), 1);
+        assert_eq!(updated.preview.as_str(), "new");
+        assert_eq!(updated.unread, 1);
+        assert_eq!(updated.messages.row_count(), 1);
+    }
+
+    #[test]
     fn message_mapping_keeps_text_and_direction() {
         let model = map_messages(&[
             message("hi", false, 0, true),

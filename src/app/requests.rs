@@ -141,7 +141,9 @@ pub(super) async fn handle_live_message(
         preview: delta.preview,
         unread: delta.unread,
     });
-    if let Some(index) = delta.selected {
-        let _ = events.send(AppEvent::Selected(index as i32));
+    if delta.selected_changed {
+        if let Some(index) = delta.selected {
+            let _ = events.send(AppEvent::Selected(index as i32));
+        }
     }
 }

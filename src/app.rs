@@ -21,6 +21,8 @@ const DIALOG_LIMIT: usize = 50;
 const HISTORY_LIMIT: usize = 50;
 /// Maximum live events processed per loop iteration (keeps clicks responsive).
 const LIVE_BATCH: usize = 64;
+/// One frame at ~60 fps: live snapshots reach Slint without busy-polling.
+const UI_POLL_INTERVAL: Duration = Duration::from_millis(16);
 
 /// Minimal UI delta produced by one live message.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,6 +37,8 @@ pub struct DialogDelta {
     pub open_chat: bool,
     /// Selected row after the reordering, if a chat is open.
     pub selected: Option<usize>,
+    /// `true` only when the selected row actually changed.
+    pub selected_changed: bool,
 }
 
 /// State that lives for the whole time the application is running.
@@ -120,18 +124,21 @@ impl AppState {
             let dialog = self.dialogs.remove(from);
             self.dialogs.insert(0, dialog);
         }
-        self.selected = self.selected_peer.and_then(|peer| {
+        let old_selected = self.selected;
+        let selected = self.selected_peer.and_then(|peer| {
             self.dialogs
                 .iter()
                 .position(|dialog| dialog.peer.id == peer)
         });
+        self.selected = selected;
 
         Some(DialogDelta {
             from,
             preview,
             unread,
             open_chat,
-            selected: self.selected,
+            selected,
+            selected_changed: old_selected != selected,
         })
     }
 
@@ -158,7 +165,7 @@ pub async fn run(api_id: i32, api_hash: &str) -> Result<()> {
 
     let weak = window.as_weak();
     let timer = Timer::default();
-    timer.start(TimerMode::Repeated, Duration::from_millis(50), move || {
+    timer.start(TimerMode::Repeated, UI_POLL_INTERVAL, move || {
         while let Ok(event) = event_rx.try_recv() {
             ui::apply_event(&weak, event);
         }
@@ -426,10 +433,13 @@ fn status_error(err: impl std::fmt::Display, events: &mpsc::Sender<AppEvent>) {
 #[cfg(test)]
 mod tests {
     use std::sync::mpsc;
+    use std::time::Duration;
 
     use grammers_client::session::types::{PeerAuth, PeerRef};
 
-    use super::{status_error, AppState, DialogInfo, MessageInfo, PeerId};
+    use super::{
+        status_error, AppState, DialogInfo, MessageInfo, PeerId, UI_POLL_INTERVAL,
+    };
     use crate::ui::AppEvent;
 
     fn dialog(id: i64, title: &str) -> DialogInfo {
@@ -465,6 +475,11 @@ mod tests {
     }
 
     #[test]
+    fn ui_poll_interval_is_one_frame() {
+        assert!(UI_POLL_INTERVAL <= Duration::from_millis(20));
+    }
+
+    #[test]
     fn update_task_starts_only_once() {
         let mut state = AppState::default();
         assert!(state.mark_updates_started());
@@ -481,6 +496,7 @@ mod tests {
             .expect("cached dialog");
         assert_eq!(delta.from, 1);
         assert!(!delta.open_chat);
+        assert!(!delta.selected_changed);
         assert_eq!(delta.unread, 1);
         assert_eq!(delta.preview, "from phone");
         assert_eq!(state.dialogs[0].title, "Bob");
@@ -501,6 +517,7 @@ mod tests {
         assert!(delta.open_chat);
         assert_eq!(delta.unread, 0);
         assert_eq!(delta.selected, Some(0));
+        assert!(delta.selected_changed);
         assert_eq!(state.messages.len(), 2);
         assert_eq!(state.messages[1].text, "new");
         assert_eq!(state.dialogs[0].title, "Bob");
