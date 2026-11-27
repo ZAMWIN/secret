@@ -168,6 +168,7 @@ pub fn map_dialogs(items: &[DialogInfo]) -> ModelRc<DialogItem> {
             unread: dialog.unread_count,
             preview: dialog.preview.as_str().into(),
             avatar: avatar(&dialog.title).into(),
+            photo: avatar_image(dialog.photo.as_deref()),
             messages: ModelRc::new(VecModel::from(Vec::<ChatMessage>::new())),
         })
         .collect::<Vec<_>>();
@@ -201,6 +202,21 @@ pub fn format_time(timestamp: i32) -> String {
     format!("{hours:02}:{minutes:02}")
 }
 
+/// Decode cached profile-photo bytes into a Slint image.
+///
+/// Telegram serves JPEG photos; undecodable or absent bytes fall back to the
+/// default (empty) image, and the widget shows the letter avatar instead.
+fn avatar_image(bytes: Option<&[u8]>) -> slint::Image {
+    let Some(bytes) = bytes else {
+        return slint::Image::default();
+    };
+    // Reject non-JPEG bytes before the decoder logs an error.
+    if bytes.len() < 2 || bytes[..2] != [0xff, 0xd8] {
+        return slint::Image::default();
+    }
+    slint::Image::load_from_data(bytes, Some("jpg")).unwrap_or_default()
+}
+
 /// First title character, uppercased, as the fallback avatar letter.
 fn avatar(title: &str) -> String {
     title
@@ -217,8 +233,8 @@ mod tests {
     use slint::Model as _;
 
     use super::{
-        avatar, format_time, map_dialogs, map_messages, map_one_message, should_send, AppEvent,
-        DialogInfo, MessageInfo, UserAction,
+        avatar, avatar_image, format_time, map_dialogs, map_messages, map_one_message, should_send,
+        AppEvent, DialogInfo, MessageInfo, UserAction,
     };
 
     fn dialog(title: &str, unread: i32, preview: &str) -> DialogInfo {
@@ -231,6 +247,7 @@ mod tests {
                 auth: PeerAuth::default(),
             },
             read_outbox_max_id: 0,
+            photo: None,
         }
     }
 
@@ -276,7 +293,14 @@ mod tests {
         assert_eq!(row.unread, 2);
         assert_eq!(row.preview.as_str(), "hi there");
         assert_eq!(row.avatar.as_str(), "A");
+        assert_eq!(row.photo, slint::Image::default());
         assert_eq!(row.messages.row_count(), 0);
+    }
+
+    #[test]
+    fn invalid_photo_bytes_fall_back_to_the_letter_avatar() {
+        assert_eq!(avatar_image(None), slint::Image::default());
+        assert_eq!(avatar_image(Some(b"not a jpeg")), slint::Image::default());
     }
 
     #[test]

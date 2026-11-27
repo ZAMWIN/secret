@@ -446,6 +446,7 @@ mod tests {
                 auth: PeerAuth::default(),
             },
             read_outbox_max_id: 0,
+            photo: None,
         }
     }
 

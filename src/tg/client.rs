@@ -3,10 +3,13 @@
 //! The UI never calls grammers directly: it works with the plain [`DialogInfo`]
 //! and [`MessageInfo`] snapshots produced here.
 
+use std::path::PathBuf;
+
 use anyhow::{Context as _, Result};
 use grammers_client::media::Media;
 use grammers_client::message::Message;
-use grammers_client::session::types::PeerRef;
+use grammers_client::peer::Peer;
+use grammers_client::session::types::{PeerId, PeerRef};
 use grammers_client::{tl, Client};
 
 /// A conversation as shown in the dialog list.
@@ -22,6 +25,8 @@ pub struct DialogInfo {
     pub peer: PeerRef,
     /// Highest outgoing message id already read by the peer (TL dialog field).
     pub read_outbox_max_id: i32,
+    /// Small profile photo bytes, or `None` when no photo could be loaded.
+    pub photo: Option<Vec<u8>>,
 }
 
 /// A single message as shown in the chat pane.
@@ -43,8 +48,9 @@ pub async fn list_dialogs(client: &Client, limit: usize) -> Result<Vec<DialogInf
     let mut result = Vec::new();
 
     while let Some(dialog) = dialogs.next().await.context("fetch dialogs")? {
+        let peer = dialog.peer().clone();
         result.push(DialogInfo {
-            title: dialog.peer().name().unwrap_or_default().to_owned(),
+            title: peer.name().unwrap_or_default().to_owned(),
             unread_count: unread_count(&dialog.raw),
             preview: dialog
                 .last_message
@@ -53,10 +59,33 @@ pub async fn list_dialogs(client: &Client, limit: usize) -> Result<Vec<DialogInf
                 .unwrap_or_default(),
             peer: dialog.peer_ref(),
             read_outbox_max_id: read_outbox_max_id(&dialog.raw),
+            photo: load_avatar(client, &peer, peer.id()).await,
         });
     }
 
     Ok(result)
+}
+
+/// Path of the small cached avatar for `id`, under the app data directory.
+fn avatar_file(id: PeerId) -> Option<PathBuf> {
+    let name = format!("{}.jpg", id.bot_api_dialog_id()?);
+    Some(dirs::data_dir()?.join("tg-rs").join("avatars").join(name))
+}
+
+/// Load a small profile photo, downloading it once into a disk cache.
+///
+/// A missing photo, a failed download or an unreadable cache entry simply
+/// yields `None`; the UI falls back to the letter avatar.
+async fn load_avatar(client: &Client, peer: &Peer, id: PeerId) -> Option<Vec<u8>> {
+    let path = avatar_file(id)?;
+    if let Ok(bytes) = tokio::fs::read(&path).await {
+        return Some(bytes);
+    }
+
+    let photo = peer.photo(false).await.ok()??;
+    tokio::fs::create_dir_all(path.parent()?).await.ok()?;
+    client.download_media(&photo, &path).await.ok()?;
+    tokio::fs::read(&path).await.ok()
 }
 
 /// Fetch up to `limit` messages from `peer`, oldest first.
@@ -176,10 +205,14 @@ fn message_text(message: &Message) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::ffi::OsStr;
+
+    use grammers_client::session::types::PeerId;
     use grammers_client::tl;
 
     use super::{
-        display_text, media_label, outgoing_is_read, read_outbox_max_id, unread_count, MediaLabel,
+        avatar_file, display_text, media_label, outgoing_is_read, read_outbox_max_id,
+        unread_count, MediaLabel,
     };
 
     fn raw_dialog(unread: i32, read_outbox: i32) -> tl::enums::Dialog {
@@ -240,6 +273,13 @@ mod tests {
         let raw = raw_dialog(2, 9);
         assert_eq!(unread_count(&raw), 2);
         assert_eq!(read_outbox_max_id(&raw), 9);
+    }
+
+    #[test]
+    fn avatar_cache_uses_a_peer_named_jpeg() {
+        let path = avatar_file(PeerId::user(1).expect("valid user id")).expect("avatar path");
+        assert_eq!(path.file_name(), Some(OsStr::new("1.jpg")));
+        assert!(path.parent().expect("parent").ends_with("avatars"));
     }
 
     #[test]
