@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use slint::{Model as _, ModelRc, VecModel};
 
-use crate::tg::{DialogInfo, FolderInfo, MediaKind, MessageInfo};
+use crate::tg::{DialogInfo, FolderInfo, MediaKind, MessageInfo, SearchHit};
 use crate::utils::date_format;
 
 slint::include_modules!();
@@ -101,6 +101,23 @@ pub enum AppEvent {
         /// Row index of the dialog in the sidebar.
         index: usize,
     },
+    /// Show the logged-in account on the settings screen.
+    Profile {
+        /// Display name.
+        name: String,
+        /// Public `@username`, possibly empty.
+        username: String,
+        /// Cached profile photo bytes.
+        photo: Option<Vec<u8>>,
+    },
+    /// Replace the sidebar with global search results.
+    SearchResults(Vec<SearchHit>),
+    /// Return the sidebar to the normal dialog list.
+    SearchCleared,
+    /// Replace the chat feed with in-chat search results.
+    ChatSearch(Vec<MessageInfo>),
+    /// Return the chat feed to the normal history.
+    ChatSearchClear,
     /// Move one existing sidebar row, updating only its fields.
     DialogMoved {
         /// Previous index of the row.
@@ -156,6 +173,22 @@ pub enum UserAction {
     CancelComposerMode,
     /// The feed was scrolled to its bottom and the chat can be marked read.
     MarkRead(i32),
+    /// The gear button was clicked.
+    OpenSettings,
+    /// Leave the settings screen.
+    CloseSettings,
+    /// Sign out and return to the phone screen.
+    LogOut,
+    /// Delete all cached media files.
+    ClearCache,
+    /// The sidebar search box changed.
+    SearchGlobal(String),
+    /// A global search result was clicked.
+    PickSearchResult(usize),
+    /// The chat header search box changed.
+    LocalSearch(String),
+    /// The chat header search box was cleared.
+    ClearLocalSearch,
 }
 
 /// Empty or whitespace-only drafts never become send actions.
@@ -249,6 +282,46 @@ pub fn attach_callbacks(window: &AppWindow, actions: std::sync::mpsc::Sender<Use
     let tx = actions.clone();
     window.on_feed_bottom_reached(move |index| {
         let _ = tx.send(UserAction::MarkRead(index));
+    });
+
+    let tx = actions.clone();
+    window.on_open_settings(move || {
+        let _ = tx.send(UserAction::OpenSettings);
+    });
+
+    let tx = actions.clone();
+    window.on_close_settings(move || {
+        let _ = tx.send(UserAction::CloseSettings);
+    });
+
+    let tx = actions.clone();
+    window.on_log_out(move || {
+        let _ = tx.send(UserAction::LogOut);
+    });
+
+    let tx = actions.clone();
+    window.on_clear_cache(move || {
+        let _ = tx.send(UserAction::ClearCache);
+    });
+
+    let tx = actions.clone();
+    window.on_global_search(move |query| {
+        let _ = tx.send(UserAction::SearchGlobal(query.into()));
+    });
+
+    let tx = actions.clone();
+    window.on_pick_search_result(move |index| {
+        let _ = tx.send(UserAction::PickSearchResult(index as usize));
+    });
+
+    let tx = actions.clone();
+    window.on_local_search(move |query| {
+        let _ = tx.send(UserAction::LocalSearch(query.into()));
+    });
+
+    let tx = actions.clone();
+    window.on_clear_local_search(move || {
+        let _ = tx.send(UserAction::ClearLocalSearch);
     });
 }
 
@@ -397,6 +470,31 @@ pub fn apply_event(window: &slint::Weak<AppWindow>, event: AppEvent) {
                 }
             }
         }
+        AppEvent::Profile {
+            name,
+            username,
+            photo,
+        } => {
+            window.set_profile_name(name.into());
+            window.set_profile_username(username.into());
+            window.set_profile_photo(avatar_image(photo.as_deref()));
+        }
+        AppEvent::SearchResults(hits) => {
+            window.set_search_active(true);
+            window.set_search_results(map_search_hits(&hits));
+        }
+        AppEvent::SearchCleared => {
+            window.set_search_active(false);
+            window.set_global_query("".into());
+        }
+        AppEvent::ChatSearch(messages) => {
+            window.set_chat_results(map_messages(&messages));
+            window.set_chat_search_active(true);
+        }
+        AppEvent::ChatSearchClear => {
+            window.set_chat_search_active(false);
+            window.set_chat_query("".into());
+        }
         AppEvent::History {
             index,
             messages,
@@ -442,8 +540,21 @@ pub fn map_folders(items: &[FolderInfo]) -> ModelRc<FolderItem> {
     ModelRc::new(VecModel::from(rows))
 }
 
+/// Map global search hits into the sidebar's result model.
+pub fn map_search_hits(hits: &[SearchHit]) -> ModelRc<SearchResultItem> {
+    let rows = hits
+        .iter()
+        .enumerate()
+        .map(|(index, hit)| SearchResultItem {
+            title: hit.title.as_str().into(),
+            preview: hit.preview.as_str().into(),
+            index: index as i32,
+        })
+        .collect::<Vec<_>>();
+    ModelRc::new(VecModel::from(rows))
+}
+
 /// Map protocol messages into the Slint model used by the chat pane.
-#[cfg(test)]
 pub fn map_messages(items: &[MessageInfo]) -> ModelRc<ChatMessage> {
     map_messages_with_unread(items, 0)
 }
@@ -589,8 +700,8 @@ mod tests {
 
     use super::{
         avatar, avatar_image, id_or_none, map_dialogs, map_folders, map_messages,
-        map_messages_with_unread, map_one_message, should_send, styled_text, AppEvent, DialogInfo,
-        FolderInfo, MessageInfo, UserAction,
+        map_messages_with_unread, map_one_message, map_search_hits, should_send, styled_text,
+        AppEvent, DialogInfo, FolderInfo, MessageInfo, SearchHit, UserAction,
     };
     use crate::tg::downloader::MediaRef;
     use crate::tg::MediaKind;
@@ -694,6 +805,42 @@ mod tests {
         };
         let _event = AppEvent::ComposerModeClear;
         let _event = AppEvent::DeleteMessage { index: 0, row: 0 };
+        let _event = AppEvent::UnreadCleared { index: 0 };
+        let _event = AppEvent::Profile {
+            name: "Me".into(),
+            username: "me".into(),
+            photo: None,
+        };
+        let _event = AppEvent::SearchResults(Vec::new());
+        let _event = AppEvent::SearchCleared;
+        let _event = AppEvent::ChatSearch(Vec::new());
+        let _event = AppEvent::ChatSearchClear;
+        let _action = UserAction::OpenSettings;
+        let _action = UserAction::CloseSettings;
+        let _action = UserAction::LogOut;
+        let _action = UserAction::ClearCache;
+        let _action = UserAction::SearchGlobal("hi".into());
+        let _action = UserAction::PickSearchResult(0);
+        let _action = UserAction::LocalSearch("hi".into());
+        let _action = UserAction::ClearLocalSearch;
+        let _action = UserAction::MarkRead(0);
+    }
+
+    #[test]
+    fn search_hits_keep_their_result_index() {
+        let hit = SearchHit {
+            title: "Alice".into(),
+            preview: "hello".into(),
+            peer: grammers_client::session::types::PeerRef {
+                id: PeerId::user(1).expect("valid user"),
+                auth: grammers_client::session::types::PeerAuth::default(),
+            },
+        };
+        let model = map_search_hits(&[hit.clone(), hit]);
+        let row = model.row_data(1).expect("second result");
+        assert_eq!(row.title.as_str(), "Alice");
+        assert_eq!(row.preview.as_str(), "hello");
+        assert_eq!(row.index, 1);
     }
 
     #[test]
@@ -1017,6 +1164,29 @@ mod tests {
             widgets.contains("ev.modifiers.shift"),
             "Shift+Enter must insert a newline"
         );
+
+        let markup = include_str!("../../ui/app.slint");
+        assert!(
+            markup.contains("placeholder: \"Search messages\""),
+            "sidebar search field must exist"
+        );
+        assert!(
+            markup.contains("placeholder: \"Search in chat\""),
+            "chat header search field must exist"
+        );
+        assert!(
+            markup.contains("root.open_settings();"),
+            "settings must be reachable from the sidebar"
+        );
+        assert!(markup.contains("Log Out"), "logout button must exist");
+        assert!(
+            markup.contains("Clear Cache"),
+            "cache clearing button must exist"
+        );
+        assert!(
+            markup.contains("\"@\" + root.profile-username;"),
+            "settings must show the username"
+        );
         assert!(
             markup.contains("min(msg-body.preferred-width"),
             "bubble width must follow the text"
@@ -1040,7 +1210,7 @@ mod tests {
     fn slint_feed_stretches_and_composer_stays_at_bottom() {
         let markup = include_str!("../../ui/app.slint");
         assert!(
-            markup.contains("feed := ListView {\n                        vertical-stretch: 1;"),
+            markup.contains("Rectangle {\n                        vertical-stretch: 1;"),
             "the message feed must take the remaining height"
         );
         assert!(

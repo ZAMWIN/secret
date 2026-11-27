@@ -15,7 +15,7 @@ use crate::tg::auth::resolve_session_path;
 use crate::tg::updates::{self, LiveEvent, RECONNECT_DELAY};
 use crate::tg::{
     downloader, AuthSession, AuthStep, Client, DialogInfo, FolderInfo, MessageInfo, PeerId,
-    PeerKind,
+    PeerKind, SearchHit,
 };
 use crate::ui::{self, AppEvent, AppWindow, UserAction};
 
@@ -123,6 +123,10 @@ pub struct AppState {
     selected_peer: Option<PeerId>,
     /// Messages shown in the open chat, appended to by live updates.
     messages: Vec<MessageInfo>,
+    /// Global search hits, indexed by the sidebar result row.
+    search_results: Vec<SearchHit>,
+    /// Query that produced [`Self::search_results`], used to debounce edits.
+    search_query: String,
     /// The live update task is only spawned once per session.
     updates_started: bool,
     /// Handle kept so the task can be stopped when the window closes.
@@ -244,6 +248,29 @@ impl AppState {
     /// Forget cached bubbles before loading a fresh history.
     fn clear_messages(&mut self) {
         self.messages.clear();
+    }
+
+    /// Replace the cached global search results.
+    fn set_search_results(&mut self, query: String, hits: Vec<SearchHit>) {
+        self.search_query = query;
+        self.search_results = hits;
+    }
+
+    /// Result clicked in the sidebar.
+    fn search_result(&self, index: usize) -> Option<&SearchHit> {
+        self.search_results.get(index)
+    }
+
+    /// Insert a dialog that was opened from search but is not in the cache yet.
+    fn remember_dialog(&mut self, dialog: DialogInfo) {
+        if self
+            .dialogs
+            .iter()
+            .any(|cached| cached.peer.id == dialog.peer.id)
+        {
+            return;
+        }
+        self.dialogs.insert(0, dialog);
     }
 
     /// Reset the unread badge for a chat that was just read.
@@ -506,7 +533,7 @@ async fn drive_login(
     // Never drop the session after this point: it owns the network runner and
     // the auth key that every later request reuses. The worker keeps its own
     // Arc so the login steps can still drive the same session.
-    let auth = Arc::new(auth);
+    let mut auth = Arc::new(auth);
     state.write().await.remember(Arc::clone(&auth));
 
     match step {
@@ -569,6 +596,8 @@ async fn drive_login(
                     let _ = events.send(AppEvent::Status("Enter your phone number".into()));
                 }
                 UserAction::PickDialog(index) => {
+                    let _ = events.send(AppEvent::SearchCleared);
+                    let _ = events.send(AppEvent::ChatSearchClear);
                     requests::load_history(index, &state, &events, &media_tx).await;
                 }
                 UserAction::SendText {
@@ -595,6 +624,53 @@ async fn drive_login(
                 }
                 UserAction::MarkRead(index) => {
                     requests::mark_read(index, &state, &events).await;
+                }
+                UserAction::OpenSettings => {
+                    requests::show_settings(&state, &events).await;
+                }
+                UserAction::CloseSettings => {
+                    let _ = events.send(AppEvent::Screen(3));
+                }
+                UserAction::LogOut => {
+                    if let Some(handle) = state.write().await.updates_task.take() {
+                        handle.abort();
+                    }
+                    if let Err(err) = auth.client().sign_out().await {
+                        tracing::warn!(error = %err, "sign out request failed");
+                    }
+                    let _ = tokio::fs::remove_file(&ctx.session_path).await;
+                    *state.write().await = AppState::default();
+                    drop(auth);
+                    match AuthSession::connect(ctx.api_id, &ctx.api_hash, &ctx.session_path).await {
+                        Ok(fresh) => {
+                            auth = Arc::new(fresh);
+                            state.write().await.remember(Arc::clone(&auth));
+                            let _ = events.send(AppEvent::Screen(0));
+                            let _ = events.send(AppEvent::Dialogs(Vec::new()));
+                            let _ = events.send(AppEvent::Folders(Vec::new()));
+                            let _ = events.send(AppEvent::Selected(-1));
+                            let _ = events.send(AppEvent::Status("Signed out".into()));
+                        }
+                        Err(err) => {
+                            status_error(err, &events);
+                            return Ok(());
+                        }
+                    }
+                }
+                UserAction::ClearCache => {
+                    requests::clear_cache(&events).await;
+                }
+                UserAction::SearchGlobal(query) => {
+                    requests::search_global(&query, &state, &events).await;
+                }
+                UserAction::PickSearchResult(index) => {
+                    requests::pick_search_result(index, &state, &events, &media_tx).await;
+                }
+                UserAction::LocalSearch(query) => {
+                    requests::local_search(&query, &state, &events).await;
+                }
+                UserAction::ClearLocalSearch => {
+                    let _ = events.send(AppEvent::ChatSearchClear);
                 }
                 UserAction::PickFolder(id) => {
                     requests::select_folder(id, &state, &events).await;
@@ -788,7 +864,7 @@ mod tests {
 
     use super::{
         status_error, AppState, DialogInfo, FolderInfo, MessageChange, MessageInfo, PeerId,
-        ARCHIVE_FOLDER_ID, UI_POLL_INTERVAL,
+        SearchHit, ARCHIVE_FOLDER_ID, UI_POLL_INTERVAL,
     };
     use crate::tg::downloader::{self, MediaRef};
     use crate::tg::MediaKind;
@@ -1129,6 +1205,50 @@ mod tests {
             Some(path.as_path())
         );
         assert!(!state.set_media_path(9, &path));
+    }
+
+    #[test]
+    fn search_results_are_kept_for_clicks() {
+        let mut state = AppState::default();
+        let hit = SearchHit {
+            title: "Alice".into(),
+            preview: "hello".into(),
+            peer: grammers_client::session::types::PeerRef {
+                id: PeerId::user(42).expect("valid user"),
+                auth: grammers_client::session::types::PeerAuth::default(),
+            },
+        };
+        state.set_search_results("he".into(), vec![hit]);
+        assert_eq!(state.search_query, "he");
+        assert_eq!(
+            state.search_result(0).map(|hit| hit.title.as_str()),
+            Some("Alice")
+        );
+        assert!(state.search_result(1).is_none());
+
+        state.remember_dialog(DialogInfo {
+            title: "Alice".into(),
+            unread_count: 0,
+            preview: "hello".into(),
+            date: String::new(),
+            peer: state.search_result(0).expect("hit").peer,
+            read_outbox_max_id: 0,
+            photo: None,
+            is_pinned: false,
+            is_archived: false,
+        });
+        state.remember_dialog(DialogInfo {
+            title: "Alice".into(),
+            unread_count: 0,
+            preview: "hello".into(),
+            date: String::new(),
+            peer: state.search_result(0).expect("hit").peer,
+            read_outbox_max_id: 0,
+            photo: None,
+            is_pinned: false,
+            is_archived: false,
+        });
+        assert_eq!(state.dialogs.len(), 1);
     }
 
     #[test]

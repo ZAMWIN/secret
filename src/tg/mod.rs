@@ -6,6 +6,7 @@ pub mod auth;
 pub mod auth_session;
 pub mod client;
 pub mod downloader;
+pub mod search;
 pub mod updates;
 
 pub use grammers_client::session::types::{PeerId, PeerKind};
@@ -14,6 +15,7 @@ pub use grammers_client::Client;
 pub use auth_session::{AuthSession, AuthStep};
 pub use client::{DialogInfo, FolderInfo, MessageInfo};
 pub use downloader::MediaKind;
+pub use search::SearchHit;
 
 #[cfg(test)]
 mod tests {

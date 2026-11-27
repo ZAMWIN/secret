@@ -23,6 +23,12 @@ export struct FolderItem {
     title: string,
 }
 
+export struct SearchResultItem {
+    title: string,
+    preview: string,
+    index: int,
+}
+
 export struct DialogItem {
     title: string,
     unread: int,
@@ -153,7 +159,24 @@ export component AppWindow inherits Window {
     // Incrementing the request triggers a smooth scroll inside the feed.
     in-out property <int> scroll-request: 0;
     in-out property <int> scroll-rows: 0;
+    in-out property <string> global-query: "";
+    in-out property <bool> search-active: false;
+    in-out property <[SearchResultItem]> search-results: [];
+    in-out property <string> chat-query: "";
+    in-out property <bool> chat-search-active: false;
+    in-out property <[ChatMessage]> chat-results: [];
+    in-out property <string> profile-name: "";
+    in-out property <string> profile-username: "";
+    in-out property <image> profile-photo;
     callback feed_bottom_reached(int);
+    callback open_settings();
+    callback close_settings();
+    callback log_out();
+    callback clear_cache();
+    callback global_search(string);
+    callback pick_search_result(int);
+    callback local_search(string);
+    callback clear_local_search();
 
     // Plain parent keeps the lightbox layer out of the main vertical layout.
     Rectangle {
@@ -205,6 +228,11 @@ export component AppWindow inherits Window {
                         label: f.title;
                         choose(id) => { root.pick_folder(id); }
                     }
+                    GhostButton {
+                        label: "⚙";
+                        width: 100%;
+                        clicked => { root.open_settings(); }
+                    }
                 }
             }
             Rectangle { width: 1px; background: TelegramTheme.divider; }
@@ -226,6 +254,17 @@ export component AppWindow inherits Window {
                         }
                     }
                     Rectangle { height: 1px; background: TelegramTheme.divider; }
+                    Rectangle {
+                        height: 52px;
+                        HorizontalLayout {
+                            padding: 6px;
+                            DarkInput {
+                                value <=> root.global-query;
+                                placeholder: "Search messages";
+                                edited(text) => { root.global_search(text); }
+                            }
+                        }
+                    }
                     Rectangle {
                         height: 48px;
                         background: archive-area.has-hover ? TelegramTheme.hover : TelegramTheme.sidebar;
@@ -249,7 +288,35 @@ export component AppWindow inherits Window {
                         }
                     }
                     Rectangle { height: 1px; background: TelegramTheme.divider; }
-                    ListView {
+                    if root.search-active : ListView {
+                        for hit in root.search-results : Rectangle {
+                            height: 56px;
+                            background: result-area.has-hover ? TelegramTheme.hover : TelegramTheme.sidebar;
+                            VerticalLayout {
+                                padding: 10px;
+                                spacing: 2px;
+                                Text {
+                                    text: hit.title;
+                                    color: TelegramTheme.text;
+                                    font-size: 14px;
+                                    font-weight: 600;
+                                }
+                                Text {
+                                    text: hit.preview;
+                                    color: TelegramTheme.secondary;
+                                    font-size: 11px;
+                                    overflow: elide;
+                                }
+                            }
+                            result-area := TouchArea {
+                                width: 100%;
+                                height: 100%;
+                                mouse-cursor: pointer;
+                                clicked => { root.pick_search_result(hit.index); }
+                            }
+                        }
+                    }
+                    if !root.search-active : ListView {
                         for d[idx] in root.dialogs : Rectangle {
                             height: 64px;
                             background: idx == root.selected ? TelegramTheme.outgoing :
@@ -329,23 +396,54 @@ export component AppWindow inherits Window {
                                 font-weight: 600;
                             }
                         }
+                        if root.selected >= 0 : DarkInput {
+                            x: parent.width - 232px;
+                            y: 7px;
+                            width: 220px;
+                            height: 42px;
+                            value <=> root.chat-query;
+                            placeholder: "Search in chat";
+                            edited(text) => { root.local_search(text); }
+                        }
                     }
                     Rectangle { height: 1px; background: TelegramTheme.divider; }
-                    feed := ListView {
+                    Rectangle {
                         vertical-stretch: 1;
-                        content-y <=> root.feed-scroll;
-                        in-out property <int> scroll-request: root.scroll-request;
-                        changed scroll-request => {
-                            if root.scroll-rows > 0 {
-                                feed.ensure-row-visible(root.scroll-rows - 1, ScrollBehavior.smooth);
+                        if root.chat-search-active : ListView {
+                            width: 100%;
+                            height: 100%;
+                            for msg in root.chat-results : Rectangle {
+                                height: 48px;
+                                background: TelegramTheme.incoming;
+                                VerticalLayout {
+                                    padding: 8px;
+                                    spacing: 2px;
+                                    Text {
+                                        text: msg.text;
+                                        color: TelegramTheme.text;
+                                        font-size: 13px;
+                                        overflow: elide;
+                                    }
+                                    Text { text: msg.time; color: TelegramTheme.secondary; font-size: 10px; }
+                                }
                             }
                         }
-                        animate content-y { duration: 180ms; easing: ease-out; }
-                        scrolled() => {
-                            if feed.content-y <= feed.visible-height - feed.content-height + 8px {
-                                root.feed_bottom_reached(root.selected);
+                        if !root.chat-search-active : feed := ListView {
+                            width: 100%;
+                            height: 100%;
+                            content-y <=> root.feed-scroll;
+                            in-out property <int> scroll-request: root.scroll-request;
+                            changed scroll-request => {
+                                if root.scroll-rows > 0 {
+                                    feed.ensure-row-visible(root.scroll-rows - 1, ScrollBehavior.smooth);
+                                }
                             }
-                        }
+                            animate content-y { duration: 180ms; easing: ease-out; }
+                            scrolled() => {
+                                if feed.content-y <= feed.visible-height - feed.content-height + 8px {
+                                    root.feed_bottom_reached(root.selected);
+                                }
+                            }
                         for d[idx] in root.dialogs : VerticalLayout {
                             if idx == root.selected : VerticalLayout {
                                 padding: 12px;
@@ -457,6 +555,7 @@ export component AppWindow inherits Window {
                             }
                             }
                         }
+                        }
                     }
                     if root.reply-to-id > 0 || root.editing-id > 0 : Rectangle {
                         vertical-stretch: 0;
@@ -525,6 +624,45 @@ export component AppWindow inherits Window {
                 font-size: 11px;
             }
         }
+        }
+
+        if root.screen == 4 : Rectangle {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: parent.height;
+            background: TelegramTheme.bg;
+            VerticalLayout {
+                alignment: center;
+                padding: 40px;
+                spacing: 12px;
+                Avatar { letter: root.profile-name; photo: root.profile-photo; }
+                Text {
+                    text: root.profile-name;
+                    color: TelegramTheme.text;
+                    font-size: 22px;
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                }
+                Text {
+                    text: "@" + root.profile-username;
+                    color: TelegramTheme.secondary;
+                    font-size: 14px;
+                    horizontal-alignment: center;
+                }
+                PrimaryButton {
+                    label: "Clear Cache";
+                    clicked => { root.clear_cache(); }
+                }
+                GhostButton {
+                    label: "Log Out";
+                    clicked => { root.log_out(); }
+                }
+                GhostButton {
+                    label: "Back";
+                    clicked => { root.close_settings(); }
+                }
+            }
         }
 
         // Conditional layer: a plain-Rectangle sibling paints above the feed.

@@ -11,9 +11,11 @@ use tokio::sync::RwLock;
 
 use crate::tg::actions;
 use crate::tg::client::{
-    get_history, list_dialogs, list_folders, optimistic_message, send_text as tg_send_text,
+    get_history, get_profile, list_dialogs, list_folders, optimistic_message,
+    send_text as tg_send_text,
 };
-use crate::tg::{downloader, Client, FolderInfo, MessageInfo, PeerId};
+use crate::tg::search as tg_search;
+use crate::tg::{downloader, Client, DialogInfo, FolderInfo, MessageInfo, PeerId};
 use crate::ui::AppEvent;
 use crate::utils::text_parser;
 
@@ -137,6 +139,7 @@ pub(super) async fn load_history(
     };
     // A previous chat's feed must never be appended to by the next load.
     state.write().await.clear_messages();
+    let _ = events.send(AppEvent::ChatSearchClear);
     let _ = events.send(AppEvent::Status("Loading history...".into()));
 
     let Some(client) = state.read().await.client() else {
@@ -507,6 +510,144 @@ pub(super) async fn mark_read(
         Ok(()) => {
             state.write().await.clear_unread(peer_id);
             let _ = events.send(AppEvent::UnreadCleared { index });
+        }
+        Err(err) => status_error(err, events),
+    }
+}
+
+/// Load the account profile and show the settings screen.
+pub(super) async fn show_settings(state: &Arc<RwLock<AppState>>, events: &mpsc::Sender<AppEvent>) {
+    let Some(client) = state.read().await.client() else {
+        status_error("no active Telegram session", events);
+        return;
+    };
+    match get_profile(&client).await {
+        Ok(profile) => {
+            let _ = events.send(AppEvent::Profile {
+                name: profile.name,
+                username: profile.username,
+                photo: profile.photo,
+            });
+            let _ = events.send(AppEvent::Screen(4));
+        }
+        Err(err) => status_error(err, events),
+    }
+}
+
+/// Remove every cached media file without touching the session database.
+pub(super) async fn clear_cache(events: &mpsc::Sender<AppEvent>) {
+    let Some(dir) = downloader::media_cache_dir() else {
+        status_error("no media cache directory", events);
+        return;
+    };
+    let mut removed = 0;
+    if let Ok(mut entries) = tokio::fs::read_dir(&dir).await {
+        while let Ok(Some(entry)) = entries.next_entry().await {
+            let path = entry.path();
+            if path.is_file() && tokio::fs::remove_file(&path).await.is_ok() {
+                removed += 1;
+            }
+        }
+    }
+    let _ = events.send(AppEvent::Status(format!("Cleared {removed} cached files")));
+}
+
+/// Search all chats on the server and replace the sidebar with the results.
+pub(super) async fn search_global(
+    query: &str,
+    state: &Arc<RwLock<AppState>>,
+    events: &mpsc::Sender<AppEvent>,
+) {
+    let query = query.trim();
+    if query.len() < 2 {
+        state
+            .write()
+            .await
+            .set_search_results(String::new(), Vec::new());
+        let _ = events.send(AppEvent::SearchCleared);
+        return;
+    }
+    if state.read().await.search_query == query {
+        return;
+    }
+    let Some(client) = state.read().await.client() else {
+        return;
+    };
+    match tg_search::search_global(&client, query, 30).await {
+        Ok(hits) => {
+            state
+                .write()
+                .await
+                .set_search_results(query.to_owned(), hits.clone());
+            let _ = events.send(AppEvent::SearchResults(hits));
+        }
+        Err(err) => status_error(err, events),
+    }
+}
+
+/// Open a chat found by global search, inserting it into the dialog cache.
+pub(super) async fn pick_search_result(
+    index: usize,
+    state: &Arc<RwLock<AppState>>,
+    events: &mpsc::Sender<AppEvent>,
+    media: &mpsc::Sender<MediaResult>,
+) {
+    let Some(hit) = state.read().await.search_result(index).cloned() else {
+        return;
+    };
+    let visible = {
+        let mut guard = state.write().await;
+        guard.set_folder_id(ALL_FOLDER_ID);
+        guard.remember_dialog(DialogInfo {
+            title: hit.title,
+            unread_count: 0,
+            preview: hit.preview,
+            date: String::new(),
+            peer: hit.peer,
+            read_outbox_max_id: 0,
+            photo: None,
+            is_pinned: false,
+            is_archived: false,
+        });
+        guard.visible_dialogs()
+    };
+    let target = visible
+        .iter()
+        .position(|dialog| dialog.peer.id == hit.peer.id);
+    let _ = events.send(AppEvent::Dialogs(visible));
+    let _ = events.send(AppEvent::SearchCleared);
+    if let Some(index) = target {
+        load_history(index, state, events, media).await;
+    }
+}
+
+/// Search inside the open chat, newest matches first.
+pub(super) async fn local_search(
+    query: &str,
+    state: &Arc<RwLock<AppState>>,
+    events: &mpsc::Sender<AppEvent>,
+) {
+    let query = query.trim();
+    if query.is_empty() {
+        let _ = events.send(AppEvent::ChatSearchClear);
+        return;
+    }
+    let selected = {
+        let guard = state.read().await;
+        guard
+            .selected()
+            .and_then(|index| guard.dialog(index))
+            .map(|dialog| dialog.peer)
+    };
+    let Some(peer) = selected else {
+        return;
+    };
+    let Some(client) = state.read().await.client() else {
+        return;
+    };
+    match tg_search::search_in_chat(&client, peer, query, 50).await {
+        Ok(messages) => {
+            let _ = events.send(AppEvent::ChatSearch(messages));
         }
         Err(err) => status_error(err, events),
     }

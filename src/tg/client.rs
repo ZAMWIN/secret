@@ -192,6 +192,32 @@ fn parse_filters(filters: tl::types::messages::DialogFilters) -> Vec<FolderInfo>
     result
 }
 
+/// The logged-in user's public profile snapshot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProfileInfo {
+    /// Display name built from first and last name.
+    pub name: String,
+    /// Public `@username`, or an empty string when unset.
+    pub username: String,
+    /// Cached profile photo bytes, or `None` when unavailable.
+    pub photo: Option<Vec<u8>>,
+}
+
+/// Fetch the current account's profile for the settings screen.
+///
+/// # Errors
+///
+/// Returns an error when `users.getSelf` fails.
+pub async fn get_profile(client: &Client) -> Result<ProfileInfo> {
+    let me = client.get_me().await.context("fetch own profile")?;
+    let peer = Peer::User(me.clone());
+    Ok(ProfileInfo {
+        name: me.full_name(),
+        username: me.username().unwrap_or_default().to_owned(),
+        photo: load_avatar(client, &peer, me.id()).await,
+    })
+}
+
 /// Path of the small cached avatar for `id`, under the app data directory.
 fn avatar_file(id: PeerId) -> Option<PathBuf> {
     let name = format!("{}.jpg", id.bot_api_dialog_id()?);
@@ -202,7 +228,7 @@ fn avatar_file(id: PeerId) -> Option<PathBuf> {
 ///
 /// A missing photo, a failed download or an unreadable cache entry simply
 /// yields `None`; the UI falls back to the letter avatar.
-async fn load_avatar(client: &Client, peer: &Peer, id: PeerId) -> Option<Vec<u8>> {
+pub(crate) async fn load_avatar(client: &Client, peer: &Peer, id: PeerId) -> Option<Vec<u8>> {
     let path = avatar_file(id)?;
     if let Ok(bytes) = tokio::fs::read(&path).await {
         return Some(bytes);
