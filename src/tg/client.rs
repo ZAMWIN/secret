@@ -6,9 +6,10 @@
 use std::path::PathBuf;
 
 use anyhow::{Context as _, Result};
+use grammers_client::client::DialogIter;
 use grammers_client::media::Media;
 use grammers_client::message::Message;
-use grammers_client::peer::Peer;
+use grammers_client::peer::{Dialog as PeerDialog, Peer};
 use grammers_client::session::types::{PeerId, PeerRef};
 use grammers_client::{tl, Client};
 
@@ -84,40 +85,48 @@ pub struct MessageInfo {
     pub media_path: Option<PathBuf>,
 }
 
-/// Fetch up to `limit` dialogs, most recently active first.
-pub async fn list_dialogs(client: &Client, limit: usize) -> Result<Vec<DialogInfo>> {
-    let mut dialogs = client.iter_dialogs().limit(limit);
-    let mut result: Vec<(DialogInfo, i32)> = Vec::new();
+/// One page of dialogs and whether the server has no more to deliver.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DialogPage {
+    /// Conversations in this page, pinned first.
+    pub dialogs: Vec<DialogInfo>,
+    /// `true` once the underlying iterator is exhausted.
+    pub exhausted: bool,
+}
 
-    while let Some(dialog) = dialogs.next().await.context("fetch dialogs")? {
-        // A `dialogFolder` is a folder placeholder, not a conversation.
-        if matches!(dialog.raw, tl::enums::Dialog::Folder(_)) {
-            continue;
+/// Create a paged iterator over the account's dialogs.
+pub fn new_dialog_iter(client: &Client, page_size: usize) -> DialogIter {
+    client.iter_dialogs().limit(page_size)
+}
+
+/// Fetch the next page of dialogs from an iterator kept by the caller.
+///
+/// Keeping the iterator alive preserves Telegram's `offset_date`/`offset_id`
+/// cursor between requests, so each scroll loads genuinely older chats.
+///
+/// # Errors
+///
+/// Returns an error when a `messages.getDialogs` request fails.
+pub async fn list_dialogs(
+    client: &Client,
+    iter: &mut DialogIter,
+    count: usize,
+) -> Result<DialogPage> {
+    let mut result: Vec<(DialogInfo, i32)> = Vec::new();
+    let mut exhausted = false;
+
+    for _ in 0..count {
+        match iter.next().await.context("fetch dialogs")? {
+            Some(dialog) => {
+                if let Some(info) = dialog_info(client, &dialog).await {
+                    result.push(info);
+                }
+            }
+            None => {
+                exhausted = true;
+                break;
+            }
         }
-        let peer = dialog.peer().clone();
-        let last_date = dialog
-            .last_message
-            .as_ref()
-            .map(date_timestamp)
-            .unwrap_or_default();
-        result.push((
-            DialogInfo {
-                title: peer.name().unwrap_or_default().to_owned(),
-                unread_count: unread_count(&dialog.raw),
-                preview: dialog
-                    .last_message
-                    .as_ref()
-                    .map(message_text)
-                    .unwrap_or_default(),
-                date: date_format::format_dialogs_date(last_date),
-                peer: dialog.peer_ref(),
-                read_outbox_max_id: read_outbox_max_id(&dialog.raw),
-                photo: load_avatar(client, &peer, peer.id()).await,
-                is_pinned: is_pinned(&dialog.raw),
-                is_archived: is_archived(&dialog.raw),
-            },
-            last_date,
-        ));
     }
 
     // Pinned chats first; within each group, newest conversation first.
@@ -127,7 +136,41 @@ pub async fn list_dialogs(client: &Client, limit: usize) -> Result<Vec<DialogInf
             .then_with(|| b.1.cmp(&a.1))
     });
 
-    Ok(result.into_iter().map(|(dialog, _)| dialog).collect())
+    Ok(DialogPage {
+        dialogs: result.into_iter().map(|(info, _)| info).collect(),
+        exhausted,
+    })
+}
+
+/// Build one dialog snapshot, skipping folder placeholder entries.
+async fn dialog_info(client: &Client, dialog: &PeerDialog) -> Option<(DialogInfo, i32)> {
+    if matches!(dialog.raw, tl::enums::Dialog::Folder(_)) {
+        return None;
+    }
+    let peer = dialog.peer();
+    let last_date = dialog
+        .last_message
+        .as_ref()
+        .map(date_timestamp)
+        .unwrap_or_default();
+    Some((
+        DialogInfo {
+            title: peer.name().unwrap_or_default().to_owned(),
+            unread_count: unread_count(&dialog.raw),
+            preview: dialog
+                .last_message
+                .as_ref()
+                .map(message_text)
+                .unwrap_or_default(),
+            date: date_format::format_dialogs_date(last_date),
+            peer: dialog.peer_ref(),
+            read_outbox_max_id: read_outbox_max_id(&dialog.raw),
+            photo: load_avatar(client, peer, peer.id()).await,
+            is_pinned: is_pinned(&dialog.raw),
+            is_archived: is_archived(&dialog.raw),
+        },
+        last_date,
+    ))
 }
 
 /// Load the user's chat filters; the implicit default folder is omitted.

@@ -19,6 +19,8 @@ pub enum AppEvent {
     Status(String),
     /// Replace the dialog list model with real conversations.
     Dialogs(Vec<DialogInfo>),
+    /// Append the next page of dialogs without rebuilding existing bubbles.
+    DialogsAppend(Vec<DialogInfo>),
     /// Replace the sidebar buttons with the user's chat filters.
     Folders(Vec<FolderInfo>),
     /// Attach loaded message history to the dialog row at `index`.
@@ -197,6 +199,8 @@ pub enum UserAction {
     ClearLocalSearch,
     /// A Vim navigation key was pressed outside text inputs.
     VimKey(String),
+    /// The sidebar list was scrolled to its bottom.
+    LoadMoreDialogs,
 }
 
 /// Empty or whitespace-only drafts never become send actions.
@@ -336,6 +340,11 @@ pub fn attach_callbacks(window: &AppWindow, actions: std::sync::mpsc::Sender<Use
     window.on_vim_key(move |key| {
         let _ = tx.send(UserAction::VimKey(key.into()));
     });
+
+    let tx = actions.clone();
+    window.on_dialogs_bottom_reached(move || {
+        let _ = tx.send(UserAction::LoadMoreDialogs);
+    });
 }
 
 /// Smoothly scroll the chat feed to its newest bubble.
@@ -364,6 +373,13 @@ pub fn apply_event(window: &slint::Weak<AppWindow>, event: AppEvent) {
         AppEvent::Selected(index) => window.set_selected(index),
         AppEvent::ClearDraft => window.set_draft("".into()),
         AppEvent::Dialogs(items) => window.set_dialogs(map_dialogs(&items)),
+        AppEvent::DialogsAppend(items) => {
+            let model = window.get_dialogs();
+            for item in &items {
+                let _ = model.push_row(map_dialog(item));
+            }
+        }
+
         AppEvent::Folders(items) => window.set_folders(map_folders(&items)),
         AppEvent::MediaReady { msg_id, path } => {
             let dialogs = window.get_dialogs();
@@ -530,21 +546,23 @@ pub fn apply_event(window: &slint::Weak<AppWindow>, event: AppEvent) {
     }
 }
 
+/// Map one protocol dialog into a sidebar row.
+pub fn map_dialog(dialog: &DialogInfo) -> DialogItem {
+    DialogItem {
+        title: dialog.title.as_str().into(),
+        unread: dialog.unread_count,
+        preview: dialog.preview.as_str().into(),
+        date: dialog.date.as_str().into(),
+        avatar: avatar(&dialog.title).into(),
+        photo: avatar_image(dialog.photo.as_deref()),
+        is_pinned: dialog.is_pinned,
+        messages: ModelRc::new(VecModel::from(Vec::<ChatMessage>::new())),
+    }
+}
+
 /// Map protocol dialogs into the Slint model used by the sidebar.
 pub fn map_dialogs(items: &[DialogInfo]) -> ModelRc<DialogItem> {
-    let rows = items
-        .iter()
-        .map(|dialog| DialogItem {
-            title: dialog.title.as_str().into(),
-            unread: dialog.unread_count,
-            preview: dialog.preview.as_str().into(),
-            date: dialog.date.as_str().into(),
-            avatar: avatar(&dialog.title).into(),
-            photo: avatar_image(dialog.photo.as_deref()),
-            is_pinned: dialog.is_pinned,
-            messages: ModelRc::new(VecModel::from(Vec::<ChatMessage>::new())),
-        })
-        .collect::<Vec<_>>();
+    let rows = items.iter().map(map_dialog).collect::<Vec<_>>();
     ModelRc::new(VecModel::from(rows))
 }
 
@@ -762,7 +780,10 @@ mod tests {
     #[test]
     fn event_and_action_types_are_compiled() {
         let _event = AppEvent::Status("ready".into());
+        let _event = AppEvent::Dialogs(Vec::new());
+        let _event = AppEvent::DialogsAppend(Vec::new());
         let _action = UserAction::PickDialog(0);
+        let _action = UserAction::LoadMoreDialogs;
         let _action = UserAction::SendText {
             text: "hello".into(),
             reply_to: None,
@@ -1347,6 +1368,14 @@ mod tests {
         assert!(
             markup.contains("text: d.date;"),
             "dialog date must be rendered"
+        );
+        assert!(
+            markup.contains("dialog-list := ListView {"),
+            "sidebar list must be identifiable for pagination"
+        );
+        assert!(
+            markup.contains("root.dialogs_bottom_reached();"),
+            "scrolling the sidebar to the bottom must request another page"
         );
     }
 

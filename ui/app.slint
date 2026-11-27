@@ -175,6 +175,7 @@ export component AppWindow inherits Window {
     in-out property <int> focus-request: 0;
     in-out property <int> unfocus-request: 0;
     callback vim_key(string);
+    callback dialogs_bottom_reached();
     callback feed_bottom_reached(int);
     callback open_settings();
     callback close_settings();
@@ -336,7 +337,12 @@ export component AppWindow inherits Window {
                             }
                         }
                     }
-                    if !root.search-active : ListView {
+                    if !root.search-active : dialog-list := ListView {
+                        scrolled() => {
+                            if dialog-list.content-y <= dialog-list.visible-height - dialog-list.content-height + 8px {
+                                root.dialogs_bottom_reached();
+                            }
+                        }
                         for d[idx] in root.dialogs : Rectangle {
                             height: 64px;
                             background: idx == root.selected ? TelegramTheme.outgoing :

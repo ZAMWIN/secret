@@ -6,6 +6,7 @@ use std::sync::{mpsc, Arc};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
+use grammers_client::client::DialogIter;
 use slint::{ComponentHandle as _, Timer, TimerMode};
 use tokio::sync::RwLock;
 
@@ -21,7 +22,7 @@ use crate::tg::{
 use crate::ui::{self, AppEvent, AppWindow, UserAction};
 
 /// How many conversations and messages to load per request.
-const DIALOG_LIMIT: usize = 50;
+const DIALOG_LIMIT: usize = 100;
 const HISTORY_LIMIT: usize = 50;
 /// Maximum live events processed per loop iteration (keeps clicks responsive).
 const LIVE_BATCH: usize = 64;
@@ -114,6 +115,12 @@ pub struct AppState {
     session: Option<Arc<AuthSession>>,
     /// All conversations, sorted; the folder filter is applied when rendering.
     dialogs: Vec<DialogInfo>,
+    /// Server-side cursor used to fetch the next page of older dialogs.
+    dialog_iter: Option<DialogIter>,
+    /// Whether Telegram reported that no further dialogs exist.
+    dialogs_exhausted: bool,
+    /// Guards against duplicate scroll-triggered page requests.
+    dialogs_loading: bool,
     /// User chat filters, with the implicit "All chats" folder first.
     folders: Vec<FolderInfo>,
     /// Id of the selected sidebar folder (`0` = all, `-1` = archive).
@@ -145,6 +152,23 @@ const LOCAL_MESSAGE_LIMIT: usize = 2_000;
 /// How many messages of the previous chat remain cached after switching away.
 const CACHED_CHAT_TAIL: usize = 50;
 
+/// Compare peers from filters and dialogs, normalizing Telegram's self peer.
+///
+/// `inputPeerSelf` is stored as a synthetic `PeerId` with no bare id, while a
+/// saved-messages dialog carries the real user id. Treating both as the same
+/// "user" keeps folders that explicitly include self-chat from appearing empty.
+pub fn peer_matches(left: PeerId, right: PeerId) -> bool {
+    if left == right {
+        return true;
+    }
+    match (left.bare_id(), right.bare_id()) {
+        (None, Some(_)) | (Some(_), None) => {
+            left.kind() == PeerKind::User && right.kind() == PeerKind::User
+        }
+        _ => false,
+    }
+}
+
 /// Move the Vim cursor inside the visible dialog list.
 pub fn vim_move(current: i32, delta: i32, len: usize) -> i32 {
     if len == 0 {
@@ -174,6 +198,45 @@ impl AppState {
         self.dialogs = dialogs;
     }
 
+    /// Install a fresh server-side cursor for a new dialog session.
+    fn set_dialog_iter(&mut self, iter: DialogIter) {
+        self.dialog_iter = Some(iter);
+        self.dialogs_exhausted = false;
+        self.dialogs_loading = false;
+    }
+
+    /// Take the cursor out while a page request is in flight.
+    fn take_dialog_iter(&mut self) -> Option<DialogIter> {
+        self.dialog_iter.take()
+    }
+
+    /// Put the cursor back and remember whether more pages remain.
+    fn put_dialog_iter(&mut self, iter: DialogIter, exhausted: bool) {
+        self.dialog_iter = Some(iter);
+        self.dialogs_exhausted = exhausted;
+        self.dialogs_loading = false;
+    }
+
+    /// Append unseen dialogs; returns only those visible in the active folder.
+    fn merge_dialogs(&mut self, page: Vec<DialogInfo>) -> Vec<DialogInfo> {
+        let mut added = Vec::new();
+        for dialog in page {
+            if self
+                .dialogs
+                .iter()
+                .any(|known| peer_matches(known.peer.id, dialog.peer.id))
+            {
+                continue;
+            }
+            let visible = self.folder_matches(&dialog);
+            self.dialogs.push(dialog.clone());
+            if visible {
+                added.push(dialog);
+            }
+        }
+        added
+    }
+
     /// Whether a conversation belongs in the selected folder.
     fn folder_matches(&self, dialog: &DialogInfo) -> bool {
         if self.folder == ALL_FOLDER_ID {
@@ -185,11 +248,20 @@ impl AppState {
         let Some(folder) = self.folders.iter().find(|f| f.id == self.folder) else {
             return !dialog.is_archived;
         };
-        if folder.exclude_peers.contains(&dialog.peer.id) {
+        if folder
+            .exclude_peers
+            .iter()
+            .any(|peer| peer_matches(*peer, dialog.peer.id))
+        {
             return false;
         }
-        if !folder.include_peers.is_empty() {
-            return folder.include_peers.contains(&dialog.peer.id);
+        if !folder.include_peers.is_empty()
+            && !folder
+                .include_peers
+                .iter()
+                .any(|peer| peer_matches(*peer, dialog.peer.id))
+        {
+            return false;
         }
         if folder.groups || folder.broadcasts {
             let kind = dialog.peer.id.kind();
@@ -728,6 +800,9 @@ async fn drive_login(
                 UserAction::ClearLocalSearch => {
                     let _ = events.send(AppEvent::ChatSearchClear);
                 }
+                UserAction::LoadMoreDialogs => {
+                    requests::load_more_dialogs(&state, &events).await;
+                }
                 UserAction::VimKey(key) => match key.as_str() {
                     "j" | "k" => {
                         let (cursor, len) = {
@@ -946,8 +1021,8 @@ mod tests {
     use grammers_client::session::types::{PeerAuth, PeerRef};
 
     use super::{
-        status_error, vim_move, AppState, DialogInfo, FolderInfo, MessageChange, MessageInfo,
-        PeerId, SearchHit, ARCHIVE_FOLDER_ID, CACHED_CHAT_TAIL, UI_POLL_INTERVAL,
+        peer_matches, status_error, vim_move, AppState, DialogInfo, FolderInfo, MessageChange,
+        MessageInfo, PeerId, SearchHit, ARCHIVE_FOLDER_ID, CACHED_CHAT_TAIL, UI_POLL_INTERVAL,
     };
     use crate::tg::downloader::{self, MediaRef};
     use crate::tg::MediaKind;
@@ -1148,6 +1223,40 @@ mod tests {
         state.set_folder_id(2);
         assert_eq!(state.visible_dialogs().len(), 1);
         assert_eq!(state.dialog(0).map(|d| d.title.as_str()), Some("Bob"));
+    }
+
+    #[test]
+    fn self_peer_in_a_folder_matches_the_saved_messages_dialog() {
+        let self_user = PeerId::self_user();
+        let real_user = PeerId::user(7).expect("valid user");
+        assert!(peer_matches(self_user, real_user));
+        assert!(peer_matches(real_user, self_user));
+        assert!(!peer_matches(
+            self_user,
+            PeerId::chat(7).expect("valid chat")
+        ));
+
+        let mut state = AppState::default();
+        let mut saved = dialog(7, "Saved Messages");
+        saved.peer.id = self_user;
+        state.set_dialogs(vec![dialog(1, "Alice"), saved]);
+        state.set_folders(vec![folder(2, "Self", vec![real_user], Vec::new())]);
+        state.set_folder_id(2);
+        assert_eq!(state.visible_dialogs().len(), 1);
+        assert_eq!(state.visible_dialogs()[0].title, "Saved Messages");
+    }
+
+    #[test]
+    fn appended_dialog_pages_are_deduplicated_and_folder_filtered() {
+        let mut state = AppState::default();
+        state.set_dialogs(vec![dialog(1, "Alice")]);
+        let second = dialog(2, "Bob");
+        let duplicate = dialog(1, "Alice again");
+        let third = dialog(3, "Carol");
+        let added = state.merge_dialogs(vec![second, duplicate, third]);
+        assert_eq!(added.len(), 2);
+        assert_eq!(state.dialogs.len(), 3);
+        assert_eq!(state.dialogs[1].title, "Bob");
     }
 
     #[test]

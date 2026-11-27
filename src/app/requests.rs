@@ -11,7 +11,7 @@ use tokio::sync::RwLock;
 
 use crate::tg::actions;
 use crate::tg::client::{
-    get_history, get_profile, list_dialogs, list_folders, optimistic_message,
+    get_history, get_profile, list_dialogs, list_folders, new_dialog_iter, optimistic_message,
     send_text as tg_send_text,
 };
 use crate::tg::search as tg_search;
@@ -110,8 +110,11 @@ pub(super) async fn show_dialogs(state: &Arc<RwLock<AppState>>, events: &mpsc::S
         return;
     };
 
-    let (dialogs_result, folders_result) =
-        tokio::join!(list_dialogs(&client, DIALOG_LIMIT), list_folders(&client));
+    let mut iter = new_dialog_iter(&client, DIALOG_LIMIT);
+    let (dialogs_result, folders_result) = tokio::join!(
+        list_dialogs(&client, &mut iter, DIALOG_LIMIT),
+        list_folders(&client)
+    );
     let mut folders = vec![FolderInfo {
         id: ALL_FOLDER_ID,
         title: "All chats".into(),
@@ -127,12 +130,15 @@ pub(super) async fn show_dialogs(state: &Arc<RwLock<AppState>>, events: &mpsc::S
     }
 
     match dialogs_result {
-        Ok(dialogs) => {
-            let count = dialogs.len();
+        Ok(page) => {
+            let count = page.dialogs.len();
+            let exhausted = page.exhausted;
             // One copy for the cache, one owned copy for the UI channel.
             let visible = {
                 let mut guard = state.write().await;
-                guard.set_dialogs(dialogs);
+                guard.set_dialogs(page.dialogs);
+                guard.set_dialog_iter(iter);
+                guard.dialogs_exhausted = exhausted;
                 guard.set_folders(folders.clone());
                 guard.resolve_visible_selected();
                 let selected = guard.selected();
@@ -144,9 +150,57 @@ pub(super) async fn show_dialogs(state: &Arc<RwLock<AppState>>, events: &mpsc::S
             if let Some(index) = visible.1 {
                 let _ = events.send(AppEvent::Selected(index as i32));
             }
-            let _ = events.send(AppEvent::Status(format!("Loaded {count} dialogs")));
+            let suffix = if exhausted { "" } else { " (scroll for more)" };
+            let _ = events.send(AppEvent::Status(format!("Loaded {count} dialogs{suffix}")));
         }
         Err(err) => status_error(err, events),
+    }
+}
+
+/// Fetch the next page of dialogs when the sidebar is scrolled to the bottom.
+pub(super) async fn load_more_dialogs(
+    state: &Arc<RwLock<AppState>>,
+    events: &mpsc::Sender<AppEvent>,
+) {
+    let (iter, client) = {
+        let mut guard = state.write().await;
+        if guard.dialogs_loading || guard.dialogs_exhausted {
+            return;
+        }
+        guard.dialogs_loading = true;
+        (guard.take_dialog_iter(), guard.client())
+    };
+    let Some(mut iter) = iter else {
+        state.write().await.dialogs_loading = false;
+        return;
+    };
+    let Some(client) = client else {
+        state.write().await.put_dialog_iter(iter, false);
+        return;
+    };
+
+    match list_dialogs(&client, &mut iter, DIALOG_LIMIT).await {
+        Ok(page) => {
+            let added = {
+                let mut guard = state.write().await;
+                guard.put_dialog_iter(iter, page.exhausted);
+                guard.merge_dialogs(page.dialogs)
+            };
+            let total = state.read().await.dialogs.len();
+            if !added.is_empty() {
+                let _ = events.send(AppEvent::DialogsAppend(added));
+            }
+            let suffix = if state.read().await.dialogs_exhausted {
+                ""
+            } else {
+                " (scroll for more)"
+            };
+            let _ = events.send(AppEvent::Status(format!("Loaded {total} dialogs{suffix}")));
+        }
+        Err(err) => {
+            state.write().await.put_dialog_iter(iter, false);
+            status_error(err, events);
+        }
     }
 }
 
