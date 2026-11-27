@@ -28,4 +28,4 @@ the behavior named in the verification column has offline coverage.
 | F19 Keyboard | Enter/Shift+Enter, Esc, j/k navigation, Up to edit, Ctrl+F to focus search in the open chat. | Manual-pending |
 | F20 Log out | Confirmation in settings, bounded remote invalidation attempt, local session removal and return to login. | Auto: MockTg invalidation and fixture session removal; Manual-pending |
 | History and layout | Bubbles size to content within the pane, show a local clock, and group consecutive messages from the same sender. Older pages stay anchored, and the reader can jump to the latest message. | Auto: headless width/height, prepend, conditional follow and jump; sender/day/unread grouping; Manual-pending |
-| Performance | Bounded update queue and blocking-pool Tantivy. No RSS reporting, full cache budgets or stress workload. | Pending |
+| Performance | Bounded update queue, 1,000 dialogs, 500 rows in the open chat and media decoding on a blocking worker. `--mem-report` measures a socket-free Windows or Linux fixture. | Auto: 10k-message/1k-dialog workload and bounded image fixtures; live-client profiling Manual-pending |

@@ -56,19 +56,27 @@ async fn download_message(
     media: UnboundedSender<MediaResult>,
 ) {
     let msg_id = message.id();
-    match downloader::download_media(&client, &message, &cache_dir).await {
+    let (path, pixels) = match downloader::download_media(&client, &message, &cache_dir).await {
         Ok(path) => {
-            let _ = media.send(MediaResult {
-                peer,
-                msg_id,
-                path,
-                full: false,
-            });
+            let pixels =
+                crate::tg::pixels::load(path.clone(), crate::tg::pixels::PREVIEW_EDGE).await;
+            if let Err(error) = &pixels {
+                tracing::debug!(%error, msg_id, "media decode failed");
+            }
+            (path, pixels.ok())
         }
         Err(err) => {
             tracing::debug!(error = %err, msg_id, "media download failed");
+            (PathBuf::new(), None)
         }
-    }
+    };
+    let _ = media.send(MediaResult {
+        peer,
+        msg_id,
+        path,
+        pixels,
+        full: false,
+    });
 }
 
 /// Index loaded messages in a blocking task, off the UI and tokio workers.
@@ -196,8 +204,7 @@ pub(super) async fn load_more_dialogs(
 
     match list_dialogs(&client, &mut iter, DIALOG_LIMIT).await {
         Ok(page) => {
-            let exhausted = page.exhausted;
-            let (added, snapshot) = {
+            let (added, snapshot, exhausted) = {
                 let mut guard = state.write().await;
                 guard.put_dialog_iter(iter, page.exhausted);
                 let added = guard.merge_dialogs(page.dialogs);
@@ -205,7 +212,7 @@ pub(super) async fn load_more_dialogs(
                     guard.resolve_visible_selected();
                     (guard.dialog_snapshot(), guard.selected())
                 });
-                (added, snapshot)
+                (added, snapshot, guard.dialogs_exhausted)
             };
             let total = state.read().await.dialogs.len();
             if let Some((dialogs, selected)) = snapshot {
@@ -322,6 +329,10 @@ pub(super) fn emit_message_change(
     if delta.open_chat && delta.from.is_some() {
         match change {
             MessageChange::Append(message) => {
+                if let Some(row) = delta.evicted {
+                    let _ = events.send(AppEvent::DeleteMessage { index, row });
+                    let _ = events.send(AppEvent::HistoryLimitReached);
+                }
                 let _ = events.send(AppEvent::AppendMessage { index, message });
             }
             MessageChange::Replace { row, message } => {

@@ -9,7 +9,9 @@ fn still_webp_decodes_with_its_original_pixels() {
         82, 73, 70, 70, 30, 0, 0, 0, 87, 69, 66, 80, 86, 80, 56, 76, 17, 0, 0, 0, 47, 1, 64, 0, 0,
         7, 80, 134, 154, 23, 170, 255, 129, 136, 232, 127, 0, 0,
     ];
-    let image = decode_sticker(&sticker).expect("decode lossless fixture");
+    let decoded =
+        crate::tg::pixels::decode(sticker.to_vec(), 128).expect("decode lossless fixture");
+    let image = to_image(Some(&decoded));
     let pixels = image.to_rgba8().expect("sticker pixels");
     assert_eq!((pixels.width(), pixels.height()), (2, 2));
     assert_eq!(&pixels.as_bytes()[..4], [230, 12, 80, 255]);

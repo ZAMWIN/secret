@@ -52,6 +52,10 @@ pub(super) fn append(model: &ModelRc<ChatMessage>, message: &MessageInfo) {
 pub(super) fn replace(model: &ModelRc<ChatMessage>, row: usize, message: &MessageInfo) {
     if let Some(existing) = model.row_data(row) {
         let mut bubble = map_one_message(message);
+        if existing.has_media && bubble.has_media && existing.is_sticker == bubble.is_sticker {
+            bubble.image = existing.image;
+            bubble.image_failed = existing.image_failed;
+        }
         bubble.unread_before = existing.unread_before;
         decorate_row(model, row, bubble);
         if let Some(next) = model.row_data(row + 1) {

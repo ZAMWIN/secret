@@ -18,6 +18,7 @@ mod history;
 mod logout;
 mod organization;
 mod outbox;
+pub(crate) mod report;
 mod requests;
 mod search;
 pub(crate) mod settings;
@@ -35,6 +36,8 @@ use crate::ui::{self, AppEvent, AppWindow, UserAction};
 /// How many conversations and messages to load per request.
 const DIALOG_LIMIT: usize = 100;
 const HISTORY_LIMIT: usize = 50;
+const MAX_DIALOGS: usize = 1_000;
+const MAX_HISTORY: usize = 500;
 /// A bounded update queue applies backpressure while the worker awaits an RPC.
 const LIVE_QUEUE_CAPACITY: usize = 64;
 /// One frame at ~60 fps: live snapshots reach Slint without busy-polling.
@@ -67,6 +70,7 @@ pub struct MediaResult {
     pub msg_id: i32,
     /// Path of the cached image.
     pub path: PathBuf,
+    pub pixels: Option<crate::tg::pixels::Pixels>,
     /// Whether this is the high-resolution copy for the lightbox.
     pub full: bool,
 }
@@ -100,6 +104,8 @@ pub struct DialogDelta {
     pub selected_changed: bool,
     /// A filter started or stopped matching this dialog.
     pub refresh: Option<Vec<DialogInfo>>,
+    /// Index of the evicted feed row before the new bubble is appended.
+    pub evicted: Option<usize>,
 }
 
 /// How the open chat's feed changed after a message was received.
@@ -194,7 +200,8 @@ impl AppState {
     }
 
     /// Replace the cached dialog snapshot after a successful fetch.
-    fn set_dialogs(&mut self, dialogs: Vec<DialogInfo>) {
+    fn set_dialogs(&mut self, mut dialogs: Vec<DialogInfo>) {
+        dialogs.truncate(MAX_DIALOGS);
         self.dialogs = dialogs;
         self.unread_dirty = true;
     }
@@ -222,6 +229,10 @@ impl AppState {
     fn merge_dialogs(&mut self, page: Vec<DialogInfo>) -> Vec<DialogInfo> {
         let mut added = Vec::new();
         for dialog in page {
+            if self.dialogs.len() >= MAX_DIALOGS {
+                self.dialogs_exhausted = true;
+                break;
+            }
             if self
                 .dialogs
                 .iter()
@@ -236,6 +247,7 @@ impl AppState {
                 added.push(dialog);
             }
         }
+        self.dialogs_exhausted |= self.dialogs.len() >= MAX_DIALOGS;
         added
     }
 
@@ -365,6 +377,8 @@ impl AppState {
         };
         let mut seen = HashSet::with_capacity(older.len());
         older.retain(|message| message.id > 0 && message.id < offset_id && seen.insert(message.id));
+        let available = MAX_HISTORY.saturating_sub(self.messages.len());
+        older.drain(..older.len().saturating_sub(available));
         self.messages.splice(..0, older.iter().cloned());
         older
     }
@@ -390,6 +404,7 @@ impl AppState {
             return;
         }
         self.dialogs.insert(0, dialog);
+        self.dialogs.truncate(MAX_DIALOGS);
         self.unread_dirty = true;
     }
 
@@ -422,6 +437,7 @@ impl AppState {
         self.selected = Some(index);
         self.selected_peer = Some(peer);
         self.messages = messages;
+        self.trim_messages(MAX_HISTORY);
         self.history_exhausted = false;
     }
 
@@ -445,6 +461,7 @@ impl AppState {
         let visible_from = self.visible_dialogs().position(|d| d.peer.id == peer);
         let open_chat = self.selected_peer == Some(peer);
 
+        let mut evicted = None;
         let change = if open_chat && !self.historical {
             let existing = self.messages.iter().position(|cached| {
                 (message.id > 0 && cached.id == message.id)
@@ -460,7 +477,19 @@ impl AppState {
                     }
                 }
                 None => {
+                    if self.messages.len() >= MAX_HISTORY {
+                        let row = self
+                            .messages
+                            .iter()
+                            .position(|item| item.id > 0)
+                            .unwrap_or(0);
+                        self.messages.remove(row);
+                        evicted = Some(row);
+                    }
                     self.messages.push(message.clone());
+                    if evicted.is_some() {
+                        self.history_exhausted = true;
+                    }
                     MessageChange::Append(message.clone())
                 }
             }
@@ -510,6 +539,7 @@ impl AppState {
                 selected_changed: old_selected != selected,
                 refresh: (visible_from.is_some() != visible_to.is_some())
                     .then(|| self.dialog_snapshot()),
+                evicted,
             },
             change,
         ))
@@ -1095,7 +1125,7 @@ async fn drive_login(
                     }
                 }
                 UserAction::OpenLightbox(msg_id) => {
-                    open_lightbox(msg_id, &mut *state.write().await, &events, &media_tx);
+                    open_lightbox(msg_id, &mut *state.write().await, &media_tx);
                 }
                 UserAction::CloseLightbox => {
                     let _ = events.send(AppEvent::LightboxClose);
@@ -1114,7 +1144,7 @@ async fn drive_login(
                 Ok(result) => match result.message {
                     Ok(Some(message)) => {
                         let snapshot = crate::tg::client::message_info(&message, 0);
-                        let download = (snapshot.media.is_some() && snapshot.media_path.is_none()).then(|| Box::new(message));
+                        let download = snapshot.media.is_some().then(|| Box::new(message));
                         requests::handle_live_message(result.peer, snapshot, download, &state, &events, &media_tx).await;
                         let _ = events.send(AppEvent::Status("Attachment sent".into()));
                     }
@@ -1261,14 +1291,17 @@ async fn drive_login(
 
         // Finished downloads are applied to the cache first, so switching
         // folders and back still shows the image instead of "Loading...".
-        Some(MediaResult { peer, msg_id, path, full }) = media.recv() => {
+        Some(MediaResult { peer, msg_id, path, pixels, full }) = media.recv() => {
             let mut guard = state.write().await;
             if guard.selected_peer == Some(peer) {
                 if full {
-                    let _ = events.send(AppEvent::FullMediaReady { msg_id, path });
-                } else if guard.set_media_path(msg_id, &path) {
-                    if let Some(index) = guard.selected() {
-                        let _ = events.send(AppEvent::MediaReady { index, msg_id, path });
+                    if let Some(pixels) = pixels {
+                        let _ = events.send(AppEvent::FullMediaReady { msg_id, pixels });
+                    }
+                } else if let Some(index) = guard.selected() {
+                    if pixels.is_some() { guard.set_media_path(msg_id, &path); }
+                    if guard.messages().iter().any(|message| message.id == msg_id) {
+                        let _ = events.send(AppEvent::MediaReady { index, msg_id, pixels });
                     }
                 }
             }
@@ -1395,12 +1428,7 @@ fn lightbox_path(message: &MessageInfo, cache_dir: &Path) -> (Option<PathBuf>, b
 }
 
 /// Show the best cached image for `msg_id` in the lightbox overlay.
-fn open_lightbox(
-    msg_id: i32,
-    state: &mut AppState,
-    events: &mpsc::UnboundedSender<AppEvent>,
-    media: &mpsc::UnboundedSender<MediaResult>,
-) {
+fn open_lightbox(msg_id: i32, state: &mut AppState, media: &mpsc::UnboundedSender<MediaResult>) {
     let target = state
         .selected()
         .and_then(|index| state.dialog(index))
@@ -1421,16 +1449,12 @@ fn open_lightbox(
         return;
     };
     let (path, complete) = lightbox_path(message, &dir);
-    if let Some(path) = path {
-        let _ = events.send(AppEvent::Lightbox { msg_id, path });
-    }
-    if complete
-        || state
-            .full_photo
-            .as_ref()
-            .is_some_and(|(current, id, task)| {
-                *current == peer.id && *id == msg_id && !task.is_finished()
-            })
+    if state
+        .full_photo
+        .as_ref()
+        .is_some_and(|(current, id, task)| {
+            *current == peer.id && *id == msg_id && !task.is_finished()
+        })
     {
         return;
     }
@@ -1442,6 +1466,9 @@ fn open_lightbox(
         msg_id,
         tokio::spawn(async move {
             let result = async {
+                if let Some(path) = path.filter(|_| complete) {
+                    return Ok(path);
+                }
                 let message = client
                     .get_messages_by_id(peer, &[msg_id])
                     .await?
@@ -1454,10 +1481,15 @@ fn open_lightbox(
             .await;
             match result {
                 Ok(path) => {
+                    let pixels =
+                        crate::tg::pixels::load(path.clone(), crate::tg::pixels::LIGHTBOX_EDGE)
+                            .await
+                            .ok();
                     let _ = media.send(MediaResult {
                         peer: peer.id,
                         msg_id,
                         path,
+                        pixels,
                         full: true,
                     });
                 }

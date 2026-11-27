@@ -12,3 +12,4 @@
 - 2026-11-28 02:27 +04:00 — S7 `d415901`: debounced peer and message search, merged chat results, cursor paging, indexed live edits/deletions, and historical jumps. Gates passed on the exact staged snapshot: 147 default / 154 all-feature tests; live query and navigation smoke Manual-pending.
 - 2026-11-28 02:30 +04:00 — S8 `d7ed2b7`: captioned uploads with pre-send cancellation, previews, on-demand full photos and disk LRU. Gates passed: 150 default / 157 all-feature tests; live attachment transfer Manual-pending.
 - 2026-11-28 02:32 +04:00 — S9 `76e636f`: verified still WebP pixels and Unicode handling through styled text; Windows prefers FemtoVG for color glyphs. Gates passed: 152 default / 159 all-feature tests; Windows visual check Manual-pending.
+- 2026-11-28 02:35 +04:00 — S10 `c7b57dc`: peer profile and presence, JSON preferences, settings pages and confirmed logout. Gates passed: 157 default / 162 all-feature tests; live account smoke Manual-pending.

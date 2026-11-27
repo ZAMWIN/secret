@@ -33,6 +33,7 @@ dirs = "5"
 slint = { version = "1", features = ["image-default-formats"] }
 # Local-time date labels; already present in the lockfile via other crates.
 chrono = "0.4"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # Native file picker for attachments and clipboard access for message actions.
@@ -43,7 +44,7 @@ tantivy = "0.22"
 
 [target.'cfg(windows)'.dependencies]
 slint = { version = "1", features = ["unstable-winit-030"] }
-windows = { version = "0.62", features = ["Win32_System_Com", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.62", features = ["Win32_System_Com", "Win32_System_ProcessStatus", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [build-dependencies]
 slint-build = "1"

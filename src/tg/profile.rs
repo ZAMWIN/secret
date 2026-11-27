@@ -48,7 +48,7 @@ pub struct PeerProfile {
     pub name: String,
     pub username: String,
     pub id: String,
-    pub photo: Option<Vec<u8>>,
+    pub photo: Option<super::pixels::Pixels>,
     pub presence: Presence,
 }
 

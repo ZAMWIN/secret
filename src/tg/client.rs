@@ -38,7 +38,7 @@ pub struct DialogInfo {
     /// Highest outgoing message id already read by the peer (TL dialog field).
     pub read_outbox_max_id: i32,
     /// Small profile photo bytes, or `None` when no photo could be loaded.
-    pub photo: Option<Vec<u8>>,
+    pub photo: Option<super::pixels::Pixels>,
     /// Whether Telegram marks this conversation as pinned.
     pub is_pinned: bool,
     /// Whether this conversation lives in the archive folder (`folder_id = 1`).
@@ -371,7 +371,7 @@ pub struct ProfileInfo {
     /// The account's phone, if Telegram returned it.
     pub phone: String,
     /// Cached profile photo bytes, or `None` when unavailable.
-    pub photo: Option<Vec<u8>>,
+    pub photo: Option<super::pixels::Pixels>,
 }
 
 impl std::fmt::Debug for ProfileInfo {
@@ -416,19 +416,24 @@ fn avatar_file(id: PeerId) -> Option<PathBuf> {
 ///
 /// A missing photo, a failed download or an unreadable cache entry simply
 /// yields `None`; the UI falls back to the letter avatar.
-pub(crate) async fn load_avatar(client: &Client, peer: &Peer, id: PeerId) -> Option<Vec<u8>> {
+pub(crate) async fn load_avatar(
+    client: &Client,
+    peer: &Peer,
+    id: PeerId,
+) -> Option<super::pixels::Pixels> {
     let path = avatar_file(id)?;
-    if let Ok(bytes) = tokio::fs::read(&path).await {
-        if !bytes.is_empty() {
-            return Some(bytes);
-        }
-    }
-
-    let photo = peer.photo(false).await.ok()??;
-    downloader::fetch_to_cache(client, &photo, &path)
+    if !tokio::fs::metadata(&path)
         .await
-        .ok()?;
-    tokio::fs::read(&path).await.ok()
+        .is_ok_and(|meta| meta.len() > 0)
+    {
+        let photo = peer.photo(false).await.ok()??;
+        downloader::fetch_to_cache(client, &photo, &path)
+            .await
+            .ok()?;
+    }
+    super::pixels::load(path, super::pixels::AVATAR_EDGE)
+        .await
+        .ok()
 }
 
 /// One loaded chat history and the media that still needs downloading.
@@ -459,7 +464,7 @@ pub async fn get_history(
 
     while let Some(message) = messages.next().await.context("fetch history")? {
         let info = message_info(&message, read_outbox_max_id);
-        if info.media.is_some() && info.media_path.is_none() {
+        if info.media.is_some() {
             downloads.push(message);
         }
         result.push(info);

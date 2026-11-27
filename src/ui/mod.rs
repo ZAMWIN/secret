@@ -1,12 +1,11 @@
 //! UI layer. Slint renders a snapshot and emits actions; no async and no
 //! network calls happen here. Callbacks only push into a Tokio mpsc channel.
 
-use std::path::{Path, PathBuf};
-
 use slint::{Model as _, ModelRc, VecModel};
 
 use crate::app::settings::Preferences;
 use crate::tg::client::{chat_key, ProfileInfo};
+use crate::tg::pixels::{to_image, Pixels};
 use crate::tg::{DialogInfo, FolderInfo, MediaKind, MessageInfo, SearchHit};
 use crate::utils::date_format;
 
@@ -78,6 +77,7 @@ pub enum AppEvent {
     },
     /// Release the scroll guard after an ignored or failed page request.
     OlderPageFinished,
+    HistoryLimitReached,
     /// Append one live message to the chat pane at `index`.
     AppendMessage {
         /// Row index in the dialog list.
@@ -100,22 +100,15 @@ pub enum AppEvent {
         index: usize,
         /// Server id of the message whose attachment is ready.
         msg_id: i32,
-        /// Path of the cached image.
-        path: PathBuf,
+        /// Bounded preview pixels, or a placeholder when decoding failed.
+        pixels: Option<Pixels>,
     },
     /// The high-resolution copy finished downloading.
     FullMediaReady {
         /// Server id of the message whose full image is ready.
         msg_id: i32,
-        /// Path of the cached full image.
-        path: PathBuf,
-    },
-    /// Show the given cached image in the full-window lightbox.
-    Lightbox {
-        /// Server id of the image being shown.
-        msg_id: i32,
-        /// Path of the cached image to display.
-        path: PathBuf,
+        /// Bounded high-resolution pixels.
+        pixels: Pixels,
     },
     /// Hide the lightbox overlay.
     LightboxClose,
@@ -400,8 +393,20 @@ pub fn attach_callbacks(
     });
 
     let tx = actions.clone();
+    let weak = window.as_weak();
     window.on_open_lightbox(move |msg_id| {
-        let _ = tx.send(UserAction::OpenLightbox(msg_id));
+        if let Some(window) = weak.upgrade() {
+            if let Some(bubble) = window
+                .get_feed_messages()
+                .iter()
+                .find(|row| row.id == msg_id)
+            {
+                window.set_lightbox_image(bubble.image);
+                window.set_lightbox_msg_id(msg_id);
+                window.set_lightbox_open(true);
+                let _ = tx.send(UserAction::OpenLightbox(msg_id));
+            }
+        }
     });
 
     let tx = actions.clone();
@@ -670,7 +675,7 @@ pub fn apply_event(window: &slint::Weak<AppWindow>, event: AppEvent) {
         AppEvent::MediaReady {
             index,
             msg_id,
-            path,
+            pixels,
         } => {
             let dialogs = window.get_dialogs();
             if let Some(dialog) = dialogs.row_data(index) {
@@ -680,27 +685,19 @@ pub fn apply_event(window: &slint::Weak<AppWindow>, event: AppEvent) {
                         .row_data(row)
                         .is_some_and(|bubble| bubble.id == msg_id)
                 }) {
-                    set_bubble_image(&messages, row, &path);
+                    set_bubble_image(&messages, row, pixels.as_ref());
                 }
             }
         }
-        AppEvent::FullMediaReady { msg_id, path } => {
-            if window.get_lightbox_msg_id() == msg_id {
-                let Some(image) = load_bubble_image(&path) else {
-                    return;
-                };
-                window.set_lightbox_image(image);
+        AppEvent::FullMediaReady { msg_id, pixels } => {
+            if window.get_lightbox_open() && window.get_lightbox_msg_id() == msg_id {
+                window.set_lightbox_image(to_image(Some(&pixels)));
             }
         }
-        AppEvent::Lightbox { msg_id, path } => {
-            let Some(image) = load_bubble_image(&path) else {
-                return;
-            };
-            window.set_lightbox_image(image);
-            window.set_lightbox_msg_id(msg_id);
-            window.set_lightbox_open(true);
+        AppEvent::LightboxClose => {
+            window.set_lightbox_open(false);
+            window.set_lightbox_image(slint::Image::default());
         }
-        AppEvent::LightboxClose => window.set_lightbox_open(false),
         AppEvent::ReplyTo { msg_id, preview } => {
             if window.get_editing_id() > 0 {
                 window.set_draft(window.get_suspended_draft());
@@ -791,6 +788,7 @@ pub fn apply_event(window: &slint::Weak<AppWindow>, event: AppEvent) {
             }
         }
         AppEvent::OlderPageFinished => window.set_older_loading(false),
+        AppEvent::HistoryLimitReached => window.set_has_older(false),
         AppEvent::AppendMessage { index, message } => {
             let model = window.get_dialogs();
             if let Some(mut row) = model.row_data(index) {
@@ -833,7 +831,7 @@ pub fn apply_event(window: &slint::Weak<AppWindow>, event: AppEvent) {
             window.set_profile_username(profile.username.into());
             window.set_profile_id(profile.id.into());
             window.set_profile_phone(profile.phone.into());
-            window.set_profile_photo(avatar_image(profile.photo.as_deref()));
+            window.set_profile_photo(to_image(profile.photo.as_ref()));
         }
         AppEvent::ProfileCleared => {
             window.set_profile_letter("".into());
@@ -849,7 +847,7 @@ pub fn apply_event(window: &slint::Weak<AppWindow>, event: AppEvent) {
                 window.set_peer_profile_letter(avatar(&profile.name).into());
                 window.set_peer_profile_username(profile.username.into());
                 window.set_peer_profile_id(profile.id.into());
-                window.set_peer_profile_photo(avatar_image(profile.photo.as_deref()));
+                window.set_peer_profile_photo(to_image(profile.photo.as_ref()));
             }
         }
         AppEvent::PeerPresence(status) => window.set_peer_presence(status.into()),
@@ -934,6 +932,17 @@ pub fn apply_event(window: &slint::Weak<AppWindow>, event: AppEvent) {
         } => {
             let model = window.get_dialogs();
             if let Some(mut row) = model.row_data(index) {
+                let previous = window.get_feed_chat();
+                if previous != row.peer_key {
+                    if let Some((old_index, mut old)) = model
+                        .iter()
+                        .enumerate()
+                        .find(|(_, item)| item.peer_key == previous)
+                    {
+                        old.messages = ModelRc::default();
+                        model.set_row_data(old_index, old);
+                    }
+                }
                 let messages = map_messages_with_unread(&messages, unread);
                 row.messages = messages.clone();
                 window.set_jump_message_id(0);
@@ -964,7 +973,7 @@ pub fn map_dialog(dialog: &DialogInfo) -> DialogItem {
         preview: dialog.preview.as_str().into(),
         date: dialog.date.as_str().into(),
         avatar: avatar(&dialog.title).into(),
-        photo: avatar_image(dialog.photo.as_deref()),
+        photo: to_image(dialog.photo.as_ref()),
         is_pinned: dialog.is_pinned,
         is_archived: dialog.is_archived,
         messages: ModelRc::new(VecModel::from(Vec::<ChatMessage>::new())),
@@ -1028,12 +1037,11 @@ pub fn map_messages_with_unread(items: &[MessageInfo], unread: i32) -> ModelRc<C
 
 /// Map one protocol message into a Slint chat bubble.
 pub fn map_one_message(message: &MessageInfo) -> ChatMessage {
-    let loaded = bubble_image(message.media_path.as_deref());
     ChatMessage {
         id: message.id,
         text: message.text.as_str().into(),
-        image: loaded.image,
-        image_failed: loaded.failed,
+        image: slint::Image::default(),
+        image_failed: false,
         has_media: message.media.is_some(),
         is_sticker: message
             .media
@@ -1069,96 +1077,15 @@ fn styled_text(message: &MessageInfo) -> slint::StyledText {
         .unwrap_or_else(|_| slint::StyledText::from_plain_text(&message.text))
 }
 
-/// A decoded bubble image and whether decoding failed.
-struct BubbleImage {
-    image: slint::Image,
-    failed: bool,
-}
-
-/// Load a cached file into a Slint image, reporting formats we cannot decode.
-fn load_bubble_image(path: &Path) -> Option<slint::Image> {
-    let image = if path
-        .extension()
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("webp"))
-    {
-        std::fs::read(path)
-            .map_err(anyhow::Error::from)
-            .and_then(|bytes| decode_sticker(&bytes))
-    } else {
-        slint::Image::load_from_path(path).map_err(anyhow::Error::from)
-    };
-    match image {
-        Ok(image) if image.size().width > 0 => Some(image),
-        Ok(_) => {
-            tracing::warn!(path = ?path, "chat image has no pixels");
-            None
-        }
-        Err(err) => {
-            tracing::warn!(error = %err, path = ?path, "cannot decode chat image");
-            None
-        }
-    }
-}
-
-fn decode_sticker(bytes: &[u8]) -> anyhow::Result<slint::Image> {
-    // A still WebP can carry transparency. An animated VP8X container is not
-    // a static Telegram sticker, even if a decoder can display its first frame.
-    anyhow::ensure!(
-        bytes.len() >= 20 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP",
-        "invalid WebP sticker header"
-    );
-    anyhow::ensure!(
-        &bytes[12..16] != b"VP8X" || bytes.get(20).is_some_and(|flags| flags & 2 == 0),
-        "animated WebP sticker is unsupported"
-    );
-    Ok(slint::Image::load_from_data(bytes, Some("webp"))?)
-}
-
-/// Image for a bubble; `failed` distinguishes a bad file from a pending one.
-fn bubble_image(path: Option<&Path>) -> BubbleImage {
-    let Some(path) = path.filter(|path| path.is_file()) else {
-        return BubbleImage {
-            image: slint::Image::default(),
-            failed: false,
-        };
-    };
-    match load_bubble_image(path) {
-        Some(image) => BubbleImage {
-            image,
-            failed: false,
-        },
-        None => BubbleImage {
-            image: slint::Image::default(),
-            failed: true,
-        },
-    }
-}
-
 /// Apply a finished download to one bubble without passing a path to Slint.
-fn set_bubble_image(messages: &ModelRc<ChatMessage>, row: usize, path: &Path) -> bool {
+fn set_bubble_image(messages: &ModelRc<ChatMessage>, row: usize, pixels: Option<&Pixels>) -> bool {
     let Some(mut bubble) = messages.row_data(row) else {
         return false;
     };
-    let loaded = load_bubble_image(path);
-    bubble.image_failed = loaded.is_none();
-    bubble.image = loaded.unwrap_or_default();
+    bubble.image_failed = pixels.is_none();
+    bubble.image = to_image(pixels);
     messages.set_row_data(row, bubble);
     true
-}
-
-/// Decode cached profile-photo bytes into a Slint image.
-///
-/// Telegram serves JPEG photos; undecodable or absent bytes fall back to the
-/// default (empty) image, and the widget shows the letter avatar instead.
-fn avatar_image(bytes: Option<&[u8]>) -> slint::Image {
-    let Some(bytes) = bytes else {
-        return slint::Image::default();
-    };
-    // Reject non-JPEG bytes before the decoder logs an error.
-    if bytes.len() < 2 || bytes[..2] != [0xff, 0xd8] {
-        return slint::Image::default();
-    }
-    slint::Image::load_from_data(bytes, Some("jpg")).unwrap_or_default()
 }
 
 /// First title character, uppercased, as the fallback avatar letter.
@@ -1177,9 +1104,9 @@ mod tests {
     use slint::Model as _;
 
     use super::{
-        avatar, avatar_image, id_or_none, map_dialogs, map_folders, map_messages,
-        map_messages_with_unread, map_one_message, map_search_hits, should_send, styled_text,
-        AppEvent, DialogInfo, FolderInfo, MessageInfo, SearchHit, UserAction,
+        avatar, id_or_none, map_dialogs, map_folders, map_messages, map_messages_with_unread,
+        map_one_message, map_search_hits, should_send, styled_text, AppEvent, DialogInfo,
+        FolderInfo, MessageInfo, SearchHit, UserAction,
     };
     use crate::tg::downloader::MediaRef;
     use crate::tg::MediaKind;
@@ -1261,21 +1188,13 @@ mod tests {
         let _event = AppEvent::MediaReady {
             index: 0,
             msg_id: 42,
-            path: std::path::PathBuf::from("cache/42.jpg"),
+            pixels: None,
         };
         let _event = AppEvent::DialogMoved {
             from: 1,
             to: 0,
             preview: "live".into(),
             unread: 3,
-        };
-        let _event = AppEvent::FullMediaReady {
-            msg_id: 42,
-            path: std::path::PathBuf::from("cache/42_full.jpg"),
-        };
-        let _event = AppEvent::Lightbox {
-            msg_id: 42,
-            path: std::path::PathBuf::from("cache/42_full.jpg"),
         };
         let _event = AppEvent::LightboxClose;
         let _action = UserAction::OpenLightbox(42);
@@ -1425,7 +1344,7 @@ mod tests {
     }
 
     #[test]
-    fn media_mapping_sets_flags_and_loads_existing_images() {
+    fn media_mapping_sets_flags_before_decoded_images_are_delivered() {
         let mut photo = message("photo", false, 0, true);
         photo.media = Some(MediaRef {
             file_id: 1,
@@ -1457,43 +1376,36 @@ mod tests {
             0x9c, 0x63, 0xf8, 0xcf, 0xc0, 0x00, 0x00, 0x03, 0x01, 0x01, 0x00, 0xc9, 0xfe, 0x92,
             0xef, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
         ];
-        let dir = std::env::temp_dir().join(format!("tg-rs-image-{}", rand::random::<u64>()));
-        std::fs::create_dir_all(&dir).expect("create temp dir");
-        let path = dir.join("pixel.png");
-        std::fs::write(&path, PIXEL).expect("write png");
+        let pixels = crate::tg::pixels::decode(PIXEL.to_vec(), 128).expect("decode fixture");
 
         let model = map_messages(&[message("photo", false, 0, true)]);
-        assert!(super::set_bubble_image(&model, 0, &path));
+        assert!(super::set_bubble_image(&model, 0, Some(&pixels)));
         let bubble = model.row_data(0).expect("bubble");
         let size = bubble.image.size();
         assert_eq!((size.width, size.height), (1, 1));
         assert!(!bubble.image_failed);
-        assert!(!super::set_bubble_image(&model, 5, &path));
-
-        std::fs::remove_dir_all(&dir).ok();
+        assert!(!super::set_bubble_image(&model, 5, Some(&pixels)));
     }
 
     #[test]
     fn undecodable_sticker_falls_back_to_a_text_placeholder() {
-        let dir = std::env::temp_dir().join(format!("tg-rs-webp-{}", rand::random::<u64>()));
-        std::fs::create_dir_all(&dir).expect("create temp dir");
-        let path = dir.join("animated.webp");
-        // Animated WebP starts with RIFF but Slint decodes only still frames.
-        std::fs::write(&path, b"RIFF\x1a\x00\x00\x00WEBPVP8X").expect("write webp");
+        let pixels = crate::tg::pixels::decode(
+            b"RIFF\x1a\x00\x00\x00WEBPVP8X\x01\x00\x00\x00\x02".to_vec(),
+            128,
+        );
+        assert!(pixels.is_err());
 
         let model = map_messages(&[message("sticker", false, 0, true)]);
-        assert!(super::set_bubble_image(&model, 0, &path));
+        assert!(super::set_bubble_image(&model, 0, pixels.ok().as_ref()));
         let bubble = model.row_data(0).expect("bubble");
         assert_eq!(bubble.image, slint::Image::default());
         assert!(bubble.image_failed);
-
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
     fn invalid_photo_bytes_fall_back_to_the_letter_avatar() {
-        assert_eq!(avatar_image(None), slint::Image::default());
-        assert_eq!(avatar_image(Some(b"not a jpeg")), slint::Image::default());
+        let pixels = crate::tg::pixels::decode(b"not a jpeg".to_vec(), 40).ok();
+        assert_eq!(super::to_image(pixels.as_ref()), slint::Image::default());
     }
 
     #[test]

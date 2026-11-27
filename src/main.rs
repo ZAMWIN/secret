@@ -9,8 +9,22 @@ mod tg;
 mod ui;
 mod utils;
 
+fn main() -> ExitCode {
+    let start = std::time::Instant::now();
+    if std::env::args_os().any(|arg| arg == "--mem-report") {
+        return match app::report::run(start) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("memory report: {error:#}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    run_client()
+}
+
 #[tokio::main]
-async fn main() -> ExitCode {
+async fn run_client() -> ExitCode {
     dotenvy::dotenv().ok();
     tracing_subscriber::fmt()
         .with_env_filter(

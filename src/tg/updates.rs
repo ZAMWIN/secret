@@ -84,8 +84,7 @@ pub fn classify(update: Update) -> Option<LiveEvent> {
         Update::NewMessage(message) => {
             let info = message_info(&message, 0);
             let peer = message.peer_id();
-            let download = (info.media.is_some() && info.media_path.is_none())
-                .then(|| Box::new(message.into_inner()));
+            let download = info.media.is_some().then(|| Box::new(message.into_inner()));
             Some(LiveEvent::NewMessage {
                 peer,
                 message: info,

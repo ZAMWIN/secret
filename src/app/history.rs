@@ -10,7 +10,7 @@ use crate::tg::client::{chat_key, get_history, History};
 use crate::tg::{Client, PeerId};
 use crate::ui::AppEvent;
 
-use super::{requests, status_error, AppState, MediaResult, HISTORY_LIMIT};
+use super::{requests, status_error, AppState, MediaResult, HISTORY_LIMIT, MAX_HISTORY};
 
 /// A finished request, tagged with the peer and the oldest id it started from.
 pub(super) struct OlderPage {
@@ -82,7 +82,8 @@ pub(super) async fn finish(
     };
     let page_len = history.messages.len();
     let added = guard.prepend_history(history.messages);
-    guard.history_exhausted = !has_more(page_len, guard.oldest_message_id(), page.offset_id);
+    guard.history_exhausted = guard.messages().len() >= MAX_HISTORY
+        || !has_more(page_len, guard.oldest_message_id(), page.offset_id);
     let more = !guard.history_exhausted;
     let total = guard.messages().len();
     drop(guard);
