@@ -29,7 +29,7 @@ the owner's live verification is in [MANUAL_TESTS.md](MANUAL_TESTS.md).
 - `gitleaks protect --staged` per commit and `gitleaks git .` at delivery
 - Hidden layout harness: `tests/layout_core_harness.rs`
 
-Final commit `29b9587` passed all five gates on the complete workspace:
+Final commits `29b9587` through `55d0dfd` passed all five gates on the complete workspace:
 `cargo fmt --all -- --check`, strict `cargo clippy --all-targets --all-features
 -- -D warnings`, and `cargo test --all` with **130 passing tests** (10
 layout-core, 72 tg-core, 22 tg-app, 12 tg-ui lib + 1 tg-ui binary, 10 hidden
