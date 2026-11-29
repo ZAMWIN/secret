@@ -1,0 +1,138 @@
+//! Offline `--mem-report` workload for the Iced client.
+//!
+//! No window is opened and no Telegram client is created. The fixture ingests
+//! 1,000 dialogs and 10,000 messages into the app `State`, runs a bounded
+//! scroll simulation and prints working-set measurements. The Windows code
+//! uses `K32GetProcessMemoryInfo`; the only `unsafe` in the new tree is this
+//! Win32 call, documented in `DECISIONS.md`.
+
+use std::time::Instant;
+
+use tg_app::delta::Delta;
+use tg_app::model::{Chat, ChatKind, Message, Preview, SendState};
+use tg_app::State;
+
+/// Working set in bytes, or zero where the platform API is unavailable.
+pub fn working_set_bytes() -> u64 {
+    #[cfg(windows)]
+    {
+        use windows::Win32::System::ProcessStatus::{
+            K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
+        };
+        use windows::Win32::System::Threading::GetCurrentProcess;
+
+        let mut counters = PROCESS_MEMORY_COUNTERS::default();
+        let size = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+        // SAFETY: the handle is the current pseudo-handle and the counter
+        // struct is valid for the lifetime of this call.
+        let ok = unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut counters, size) };
+        if ok.as_bool() {
+            counters.WorkingSetSize as u64
+        } else {
+            0
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        0
+    }
+}
+
+fn fixture_chat(id: i64) -> Chat {
+    Chat {
+        id,
+        title: format!("Fixture {id}"),
+        kind: ChatKind::Private,
+        initials: "F".into(),
+        color: 0x5288c1,
+        preview: Preview::Text("fixture".into()),
+        date: id,
+        unread: 0,
+        pinned: false,
+        muted: false,
+        archived: false,
+        online: false,
+        draft: String::new(),
+        folders: vec![0],
+    }
+}
+
+fn fixture_message(id: i64, chat_id: i64) -> Message {
+    Message {
+        id,
+        chat_id,
+        sender_id: 1,
+        sender_name: "Fixture".into(),
+        sender_color: 0x6ab3f3,
+        text: format!("message {id} with enough words to exercise wrapping"),
+        date: id,
+        outgoing: false,
+        state: SendState::Sent,
+        reply: None,
+        media: None,
+        edited: false,
+        random_id: 0,
+    }
+}
+
+/// Run the workload and print a short report.
+pub fn run() -> anyhow::Result<()> {
+    let idle = working_set_bytes();
+    let start = Instant::now();
+    let mut state = State::new();
+    let chats: Vec<Chat> = (1..=1_000).map(fixture_chat).collect();
+    state.apply(Delta::Chats(chats));
+    state.apply(Delta::Selected(Some(1)));
+    let messages: Vec<Message> = (1..=10_000).map(|id| fixture_message(id, 1)).collect();
+    state.apply(Delta::Messages {
+        chat_id: 1,
+        messages,
+        prepend: false,
+    });
+    let loaded = start.elapsed();
+
+    let scroll_start = Instant::now();
+    let mut worst = 0u128;
+    for batch in state.open_messages().chunks(100) {
+        let tick = Instant::now();
+        for message in batch {
+            let _ = layout_core::wrap_text(&message.text, 456, |s| s.chars().count() as u32);
+        }
+        worst = worst.max(tick.elapsed().as_millis());
+    }
+    let scroll = scroll_start.elapsed();
+
+    println!("startup_to_dialogs_ms={}", loaded.as_millis());
+    println!(
+        "idle_working_set_mib={:.2}",
+        idle as f64 / (1024.0 * 1024.0)
+    );
+    println!(
+        "loaded_working_set_mib={:.2}",
+        working_set_bytes() as f64 / (1024.0 * 1024.0)
+    );
+    println!("scroll_total_ms={}", scroll.as_millis());
+    println!("worst_100_row_batch_ms={worst}");
+    println!("retained_messages={}", state.open_messages().len());
+    println!("retained_dialogs={}", state.chats.len());
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fixtures_build_expected_counts() {
+        let mut state = State::new();
+        state.apply(Delta::Chats((1..=1_000).map(fixture_chat).collect()));
+        state.apply(Delta::Selected(Some(1)));
+        state.apply(Delta::Messages {
+            chat_id: 1,
+            messages: (1..=10_000).map(|id| fixture_message(id, 1)).collect(),
+            prepend: false,
+        });
+        assert_eq!(state.chats.len(), 1_000);
+        assert_eq!(state.open_messages().len(), 10_000);
+    }
+}

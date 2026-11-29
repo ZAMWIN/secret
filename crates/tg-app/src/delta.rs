@@ -1,0 +1,102 @@
+//! Immutable change events produced by the worker and consumed by the UI.
+//!
+//! Each delta carries only what changed. The UI applies them to its own
+//! [`crate::state::State`] copy; no model is ever replaced wholesale unless a
+//! full snapshot is explicitly requested at startup.
+
+use crate::model::{Chat, ChatId, Folder, Message, MsgId, SearchHit};
+
+/// Status of the sign-in flow shown before the main window.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LoginStep {
+    Phone,
+    Code { hint: String },
+    Password { hint: String },
+    LoggedIn,
+    Failed(String),
+}
+
+/// Optional peer profile panel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Profile {
+    pub chat_id: ChatId,
+    pub name: String,
+    pub username: String,
+    pub phone: String,
+    pub bio: String,
+    pub initials: String,
+    pub color: u32,
+    pub online: bool,
+}
+
+/// Persisted user preferences.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Settings {
+    pub font_percent: u16,
+    pub send_by_enter: bool,
+    pub show_unread_count: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            font_percent: 100,
+            send_by_enter: true,
+            show_unread_count: true,
+        }
+    }
+}
+
+/// Compact connection banner state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Status {
+    Online,
+    Offline,
+    Connecting,
+    Error(String),
+}
+
+/// One incremental update.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Delta {
+    Chats(Vec<Chat>),
+    ChatUpsert(Chat),
+    ChatRemoved(ChatId),
+    Messages {
+        chat_id: ChatId,
+        messages: Vec<Message>,
+        prepend: bool,
+    },
+    MessageUpsert(Message),
+    MessageRemoved(MsgId),
+    Selected(Option<ChatId>),
+    Folders(Vec<Folder>),
+    ActiveFolder(i64),
+    Search(Vec<SearchHit>),
+    Query(String),
+    Draft(String),
+    Reply(Option<MsgId>),
+    Editing(Option<MsgId>),
+    Typing(Option<String>),
+    Presence(Option<String>),
+    Unread(u32),
+    Login(LoginStep),
+    Profile(Option<Profile>),
+    Settings(Settings),
+    Status(Status),
+    Loading(bool),
+    EmojiToggle,
+    Toast(String),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_settings_are_tdesktop_like() {
+        let settings = Settings::default();
+        assert_eq!(settings.font_percent, 100);
+        assert!(settings.send_by_enter);
+    }
+}

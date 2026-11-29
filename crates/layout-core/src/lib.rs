@@ -1,0 +1,32 @@
+//! Pure, dependency-free layout primitives shared by the Iced UI and the app
+//! core. The wrapping and bubble helpers are a cleaned-up port of the
+//! `bakeoff/hy4flash.rs` winner, with the long-word flow semantics from
+//! `bakeoff/iceman.rs`. Date labels are a port of Telegram Desktop's
+//! `Ui::FormatDialogsDate` (see `PORTING.md`).
+//!
+//! Every function is deterministic, side-effect free and safe on extreme
+//! inputs (saturating arithmetic only).
+
+pub mod bubble;
+pub mod date;
+pub mod wrap;
+
+pub use bubble::bubble_width;
+pub use date::{format_dialog_date, format_dialog_date_at, DateFormatter};
+pub use wrap::{wrap_text, wrap_text_with_stats, WrapStats};
+
+#[cfg(test)]
+mod tests {
+    use super::{bubble_width, format_dialog_date, wrap_text};
+
+    fn px(s: &str) -> u32 {
+        s.chars().count() as u32 * 10
+    }
+
+    #[test]
+    fn public_reexports_are_usable() {
+        assert_eq!(wrap_text("", 80, px), vec![""]);
+        assert_eq!(bubble_width("hello", 200, px), 104);
+        assert_eq!(format_dialog_date(-1, 0), "Wed");
+    }
+}

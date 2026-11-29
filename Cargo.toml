@@ -2,52 +2,20 @@
 name = "tg-rs"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.95"
-description = "Lightweight native Telegram client in Rust"
+rust-version = "1.88"
+description = "Keyboard-first native Telegram client in Rust"
 license = "GPL-3.0-or-later"
 
+[workspace]
+resolver = "2"
+members = ["crates/layout-core", "crates/tg-core", "crates/tg-app", "crates/tg-ui"]
+
 [dependencies]
-# 0.12 is the first published line with the researched API (Client::new(SenderPoolFatHandle),
-# async SqliteSession::open, SignInError::PasswordRequired). 0.6/0.5.2 are an older API.
-grammers-client = { version = "0.12", features = ["proxy"] }
-grammers-session = "0.12"
-# Needed to force the Intermediate transport: the bridge advertises its tag in
-# the obfuscated2 init, so grammers must not send it again in the data stream.
-grammers-mtproto = "0.12"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "signal", "net", "io-util", "time"] }
-# Checked RustCrypto primitives for the obfuscated2 (MTProxy dd secret) handshake.
-aes = "0.8"
-ctr = "0.9"
-sha2 = "0.10"
-rand = "0.8"
-anyhow = "1"
-thiserror = "1"
-tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-dotenvy = "0.15"
-dirs = "5"
-# WebP stickers need the full image format set, not just PNG/JPEG.
-slint = { version = "1", features = ["image-default-formats"] }
-# Local-time date labels; already present in the lockfile via other crates.
-chrono = "0.4"
-image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-# Native file picker for attachments and clipboard access for message actions.
-rfd = "0.17"
-arboard = "3"
-# Offline full-text index over messages already loaded into the client.
-tantivy = "0.22"
-
-[target.'cfg(windows)'.dependencies]
-slint = { version = "1", features = ["unstable-winit-030"] }
-windows = { version = "0.62", features = ["Win32_System_Com", "Win32_System_ProcessStatus", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
-
-[build-dependencies]
-slint-build = "1"
+tg-ui = { path = "crates/tg-ui" }
 
 [dev-dependencies]
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "test-util"] }
+layout-core = { path = "crates/layout-core" }
+tg-app = { path = "crates/tg-app" }
 
 [profile.dev]
 opt-level = 1

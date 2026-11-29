@@ -1,16 +1,19 @@
 # Upstream provenance
 
 Telegram Desktop paths are relative to `reference/tdesktop/Telegram/SourceFiles/`.
-That checkout is read-only. See [detailed port notes](src/utils/PORTING.md) for
+That checkout is read-only. See [detailed port notes](docs/PORTING-details.md) for
 behavioral comparisons and tests of the original ports.
 
 | tg-rs module | Source | Port |
 | --- | --- | --- |
-| `src/utils/date_format.rs` | `ui/text/format_values.cpp` (`FormatDialogsDate`), `api/api_who_reacted.cpp` (`FormatReadDate`), `lang/lang_keys.cpp` (`langDayOfWeek`) | Date thresholds and weekday mapping |
-| `src/utils/text_parser.rs` | `export/data/export_data_types.cpp` (`ParseText`) | Parsing Telegram UTF-16 ranges and text parts |
-| `src/utils/text_parser/markdown.rs` | `export/output/export_output_html.cpp` (`FormatText`) | Entity-to-markup projection adapted to Slint |
+| `crates/tg-core/src/utils/date_format.rs` | `ui/text/format_values.cpp` (`FormatDialogsDate`), `api/api_who_reacted.cpp` (`FormatReadDate`), `lang/lang_keys.cpp` (`langDayOfWeek`) | Date thresholds and weekday mapping (preserved from the Slint tree) |
+| `crates/tg-core/src/utils/text_parser.rs` | `export/data/export_data_types.cpp` (`ParseText`) | Parsing Telegram UTF-16 ranges and text parts (preserved) |
+| `crates/tg-core/src/utils/text_parser/markdown.rs` | `export/output/export_output_html.cpp` (`FormatText`) | Entity-to-markup projection; the Slint-specific renderer lives only on `slint-version` |
+| `crates/layout-core/src/date.rs` | `ui/text/format_values.cpp` (`Ui::FormatDialogsDate`) | UTC thresholds, weekday table and `DD.MM.YY` fallback; extended with an explicit local UTC offset |
+| `crates/layout-core/src/wrap.rs` | `bakeoff/hy4flash.rs` (bake-off winner) + `bakeoff/iceman.rs` (long-word flow) | Greedy wrap, cached word widths, char-boundary breaking |
+| `crates/layout-core/src/bubble.rs` | `bakeoff/hy4flash.rs` (`bubble_width`) | Bubble cap/floor, padding and saturating arithmetic |
 
 | Existing raw Telegram calls | Adapter | Purpose |
 | --- | --- | --- |
-| `messages.getDialogFilters` | `src/tg/client.rs` | Fetch server-defined folders |
-| `messages.sendMessage` | `src/tg/transport/real.rs` | Pass the Store's nonce and read `UpdateMessageID`; the grammers convenience method generates its own nonce |
+| `messages.getDialogFilters` | `crates/tg-core/src/tg/client.rs` | Fetch server-defined folders |
+| `messages.sendMessage` | `crates/tg-core/src/tg/text_send.rs` | Pass a caller-provided `random_id` and read `UpdateMessageID`; the grammers convenience method generates its own nonce |

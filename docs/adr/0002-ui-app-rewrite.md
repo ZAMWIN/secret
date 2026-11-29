@@ -1,5 +1,9 @@
 # ADR 0002: Migrate the Slint UI and app through tested slices
 
+> Historical record from the `slint-version` branch. Phase A keeps the
+> incremental-strangler decision but supersedes the Slint target with Iced;
+> see [ADR 0007](0007-workspace-crates.md).
+
 - Status: accepted, 2026-11-28.
 
 The current worker and Slint window are tightly coupled to their models. A

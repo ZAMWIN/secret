@@ -1,0 +1,14 @@
+//! Iced shell for tg-rs.
+//!
+//! This crate renders immutable snapshots from `tg-app` and emits user
+//! intents. It never calls grammers, performs network I/O or decodes files.
+
+pub mod composer;
+pub mod feed;
+pub mod icons;
+pub mod mem;
+pub mod message;
+pub mod rail;
+pub mod shell;
+pub mod sidebar;
+pub mod theme;

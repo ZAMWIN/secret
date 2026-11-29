@@ -1,0 +1,101 @@
+//! Async protocol boundary used by the worker and the in-process mock.
+//!
+//! No grammers type crosses this trait. The real adapter lives in `tg-core`
+//! and converts TL objects into these plain snapshots; all app logic is
+//! exercised against `MockTg`.
+
+use std::future::Future;
+
+use crate::delta::{LoginStep, Profile};
+use crate::model::{Chat, ChatId, Folder, Message, MsgId, SearchHit};
+
+/// Result of accepting an optimistic send.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Acknowledgement {
+    pub id: MsgId,
+    pub date: i64,
+}
+
+/// Live event translated from the Telegram update stream.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LiveEvent {
+    NewMessage(Message),
+    Edited(Message),
+    Deleted {
+        chat_id: ChatId,
+        id: MsgId,
+    },
+    Acknowledged {
+        random_id: i64,
+        id: MsgId,
+        date: i64,
+    },
+    Typing {
+        chat_id: ChatId,
+        name: String,
+    },
+    Read {
+        chat_id: ChatId,
+        id: MsgId,
+    },
+    Presence {
+        chat_id: ChatId,
+        online: bool,
+    },
+}
+
+/// Everything the worker needs from Telegram.
+pub trait TgClient: Send + Sync + 'static {
+    fn chats(&self) -> impl Future<Output = anyhow::Result<Vec<Chat>>> + Send;
+    fn folders(&self) -> impl Future<Output = anyhow::Result<Vec<Folder>>> + Send;
+    fn history(
+        &self,
+        chat_id: ChatId,
+        offset_id: MsgId,
+        limit: usize,
+    ) -> impl Future<Output = anyhow::Result<Vec<Message>>> + Send;
+    fn send(
+        &self,
+        message: Message,
+    ) -> impl Future<Output = anyhow::Result<Acknowledgement>> + Send;
+    fn edit(
+        &self,
+        chat_id: ChatId,
+        id: MsgId,
+        text: String,
+    ) -> impl Future<Output = anyhow::Result<()>> + Send;
+    fn delete(
+        &self,
+        chat_id: ChatId,
+        ids: Vec<MsgId>,
+        revoke: bool,
+    ) -> impl Future<Output = anyhow::Result<()>> + Send;
+    fn read(&self, chat_id: ChatId, id: MsgId) -> impl Future<Output = anyhow::Result<()>> + Send;
+    fn pin(&self, chat_id: ChatId, pin: bool) -> impl Future<Output = anyhow::Result<()>> + Send;
+    fn archive(
+        &self,
+        chat_id: ChatId,
+        archive: bool,
+    ) -> impl Future<Output = anyhow::Result<()>> + Send;
+    fn search(&self, query: String) -> impl Future<Output = anyhow::Result<Vec<SearchHit>>> + Send;
+    fn profile(&self, chat_id: ChatId) -> impl Future<Output = anyhow::Result<Profile>> + Send;
+    fn typing(&self, chat_id: ChatId) -> impl Future<Output = anyhow::Result<()>> + Send;
+    fn login_phone(&self, phone: String) -> impl Future<Output = anyhow::Result<LoginStep>> + Send;
+    fn login_code(&self, code: String) -> impl Future<Output = anyhow::Result<LoginStep>> + Send;
+    fn login_password(
+        &self,
+        password: String,
+    ) -> impl Future<Output = anyhow::Result<LoginStep>> + Send;
+    fn sign_out(&self) -> impl Future<Output = anyhow::Result<()>> + Send;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn acknowledgement_identity_is_stable() {
+        let a = Acknowledgement { id: 1, date: 2 };
+        assert_eq!(a, Acknowledgement { id: 1, date: 2 });
+    }
+}

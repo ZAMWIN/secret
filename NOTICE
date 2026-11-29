@@ -5,13 +5,20 @@ PORTING.md for attribution by algorithm. The Telegram Desktop OpenSSL
 exception does not apply to tg-rs.
 https://github.com/telegramdesktop/tdesktop
 
-Slint authors — used under the GNU GPL version 3 licensing option.
-https://slint.dev/pricing
+Iced authors — MIT. The Iced renderer uses wgpu with the tiny-skia fallback.
+https://github.com/iced-rs/iced
 
 grammers authors — MIT OR Apache-2.0.
 https://github.com/Lonami/grammers
 
-Other dependencies, including Tokio, RustCrypto, chrono, Tantivy, arboard,
+Runeicons authors — Apache-2.0. Selected outline and filled interface icons
+are vendored in assets/icons/; see assets/icons/NOTICE.md.
+https://github.com/Runeicons/runeicons
+
+Slint/Tantivy appear only in the frozen slint-version archive referenced by
+the slint-final tag; they are removed from the phase A tree at S12.
+
+Other dependencies, including Tokio, RustCrypto, chrono, serde, toml, arboard
 and rfd, retain their respective copyright notices and license terms.
 Cargo.lock identifies the exact dependency versions and their sources.
 This attribution file does not replace the notices shipped with those packages.

@@ -1,0 +1,509 @@
+//! In-process protocol fixture. No network, no session file, no credentials.
+//!
+//! `MockTg` owns a deterministic copy of chats and history, answers every
+//! [`crate::client::TgClient`] call, and publishes live events on a broadcast
+//! channel so tests can drive updates without a Telegram account.
+//!
+//! Slightly over the 150-line soft limit because it holds the whole fixture
+//! catalogue and the complete trait implementation in one cohesive unit.
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+
+use tokio::sync::broadcast;
+
+use crate::client::{Acknowledgement, LiveEvent, TgClient};
+use crate::delta::{LoginStep, Profile};
+use crate::model::{
+    Chat, ChatId, ChatKind, Folder, MediaKind, Message, MsgId, Preview, SearchHit, SendState,
+};
+
+/// Mutable fixture state behind a short-lived lock.
+struct MockData {
+    chats: Vec<Chat>,
+    messages: BTreeMap<ChatId, Vec<Message>>,
+    next_id: i64,
+    flood: bool,
+}
+
+/// Deterministic Telegram stand-in used by every app-layer test.
+#[derive(Clone)]
+pub struct MockTg {
+    data: Arc<Mutex<MockData>>,
+    live: broadcast::Sender<LiveEvent>,
+}
+
+impl MockTg {
+    /// Build the standard fixture: all chat kinds, folders and previews.
+    pub fn new() -> Self {
+        let (live, _) = broadcast::channel(512);
+        let chats = fixture_chats();
+        let mut messages = BTreeMap::new();
+        messages.insert(10, fixture_history(10));
+        messages.insert(11, fixture_history(11));
+        Self {
+            data: Arc::new(Mutex::new(MockData {
+                chats,
+                messages,
+                next_id: 1_000,
+                flood: false,
+            })),
+            live,
+        }
+    }
+
+    /// Subscribe to simulated updates before driving the worker.
+    pub fn subscribe(&self) -> broadcast::Receiver<LiveEvent> {
+        self.live.subscribe()
+    }
+
+    /// Inject a live event (used by tests and the `--mock` smoke workload).
+    pub fn emit(&self, event: LiveEvent) {
+        let _ = self.live.send(event);
+    }
+
+    /// Force subsequent sends to fail with a simulated `FLOOD_WAIT`.
+    pub fn set_flood(&self, flood: bool) {
+        if let Ok(mut data) = self.data.lock() {
+            data.flood = flood;
+        }
+    }
+
+    /// Simulate an incoming message from another user.
+    pub fn incoming(&self, chat_id: ChatId, text: &str) -> MsgId {
+        let id = {
+            let mut data = self.lock();
+            let id = data.next_id;
+            data.next_id = data.next_id.saturating_add(1);
+            data.messages.entry(chat_id).or_default().push(Message {
+                id,
+                chat_id,
+                sender_id: 2,
+                sender_name: "Ada".into(),
+                sender_color: 0x5288c1,
+                text: text.into(),
+                date: id,
+                outgoing: false,
+                state: SendState::Sent,
+                reply: None,
+                media: None,
+                edited: false,
+                random_id: 0,
+            });
+            id
+        };
+        let message = self.find(chat_id, id);
+        self.emit(LiveEvent::NewMessage(message));
+        id
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, MockData> {
+        self.data
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn find(&self, chat_id: ChatId, id: MsgId) -> Message {
+        self.lock()
+            .messages
+            .get(&chat_id)
+            .and_then(|feed| feed.iter().find(|m| m.id == id))
+            .cloned()
+            .unwrap_or_else(|| Message {
+                id,
+                chat_id,
+                sender_id: 0,
+                sender_name: String::new(),
+                sender_color: 0,
+                text: String::new(),
+                date: 0,
+                outgoing: false,
+                state: SendState::Sent,
+                reply: None,
+                media: None,
+                edited: false,
+                random_id: 0,
+            })
+    }
+}
+
+impl Default for MockTg {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn fixture_chats() -> Vec<Chat> {
+    vec![
+        chat(
+            10,
+            "Ada Lovelace",
+            ChatKind::Private,
+            Preview::Text("See you tomorrow".into()),
+            400,
+            0,
+            false,
+            false,
+        ),
+        chat(
+            11,
+            "Design Team",
+            ChatKind::Group,
+            Preview::Sender {
+                name: "Grace".into(),
+                color: 0xe1705e,
+                text: "mockups are ready".into(),
+            },
+            390,
+            2,
+            true,
+            false,
+        ),
+        chat(
+            12,
+            "Photo Club",
+            ChatKind::Group,
+            Preview::Media {
+                kind: MediaKind::Photo,
+                caption: String::new(),
+            },
+            380,
+            0,
+            false,
+            true,
+        ),
+        chat(
+            13,
+            "News",
+            ChatKind::Channel,
+            Preview::Text("Weekly digest".into()),
+            370,
+            5,
+            false,
+            false,
+        ),
+        chat(
+            14,
+            "Saved Messages",
+            ChatKind::Saved,
+            Preview::Text("Remember this".into()),
+            360,
+            0,
+            false,
+            false,
+        ),
+        chat(
+            15,
+            "Old Group",
+            ChatKind::Group,
+            Preview::Text("archived chat".into()),
+            100,
+            0,
+            false,
+            false,
+        ),
+    ]
+}
+
+// The fixture builder deliberately takes every distinguishable chat property.
+#[allow(clippy::too_many_arguments)]
+fn chat(
+    id: ChatId,
+    title: &str,
+    kind: ChatKind,
+    preview: Preview,
+    date: i64,
+    unread: u32,
+    pinned: bool,
+    muted: bool,
+) -> Chat {
+    Chat {
+        id,
+        title: title.into(),
+        kind,
+        initials: title.chars().take(1).collect(),
+        color: 0x5288c1,
+        preview,
+        date,
+        unread,
+        pinned,
+        muted,
+        archived: id == 15,
+        online: id == 10,
+        draft: String::new(),
+        folders: if id == 12 { vec![0, 2] } else { vec![0] },
+    }
+}
+
+fn fixture_history(chat_id: ChatId) -> Vec<Message> {
+    (1..=8)
+        .map(|id| Message {
+            id,
+            chat_id,
+            sender_id: if id % 3 == 0 { 2 } else { 1 },
+            sender_name: if id % 3 == 0 {
+                "Ada".into()
+            } else {
+                "Me".into()
+            },
+            sender_color: 0x6ab3f3,
+            text: format!("message {id}"),
+            date: 300 + id,
+            outgoing: id % 3 != 0,
+            state: SendState::Read,
+            reply: None,
+            media: if id == 4 {
+                Some(MediaKind::Photo)
+            } else {
+                None
+            },
+            edited: false,
+            random_id: 0,
+        })
+        .collect()
+}
+
+impl TgClient for MockTg {
+    async fn chats(&self) -> anyhow::Result<Vec<Chat>> {
+        Ok(self.lock().chats.clone())
+    }
+
+    async fn folders(&self) -> anyhow::Result<Vec<Folder>> {
+        Ok(vec![
+            Folder {
+                id: 0,
+                title: "All Chats".into(),
+                icon: "chats".into(),
+                unread: 7,
+                archived: false,
+            },
+            Folder {
+                id: 1,
+                title: "Archived".into(),
+                icon: "archive".into(),
+                unread: 0,
+                archived: true,
+            },
+            Folder {
+                id: 2,
+                title: "Work".into(),
+                icon: "folder".into(),
+                unread: 0,
+                archived: false,
+            },
+        ])
+    }
+
+    async fn history(
+        &self,
+        chat_id: ChatId,
+        offset_id: MsgId,
+        limit: usize,
+    ) -> anyhow::Result<Vec<Message>> {
+        Ok(self
+            .lock()
+            .messages
+            .get(&chat_id)
+            .map(|feed| {
+                feed.iter()
+                    .filter(|m| m.id < offset_id)
+                    .take(limit)
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default())
+    }
+
+    async fn send(&self, message: Message) -> anyhow::Result<Acknowledgement> {
+        if self.lock().flood {
+            anyhow::bail!("FLOOD_WAIT_5");
+        }
+        let id = {
+            let mut data = self.lock();
+            let id = data.next_id;
+            data.next_id = data.next_id.saturating_add(1);
+            data.messages
+                .entry(message.chat_id)
+                .or_default()
+                .push(message.clone());
+            id
+        };
+        let mut accepted = message;
+        accepted.id = id;
+        accepted.state = SendState::Sent;
+        self.emit(LiveEvent::Acknowledged {
+            random_id: accepted.random_id,
+            id,
+            date: accepted.date,
+        });
+        self.emit(LiveEvent::NewMessage(accepted));
+        Ok(Acknowledgement { id, date: 300 })
+    }
+
+    async fn edit(&self, chat_id: ChatId, id: MsgId, text: String) -> anyhow::Result<()> {
+        let mut edited = self.find(chat_id, id);
+        edited.text = text;
+        edited.edited = true;
+        if let Ok(mut data) = self.data.lock() {
+            if let Some(message) = data
+                .messages
+                .get_mut(&chat_id)
+                .and_then(|f| f.iter_mut().find(|m| m.id == id))
+            {
+                *message = edited.clone();
+            }
+        }
+        self.emit(LiveEvent::Edited(edited));
+        Ok(())
+    }
+
+    async fn delete(&self, chat_id: ChatId, ids: Vec<MsgId>, _revoke: bool) -> anyhow::Result<()> {
+        if let Ok(mut data) = self.data.lock() {
+            if let Some(feed) = data.messages.get_mut(&chat_id) {
+                feed.retain(|m| !ids.contains(&m.id));
+            }
+        }
+        for id in ids {
+            self.emit(LiveEvent::Deleted { chat_id, id });
+        }
+        Ok(())
+    }
+
+    async fn read(&self, chat_id: ChatId, id: MsgId) -> anyhow::Result<()> {
+        self.emit(LiveEvent::Read { chat_id, id });
+        Ok(())
+    }
+
+    async fn pin(&self, chat_id: ChatId, pin: bool) -> anyhow::Result<()> {
+        if let Ok(mut data) = self.data.lock() {
+            if let Some(chat) = data.chats.iter_mut().find(|c| c.id == chat_id) {
+                chat.pinned = pin;
+            }
+        }
+        Ok(())
+    }
+
+    async fn archive(&self, chat_id: ChatId, archive: bool) -> anyhow::Result<()> {
+        if let Ok(mut data) = self.data.lock() {
+            if let Some(chat) = data.chats.iter_mut().find(|c| c.id == chat_id) {
+                chat.archived = archive;
+            }
+        }
+        Ok(())
+    }
+
+    async fn search(&self, query: String) -> anyhow::Result<Vec<SearchHit>> {
+        let needle = query.to_lowercase();
+        let mut hits: Vec<SearchHit> = self
+            .lock()
+            .chats
+            .iter()
+            .filter(|c| c.title.to_lowercase().contains(&needle))
+            .map(|c| SearchHit {
+                chat_id: c.id,
+                message_id: None,
+                title: c.title.clone(),
+                snippet: c.preview.label(),
+            })
+            .collect();
+        hits.extend(
+            self.lock()
+                .messages
+                .values()
+                .flatten()
+                .filter(|m| m.text.to_lowercase().contains(&needle))
+                .take(50)
+                .map(|m| SearchHit {
+                    chat_id: m.chat_id,
+                    message_id: Some(m.id),
+                    title: m.sender_name.clone(),
+                    snippet: m.text.clone(),
+                }),
+        );
+        Ok(hits)
+    }
+
+    async fn profile(&self, chat_id: ChatId) -> anyhow::Result<Profile> {
+        let chat = self.lock().chats.iter().find(|c| c.id == chat_id).cloned();
+        Ok(chat
+            .map(|c| Profile {
+                chat_id: c.id,
+                name: c.title,
+                username: "mock_user".into(),
+                phone: String::new(),
+                bio: "Fixture profile".into(),
+                initials: c.initials,
+                color: c.color,
+                online: c.online,
+            })
+            .unwrap_or_else(|| Profile {
+                chat_id,
+                name: "Unknown".into(),
+                username: String::new(),
+                phone: String::new(),
+                bio: String::new(),
+                initials: "?".into(),
+                color: 0,
+                online: false,
+            }))
+    }
+
+    async fn typing(&self, chat_id: ChatId) -> anyhow::Result<()> {
+        self.emit(LiveEvent::Typing {
+            chat_id,
+            name: "Ada".into(),
+        });
+        Ok(())
+    }
+
+    async fn login_phone(&self, _phone: String) -> anyhow::Result<LoginStep> {
+        Ok(LoginStep::Code {
+            hint: "code".into(),
+        })
+    }
+
+    async fn login_code(&self, _code: String) -> anyhow::Result<LoginStep> {
+        Ok(LoginStep::Password { hint: "2FA".into() })
+    }
+
+    async fn login_password(&self, _password: String) -> anyhow::Result<LoginStep> {
+        Ok(LoginStep::LoggedIn)
+    }
+
+    async fn sign_out(&self) -> anyhow::Result<()> {
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn mock_returns_fixtures_and_acknowledges_sends() {
+        let mock = MockTg::new();
+        let mut live = mock.subscribe();
+        assert_eq!(mock.chats().await.expect("fixture chats").len(), 6);
+        let sent = Message {
+            id: -1,
+            chat_id: 10,
+            sender_id: 1,
+            sender_name: "Me".into(),
+            sender_color: 0,
+            text: "hello".into(),
+            date: 1,
+            outgoing: true,
+            state: SendState::Sending,
+            reply: None,
+            media: None,
+            edited: false,
+            random_id: 77,
+        };
+        let ack = mock.send(sent).await.expect("send");
+        assert!(ack.id > 0);
+        assert!(matches!(
+            live.recv().await.expect("live event"),
+            LiveEvent::Acknowledged { random_id: 77, .. }
+        ));
+    }
+}

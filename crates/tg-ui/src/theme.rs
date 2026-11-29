@@ -1,0 +1,117 @@
+//! Single dark theme token table.
+//!
+//! Palette values follow the Telegram Desktop dark theme fallback recorded in
+//! the phase A spec. Only one theme exists; the light theme is out of scope.
+
+use iced::widget::{button, container};
+use iced::{color, Color, Theme};
+
+/// All colours used by the shell.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ThemeTokens {
+    pub window_bg: Color,
+    pub chat_bg: Color,
+    pub rail_bg: Color,
+    pub sidebar_bg: Color,
+    pub header_bg: Color,
+    pub in_bubble: Color,
+    pub out_bubble: Color,
+    pub accent: Color,
+    pub link: Color,
+    pub text: Color,
+    pub muted: Color,
+    pub divider: Color,
+    pub unread_badge: Color,
+    pub online: Color,
+    pub danger: Color,
+}
+
+impl Default for ThemeTokens {
+    fn default() -> Self {
+        Self {
+            window_bg: color!(0x17, 0x21, 0x2b),
+            chat_bg: color!(0x0e, 0x16, 0x21),
+            rail_bg: color!(0x17, 0x21, 0x2b),
+            sidebar_bg: color!(0x17, 0x21, 0x2b),
+            header_bg: color!(0x17, 0x21, 0x2b),
+            in_bubble: color!(0x18, 0x25, 0x33),
+            out_bubble: color!(0x2b, 0x52, 0x78),
+            accent: color!(0x52, 0x88, 0xc1),
+            link: color!(0x6a, 0xb3, 0xf3),
+            text: color!(0xf5, 0xf5, 0xf5),
+            muted: color!(0x70, 0x84, 0x99),
+            divider: Color {
+                a: 0.08,
+                ..color!(0xff, 0xff, 0xff)
+            },
+            unread_badge: color!(0x40, 0x82, 0xbc),
+            online: color!(0x4d, 0xcd, 0x5e),
+            danger: color!(0xe5, 0x39, 0x35),
+        }
+    }
+}
+
+/// Convert a `0xRRGGBB` peer colour into an Iced colour.
+pub fn rgb(value: u32) -> Color {
+    Color::from_rgb(
+        ((value >> 16) & 0xff) as f32 / 255.0,
+        ((value >> 8) & 0xff) as f32 / 255.0,
+        (value & 0xff) as f32 / 255.0,
+    )
+}
+
+impl ThemeTokens {
+    /// Iced theme selector; the token table drives the actual widget styles.
+    pub fn theme() -> Theme {
+        Theme::Dark
+    }
+
+    /// Container style with a flat background.
+    pub fn panel(background: Color) -> impl Fn(&Theme) -> container::Style {
+        move |_theme| container::Style {
+            background: Some(background.into()),
+            ..container::Style::default()
+        }
+    }
+
+    /// Bubble style with rounded corners and a distinct outgoing colour.
+    pub fn bubble(background: Color) -> impl Fn(&Theme) -> container::Style {
+        move |_theme| container::Style {
+            background: Some(background.into()),
+            border: iced::Border {
+                radius: 12.0.into(),
+                ..iced::Border::default()
+            },
+            ..container::Style::default()
+        }
+    }
+
+    /// Flat button style used by the rail, header and composer.
+    pub fn flat_button(
+        background: Color,
+        foreground: Color,
+    ) -> impl Fn(&Theme, button::Status) -> button::Style {
+        move |_theme, _status| button::Style {
+            background: Some(background.into()),
+            text_color: foreground,
+            border: iced::Border {
+                radius: 8.0.into(),
+                ..iced::Border::default()
+            },
+            ..button::Style::default()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn palette_matches_tdesktop_fallback() {
+        let tokens = ThemeTokens::default();
+        assert_eq!(tokens.window_bg, color!(0x17, 0x21, 0x2b));
+        assert_eq!(tokens.out_bubble, color!(0x2b, 0x52, 0x78));
+        assert_eq!(tokens.online, color!(0x4d, 0xcd, 0x5e));
+    }
+}

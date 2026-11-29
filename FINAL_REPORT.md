@@ -1,75 +1,66 @@
-# tg-rs delivery report
+# tg-rs phase A delivery report
 
-## Delivered
+## Scope
 
-S0–S12 are recorded in [PROGRESS.md](PROGRESS.md), with workflow-level evidence
-in [the feature matrix](docs/FEATURES.md) and trade-offs in
-[the decisions log](docs/decisions/DECISIONS.md). The desktop has one worker
-that owns dialog, history and outbox state. It emits Slint snapshots and row
-deltas. The temporary `v2` Cargo feature and parallel app core are retired.
+Phase A replaces the Slint UI and app layer with **Iced 0.14.0** while
+preserving the grammers protocol adapter, `SqliteSession`, the live update
+stream and the SOCKS5→obfuscated2→tg-ws-proxy bridge. The frozen Slint tree is
+kept on branch `slint-version` at tag `slint-final`.
 
-The real and mock text transports use the same desktop outbox. The real path
-uses the selected dialog's current peer reference and preserves the nonce on
-retry. The persisted SQLite session, grammers SRP, gap-aware update stream and
-SOCKS5→MTProto bridge remain in use. All automated verification is offline;
-account workflows and native Windows visuals are **Manual-pending** in the
-[25-case checklist](MANUAL_TESTS.md).
+Stage evidence and commit hashes live in [PROGRESS.md](PROGRESS.md);
+trade-offs live in [DECISIONS.md](docs/decisions/DECISIONS.md) and
+`docs/adr/`. Automated coverage is recorded in [FEATURES.md](docs/FEATURES.md);
+the owner's live verification is in [MANUAL_TESTS.md](MANUAL_TESTS.md).
 
-## Performance
+## Architecture delivered
 
-On Windows, `--mem-report` opens a 960×680 headless Slint software window,
-ingests 10,000 synthetic messages and 1,000 dialogs, and times 64 scroll
-events including rendering. Startup is measured to the first fixture frame.
-The mode returns before initializing the Telegram client or proxy.
-Run it with `cargo run --bin tg-rs -- --mem-report` from the repository root.
-
-Three runs per revision, using the same fixture on Rust 1.99.1. The two S11
-columns use `opt-level=0` for `tg-rs` and are directly comparable. The final
-column uses the project's dev optimization level (`opt-level=1`). All three
-builds disabled debug info for `tg-rs`.
-
-| Metric | Target | Before S11 (`c7b57dc` + harness) | After S11 (`540cb0d`) | S12 (optimized) |
-| --- | ---: | ---: | ---: | ---: |
-| Startup | ≤2,000 ms | 26.54–30.14 ms | 26.02–29.75 ms | 8.60–10.64 ms |
-| Idle working set | ≤150 MiB | 19.92–20.93 MiB | 19.79–19.81 MiB | 17.80–17.82 MiB |
-| Loaded working set | ≤250 MiB | 329.36–330.48 MiB | 39.38 MiB | 36.71–36.77 MiB |
-| Scroll p95 | — | 235.00–270.94 ms | 37.00–38.94 ms | 8.12–15.62 ms |
-| Worst scroll, across runs | ≤50 ms | 307.51 ms | 53.48 ms | 17.73 ms |
-| Retained history / dialogs | ≤500 / ≤1,000 | 10,000 / 1,000 | 500 / 1,000 | 500 / 1,000 |
-
-The managed disk cache has 152 MiB for completed files (including new avatar
-entries) and reserves 48 MiB for up to three 16 MiB in-progress files. Startup
-reclaims interrupted files and applies the LRU limit to existing entries.
-The previous avatar directory is left on disk; it is outside the new cache.
-
-The UI shares decoded pixel buffers with the worker. The configured sizes
-for 500 previews, 1,000 avatars, one open lightbox, 32 queued previews and
-one queued lightbox account for about 55.2 MiB of decoded output. A 1440×1440
-PNG fixture checks the RGBA byte count, queue slot lifetime, and shared Slint
-buffer. The decoder processes one file at a time with input, dimension and
-allocation limits. Decoder scratch allocations and renderer textures are
-separate from that estimate.
-The text stress fixture does not measure peak media memory or native window
-timings.
+| Crate | Role |
+| --- | --- |
+| `crates/layout-core` | Pure wrap/bubble/date algorithms from the bake-off winner plus the hidden harness |
+| `crates/tg-core` | Protocol adapter boundary (grammers/bridge/pure helpers preserved from the Slint tree) |
+| `crates/tg-app` | Single-writer `Worker`, `State`, `Delta`, `UserAction`, `TgClient`, `MockTg`, persistence, layout config |
+| `crates/tg-ui` | Iced shell: dark tokens, rail, sidebar deltas D1–D7, virtualised feed, composer, menus, subscription bridge |
 
 ## Verification
 
-The offline gates are formatting, strict Clippy for all targets and features,
-`cargo test --all` (162 passed), `cargo doc --no-deps`, and gitleaks for the staged diff
-and repository history. Test counts and commit IDs are in [PROGRESS.md](PROGRESS.md).
-Windows test linking used per-command `opt-level=0` and `debug=0` overrides for
-`tg-rs` with incremental compilation disabled; the project profile was unchanged.
-The protocol fixtures use in-process channels and duplex streams.
+- `cargo fmt --all -- --check`
+- `cargo clippy --all-targets --all-features -- -D warnings`
+- `cargo test --all` (offline fixtures only; no network, no session, no `.env`)
+- `gitleaks protect --staged` per commit and `gitleaks git .` at delivery
+- Hidden layout harness: `tests/layout_core_harness.rs`
 
-## Known limits
+Counts and hashes are filled in by the final stage when the gates have run on
+the complete tree. All live/visual behavior is **Manual-pending**.
 
-- History paging stops at 500 cached rows. A search result can open a different
-  window in older history; reply links jump within the loaded window.
-- The highest-resolution cached photo is downsampled to fit the lightbox's
-  1440-pixel cap. Animated stickers show a placeholder.
-- Folder and inbox unread counts reflect loaded dialogs. The forward picker
-  lists loaded conversations. Upload cancellation applies before sending begins.
-- Initial dialog loading, some individual commands and local index commits
-  can occupy the app worker while awaiting results.
-- Rust 1.95 is declared as MSRV. The automated checks used Rust 1.99.1;
-  Rust 1.95 was not installed on the verification machine.
+## Performance
+
+Budgets: idle RSS ≤150 MiB, after 10k messages ≤250 MiB, warm start ≤2 s,
+worst scroll frame ≤50 ms. The offline `--mem-report` workload and its
+before/after table are recorded here once S11 is complete. The owner fills the
+Telegram Desktop baseline columns in `MANUAL_TESTS.md`.
+
+## Toolchain adaptations
+
+- Rust/Cargo 1.99.1, Python 3.14.8 and gitleaks 8.30.1 were available.
+- `cmake`, `uv` and `llvm-profdata` were absent: the Qt/tdesktop baseline is
+  pre-approved and skipped, research-sources is skipped, and PGO falls back to
+  `-Ctarget-cpu=native`. No Qt code was compiled.
+
+## Known limitations
+
+- The phase A shell runs against `MockTg` fixtures: login, dialogs, history,
+  sends and menus are exercised in-process. Wiring the grammers adapter to the
+  new worker for a live account is intentionally left outside the automated
+  night run; the owner's live smoke is the acceptance gate.
+- Visual fidelity, colour glyph rendering and native wgpu/tiny-skia selection
+  cannot be graded offline. They are Manual-pending in `MANUAL_TESTS.md`.
+- Feed heights are estimated once from wrapped line counts and cached by
+  `(message id, width, scale)`; a real renderer pass is needed for pixel-exact
+  rows. Overscan is three rows.
+- Spoiler and blockquote entities render as plain spans; animated stickers show
+  a placeholder; colour emoji rely on the Windows system font fallback.
+- Tantivy and the Slint tree are archived on `slint-version` at `slint-final`,
+  not carried into the new crates. Local search is a bounded cache scan merged
+  with server results.
+- PGO and the interactive telemetry infographic are omitted cleanly because
+  `llvm-profdata` is unavailable; `PROGRESS.md` is the primary ledger.

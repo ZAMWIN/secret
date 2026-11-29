@@ -1,0 +1,143 @@
+//! Auto-growing message composer with reply/edit banners and an emoji panel.
+
+use iced::widget::{button, column, container, row, svg, text, text_input, Column};
+use iced::{Element, Fill, Length};
+use tg_app::emoji::{self, Category};
+use tg_app::state::State;
+use tg_app::UserAction;
+
+use crate::icons;
+use crate::message::Message;
+use crate::theme::ThemeTokens;
+
+/// Render the composer from local draft state.
+pub fn view<'a>(state: &'a State) -> Element<'a, Message> {
+    let tokens = ThemeTokens::default();
+    let height = composer_height(&state.draft);
+    let input = text_input("Message", &state.draft)
+        .on_input(Message::ComposerInput)
+        .on_submit(Message::Action(UserAction::Send {
+            text: state.draft.clone(),
+            reply_to: state.reply_to,
+        }))
+        .padding(10)
+        .width(Fill);
+
+    let mut top = column![];
+    if let Some(id) = state.reply_to {
+        top = top.push(banner(
+            "Replying",
+            &format!("Message {id}"),
+            &tokens,
+            Message::Action(UserAction::CancelReply),
+        ));
+    }
+    if let Some(id) = state.editing {
+        top = top.push(banner(
+            "Editing",
+            &format!("Message {id}"),
+            &tokens,
+            Message::Action(UserAction::CancelEdit),
+        ));
+    }
+    if state.emoji_open {
+        top = top.push(emoji_panel(&tokens));
+    }
+
+    let controls = row![
+        button(svg(icons::handle("paperclip")).width(20).height(20))
+            .on_press(Message::Action(UserAction::ToggleEmoji))
+            .style(ThemeTokens::flat_button(tokens.header_bg, tokens.muted)),
+        input,
+        button(
+            svg(icons::handle(if state.draft.is_empty() {
+                "star"
+            } else {
+                "send"
+            }))
+            .width(20)
+            .height(20)
+        )
+        .on_press(Message::Action(if state.draft.is_empty() {
+            UserAction::ToggleEmoji
+        } else {
+            UserAction::Send {
+                text: state.draft.clone(),
+                reply_to: state.reply_to,
+            }
+        }))
+        .style(ThemeTokens::flat_button(tokens.accent, tokens.text)),
+    ]
+    .spacing(6)
+    .padding(6);
+
+    top.push(container(controls).height(Length::Fixed(height as f32)))
+        .into()
+}
+
+fn composer_height(draft: &str) -> u32 {
+    if draft.is_empty() {
+        return 52;
+    }
+    let lines = draft.matches('\n').count().saturating_add(1);
+    (52u32.saturating_add(lines as u32 * 18)).min(160)
+}
+
+fn banner<'a>(
+    title: &str,
+    detail: &str,
+    tokens: &ThemeTokens,
+    close: Message,
+) -> Element<'a, Message> {
+    let label = text(format!("{title} — {detail}"))
+        .size(12)
+        .color(tokens.link);
+    row![
+        label,
+        button(text("✕").size(12).color(tokens.muted))
+            .on_press(close)
+            .style(ThemeTokens::flat_button(tokens.header_bg, tokens.muted)),
+    ]
+    .spacing(6)
+    .into()
+}
+
+fn emoji_panel<'a>(tokens: &ThemeTokens) -> Element<'a, Message> {
+    let mut panel = Column::new().spacing(4);
+    for category in [
+        Category::Smileys,
+        Category::Gestures,
+        Category::Hearts,
+        Category::Objects,
+    ] {
+        let mut line = row![text(category.label()).size(11).color(tokens.muted)];
+        for emoji in emoji::search("")
+            .into_iter()
+            .filter(|emoji| emoji.category == category)
+        {
+            line = line.push(
+                button(text(emoji.glyph).size(18))
+                    .on_press(Message::Action(UserAction::InsertEmoji(
+                        emoji.glyph.to_owned(),
+                    )))
+                    .style(ThemeTokens::flat_button(tokens.header_bg, tokens.text)),
+            );
+        }
+        panel = panel.push(line);
+    }
+    container(panel)
+        .padding(6)
+        .style(ThemeTokens::panel(tokens.header_bg))
+        .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn composer_height_stays_within_bounds() {
+        assert_eq!(composer_height(""), 52);
+        assert_eq!(composer_height("a\nb\nc\nd\ne\nf\ng\nh"), 160);
+    }
+}

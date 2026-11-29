@@ -1,29 +1,38 @@
 # AGENTS.md
 
 tg-rs is a keyboard-first native Telegram client for Windows. Read
-[ARCHITECTURE.md](ARCHITECTURE.md) before starting a feature.
+[ARCHITECTURE.md](ARCHITECTURE.md) before starting a feature. Phase A replaced
+the Slint UI/app with Iced; the legacy lives on branch `slint-version` at tag
+`slint-final` and was removed from this tree at S12.
 
 ## Stack
 
-- Rust 2021, MSRV 1.95; Tokio; grammers 0.12 (MTProto); Slint 1.19.1.
-- `dotenvy` for environment config; `thiserror` in library modules, `anyhow`
-  at boundaries; `tracing` for logs (network details at debug level only).
-- Existing dependencies may be kept. New dependencies are limited to `chrono`
-  (clock/std), `image` (PNG/JPEG/WebP), `arboard`, `rfd`, `serde`/`serde_json`,
-  `rand`, and Windows-gated `windows` (shell/COM/GDI/window/process APIs).
-  Slint renderer/backend/image features may change without changing its version.
+- Rust 2021, MSRV 1.88 (Iced 0.14 requirement; max(1.88, 1.85)); Tokio;
+  grammers 0.12 (MTProto); Iced 0.14.0 (wgpu primary, tiny-skia fallback).
+- `dotenvy` reads `.env` only at runtime; `thiserror` in library modules,
+  `anyhow` at boundaries; `tracing` for logs (network details at debug level).
+- New dependencies are limited to `iced` (wgpu/tiny-skia/tokio/svg/image/lazy),
+  `chrono` (clock/std), `image` (png/jpeg/webp), `arboard`, `rfd`,
+  `serde`/`serde_json` (derive), `toml`, `rand`, and Windows-gated `windows`
+  (shell/COM/GDI/window/process APIs). Existing tokio, grammers, dirs,
+  tracing, thiserror, anyhow, dotenvy, aes/ctr/sha2 may be kept. Tantivy and
+  Slint are legacy-only and are removed at S12.
 
 ## Architecture
 
-- `src/tg/`: protocol adapter and async event stream. Keep grammers and
-  session/peer conversion here. Preserve proxy behavior and the session format.
-- `src/app/`: one worker owns and writes the `Store`; UI actions, protocol
-  events and job results enter via Tokio mpsc. Emit snapshots and deltas;
-  prioritize queued UI actions. Never hold a store lock across an await.
-- `src/ui/` and `ui/`: Slint rendering and action emission. No grammers,
-  async network calls, file decoding, or blocking file operations in callbacks.
-- Test app workflows with `MockTg`. Preferences and drafts belong in atomically
-  replaced JSON under `dirs::data_dir()/tg-rs/`, separate from the session.
+- `crates/layout-core/`: pure wrapping, bubble width and date labels. No deps.
+- `crates/tg-core/`: grammers protocol adapter, `SqliteSession`, live update
+  stream and the SOCKS5→obfuscated2 proxy bridge. Preserve proxy behaviour and
+  session format; no UI types here.
+- `crates/tg-app/`: the ONLY writer of `State`. `Worker` takes `UserAction`
+  and `LiveEvent`, emits immutable `Delta` snapshots. UI actions are
+  prioritised with a biased `tokio::select!`; no lock is held across an await.
+- `crates/tg-ui/`: Iced rendering only. Views render `State`, callbacks emit
+  `Message`/`UserAction`; no grammers, async network calls, file decoding or
+  blocking I/O in callbacks.
+- Test all app workflows with `MockTg`. Preferences, drafts and window state
+  are atomically replaced JSON in `dirs::data_dir()/tg-rs/`; panel geometry is
+  TOML in the same directory. Never use the session file for preferences.
 
 ## Verification and security
 
@@ -32,16 +41,15 @@ tg-rs is a keyboard-first native Telegram client for Windows. Read
 2. No `unwrap()`, `expect()`, `panic!()`, `todo!()` or `unimplemented!()` in
    runtime code; return errors and handle expected failure paths.
 3. Run `cargo fmt --all`, `cargo fmt --all -- --check`,
-   `cargo clippy --all-targets --all-features -- -D warnings`, and
-   `cargo test --all` before each commit. Run `gitleaks protect --staged` after
-   staging and `gitleaks git .` at delivery. Keep commits local.
+   `cargo clippy --all-targets --all-features -- -D warnings`,
+   `cargo test --all` before each commit. Run `gitleaks protect --staged`
+   after staging and `gitleaks git .` at delivery. Keep commits local.
 4. Never read `.env*` or real session files. Credentials come from runtime
    dotenvy/environment, never from code, tests or logs. Do not exercise real
-   Telegram accounts in automated checks. Use fixtures and in-process mocks.
+   Telegram accounts in automated checks. Only `--mock` is allowed for smoke.
 5. Keep `reference/` read-only. GPLv3 ports cite the upstream path and function
    in the source and [PORTING.md](PORTING.md).
 6. Keep `SqliteSession`; protect it with mode `0600` on Unix. Preserve grammers
-   `stream_updates` and session persistence for pts/qts/seq and gap recovery.
-   Respect `FLOOD_WAIT` and use grammers SRP for two-factor login.
+   `stream_updates`, pts/qts/seq persistence, `FLOOD_WAIT` backoff and SRP.
 7. Record stage evidence in [PROGRESS.md](PROGRESS.md) and design trade-offs in
    [DECISIONS.md](docs/decisions/DECISIONS.md). Mark live checks Manual-pending.

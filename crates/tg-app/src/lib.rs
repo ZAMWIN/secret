@@ -1,0 +1,25 @@
+//! Application core for the Iced tg-rs client.
+//!
+//! One [`worker::Worker`] owns the [`state::State`]; the UI only observes
+//! [`delta::Delta`] values and sends [`action::UserAction`] values back. All
+//! automated tests run against [`mock::MockTg`] with no network or credentials.
+
+pub mod action;
+pub mod client;
+pub mod delta;
+pub mod emoji;
+pub mod layout_config;
+pub mod mock;
+pub mod model;
+pub mod persist;
+pub mod search;
+pub mod state;
+pub mod text;
+pub mod worker;
+
+pub use action::UserAction;
+pub use client::{LiveEvent, TgClient};
+pub use delta::Delta;
+pub use model::{Chat, ChatId, Folder, Message, MsgId};
+pub use state::State;
+pub use worker::Worker;

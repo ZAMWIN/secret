@@ -1,0 +1,172 @@
+//! Immutable snapshots of conversations, messages and folders.
+//!
+//! The worker is the only writer of these types; the UI receives owned
+//! clones through deltas. Every type derives `PartialEq` so deltas can be
+//! reduced to actual changes before they cross the channel.
+
+/// Stable conversation identifier (peer id for private chats, `-chat_id` for
+/// basic groups, `-100<channel_id>` for channels).
+pub type ChatId = i64;
+/// Telegram message identifier, or a negative local id before acknowledgement.
+pub type MsgId = i64;
+
+/// Conversation kind, used for avatar shape and title formatting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChatKind {
+    Private,
+    Group,
+    Channel,
+    Saved,
+}
+
+/// Attachment kind shown as a coloured caption in the sidebar and feed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MediaKind {
+    Photo,
+    Sticker,
+    Gif,
+    Video,
+    File,
+}
+
+impl MediaKind {
+    /// English label used in previews and bubbles.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Photo => "Photo",
+            Self::Sticker => "Sticker",
+            Self::Gif => "GIF",
+            Self::Video => "Video",
+            Self::File => "File",
+        }
+    }
+}
+
+/// Outgoing delivery state. `Read` follows `Sent` after the peer's read event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SendState {
+    Sending,
+    Sent,
+    Read,
+    Failed,
+}
+
+/// Sidebar preview; groups colour the sender name, media gets a label.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Preview {
+    Empty,
+    Text(String),
+    Sender {
+        name: String,
+        color: u32,
+        text: String,
+    },
+    Media {
+        kind: MediaKind,
+        caption: String,
+    },
+    Draft(String),
+}
+
+impl Preview {
+    /// One-line visible label (the sender prefix is kept for groups).
+    pub fn label(&self) -> String {
+        match self {
+            Self::Empty => String::new(),
+            Self::Text(text) | Self::Draft(text) => text.clone(),
+            Self::Sender { name, text, .. } => format!("{name}: {text}"),
+            Self::Media { kind, caption } => {
+                if caption.is_empty() {
+                    kind.label().to_owned()
+                } else {
+                    format!("{}: {}", kind.label(), caption)
+                }
+            }
+        }
+    }
+}
+
+/// A conversation row in the sidebar.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Chat {
+    pub id: ChatId,
+    pub title: String,
+    pub kind: ChatKind,
+    pub initials: String,
+    pub color: u32,
+    pub preview: Preview,
+    pub date: i64,
+    pub unread: u32,
+    pub pinned: bool,
+    pub muted: bool,
+    pub archived: bool,
+    pub online: bool,
+    pub draft: String,
+    pub folders: Vec<i64>,
+}
+
+/// Reply reference shown above a bubble.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reply {
+    pub id: MsgId,
+    pub sender: String,
+    pub snippet: String,
+}
+
+/// One feed message. Text spans are resolved by `crate::text`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Message {
+    pub id: MsgId,
+    pub chat_id: ChatId,
+    pub sender_id: i64,
+    pub sender_name: String,
+    pub sender_color: u32,
+    pub text: String,
+    pub date: i64,
+    pub outgoing: bool,
+    pub state: SendState,
+    pub reply: Option<Reply>,
+    pub media: Option<MediaKind>,
+    pub edited: bool,
+    pub random_id: i64,
+}
+
+/// A folder in the navigation rail. Id `0` is All, `1` is Archived.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Folder {
+    pub id: i64,
+    pub title: String,
+    pub icon: String,
+    pub unread: u32,
+    pub archived: bool,
+}
+
+/// One chat or message search result.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SearchHit {
+    pub chat_id: ChatId,
+    pub message_id: Option<MsgId>,
+    pub title: String,
+    pub snippet: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn media_labels_and_preview() {
+        assert_eq!(MediaKind::Sticker.label(), "Sticker");
+        let preview = Preview::Sender {
+            name: "Ada".into(),
+            color: 0x5288c1,
+            text: "hello".into(),
+        };
+        assert_eq!(preview.label(), "Ada: hello");
+        let media = Preview::Media {
+            kind: MediaKind::Photo,
+            caption: String::new(),
+        };
+        assert_eq!(media.label(), "Photo");
+    }
+}

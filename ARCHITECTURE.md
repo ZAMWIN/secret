@@ -1,36 +1,38 @@
 # Architecture
 
+## Workspace
+
+| Crate | Responsibility |
+| --- | --- |
+| `crates/layout-core` | Pure wrapping, bubble geometry and dialog/bubble date labels. No dependencies. |
+| `crates/tg-core` | grammers adapter, `SqliteSession`, update stream, proxy bridge, pure text/date helpers. |
+| `crates/tg-app` | `UserAction`, `Delta`, `State`, `TgClient`, `MockTg`, single-writer `Worker`, persistence. |
+| `crates/tg-ui` | Iced shell: theme tokens, rail, sidebar, chat feed, composer, subscription bridge. |
+| root `tg-rs` | Thin binary wrapper around `tg_ui::shell::run()`; Slint legacy removed at S12. |
+
 ## Desktop data flow
 
-1. Slint emits `UserAction` over Tokio mpsc. A single application event loop
-   owns the store (`AppState`) and gives queued UI actions priority over live
-   events. No other task can mutate the store.
-2. `src/tg/` owns protocol conversion. Text sends and sign-out share a
-   `TgClient` contract with the in-process `MockTg`; the real adapter uses the
-   current selected peer capability on each send and drives the full update
-   stream. The remaining operations use the typed `src/tg/` request functions.
-3. Protocol updates and background results return via Tokio channels and
-   `JoinSet`s. A reconnect job returns a new session for the worker to install.
-   History requests are tagged with their peer, so live sidebar reordering
-   cannot attach a history snapshot to the wrong row. Initial dialog loading,
-   some commands and index commits are still awaited by the worker.
-4. `src/ui/` applies snapshots and row deltas to Slint models. Network and
-   filesystem access and raster decoding run outside the UI thread.
-
-The [migration ADR](docs/adr/0002-ui-app-rewrite.md) documents the temporary
-parallel core and its consolidation. See the [feature matrix](docs/FEATURES.md)
-for offline coverage and live checks.
+1. An Iced view emits a `UserAction` into an unbounded Tokio channel. The
+   `Subscription::run` bridge forwards it to the worker (ADR 0005).
+2. `Worker::run` owns the only mutable `State`. A biased `tokio::select!`
+   drains queued actions before `LiveEvent`s from the protocol stream; no lock
+   is held across an await.
+3. Each change becomes an immutable `Delta`. The shell applies it to its own
+   `State` clone and re-renders. Lists receive row-level deltas, not full model
+   replacements.
+4. The real adapter translates TL objects into plain snapshots and keeps
+   `stream_updates`, pts/qts/seq persistence, SRP and the proxy bridge inside
+   `tg-core`. The mock adapter performs the same trait with in-process data.
 
 ## Persistence and constraints
 
-- grammers `SqliteSession` preserves authentication, peer access and update
-  counters. `Client::stream_updates` provides gap recovery. Keep the existing
-  session path and proxy transport; keep SRP inside grammers.
-- JSON settings and drafts use same-directory temporary files and atomic
-  replacement. Never use the session file to store application preferences.
-- The open history holds up to 500 rows; the sidebar caches up to 1,000
-  dialogs. The managed 200 MiB disk cache reserves space for in-flight files.
-  Decoded output is bounded by size classes, row caps and queue slots; see
-  [the final report](FINAL_REPORT.md) for measurements and exclusions.
-- Tests use fixtures or an in-memory protocol implementation. Live smoke
-  tests are performed explicitly by the account owner.
+- SQLite session, authentication, peer access and update counters stay with
+  grammers. Never store preferences in the session file.
+- JSON settings, drafts and window geometry use same-directory temporary files
+  and atomic replacement under `dirs::data_dir()/tg-rs/`. Panel geometry is a
+  separate TOML file (`config.toml`), defaulting to the tdesktop preset.
+- The open history holds at most 500 rows; the sidebar caches at most 1,000
+  dialogs; the disk media cache is bounded to 200 MiB including in-flight
+  reservations. Decoded images are bounded by size class and row caps.
+- Automated tests use fixtures or the in-process mock only. Live account
+  checks are Manual-pending in `MANUAL_TESTS.md`.

@@ -1,0 +1,20 @@
+[package]
+name = "tg-app"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.88"
+license = "GPL-3.0-or-later"
+description = "Single-writer application core for the Iced tg-rs client"
+
+[dependencies]
+tokio = { version = "1", features = ["sync", "rt", "macros", "time"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+dirs = "5"
+thiserror = "1"
+anyhow = "1"
+tracing = "0.1"
+rand = "0.8"
+layout-core = { path = "../layout-core" }

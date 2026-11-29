@@ -1,33 +1,38 @@
 # Roadmap
 
-Follow the ordered slices below. [FEATURES.md](FEATURES.md) records current
-verification; [PROGRESS.md](../PROGRESS.md) records commits and gate results.
+## Phase A — native Iced client (current)
 
 | Stage | Slice | Exit criterion |
 | --- | --- | --- |
-| S0 | Audit and foundation | GPLv3, MSRV, evidence-backed docs, migration ADRs |
-| S1 | App core v2 | Single Store writer, async adapter, MockTg, ordered actions/events and send transitions |
-| S2 | Slint shell | Tokenized themes, SVG rail, dialogs/header and empty/loading UI, local dates |
-| S3 | History | Stable wrap and bubble geometry, grouping, timestamps, anchored paging, unread/jump |
-| S4 | Composer | Keyboard, optimistic send, edit/reply, drafts, typing and emoji |
-| S5 | Menus | Copy, forward, message/dialog actions and destructive confirmations |
-| S6 | Organization | Server filters and per-folder pins, archive, cursor, unread title and taskbar overlay |
-| S7 | Search | Debounced local/server chat search and global peer/message results, paging and jump |
-| S8 | Photos | Preview/full dedup and disk LRU, lightbox, captions and upload progress |
-| S9 | Stickers and emoji | Still WebP stickers and color emoji rendering |
-| S10 | Profiles and settings | Peer profile, four settings pages, JSON persistence, clear cache, mocked logout |
-| S11 | Performance | Bounded caches, 10k/1k stress fixture, RSS and startup measurements |
-| S12 | Delivery | Remove legacy and v2 gate after parity; final scan, reports and manual checklist |
+| S0 | Foundation | Iced 0.14 pin, `slint-version` archive, GPLv3, skills/icons, regenerated docs and ADRs |
+| S1 | Layout core + harness | Hidden harness green; workspace scaffold; layout-core extracted |
+| S2 | App core v2 | Single-writer Worker, MockTg, action priority, optimistic send, `--mock` |
+| S3 | Iced shell | Dark tokens, rail/icons, sidebar D1–D7, header, statuses, window/config persistence |
+| S4 | Feed | Virtualisation, height cache, bubbles/entities/grouping/dates, anchored paging, 10k stress |
+| S5 | Composer | Auto-grow, keyboard, optimistic send/edit/reply, drafts, typing, emoji |
+| S6 | Menus and actions | Context menus, confirm delete, copy, forward picker, dialog actions |
+| S7 | Organisation | Server folders, archive, pinned per folder, unread `(N)` and taskbar 9+ |
+| S8 | Search | In-chat + global, debounce, merged results, jump/highlight |
+| S9 | Media | Photo download/LRU/lightbox/upload, static stickers, emoji fallback |
+| S10 | Profiles/settings/login | Profile panel, settings, font scale, clear cache, logout, GUI login |
+| S11 | Performance | Bounded caches, 10k/1k stress, RSS report, before/after table |
+| S12 | Delivery | Remove legacy Slint and flag, final scan, `MANUAL_TESTS.md`, `FINAL_REPORT.md`, clean tree |
 
-## Stretch, after Must features
+## Phase B — broader media
 
-Multi-forward, mute, lightbox zoom, sticker sending, extended selection.
-Preserve the existing j/k mapping without expanding Vim behavior.
+- Animated stickers, video messages and voice notes with their own caches and
+  player surfaces.
+- Lightbox zoom, multi-forward, mute and partial text selection graduate from
+  stretch to must when phase B starts.
+
+## Phase C — platform and accounts
+
+- Multi-account, secret chats, calls, i18n, WASM plugins, expanded Vim mode,
+  theme editor and a light theme (explicitly out of phase A).
 
 ## Beyond the horizon
 
-- Video, voice messages, calls and animated stickers: separate media, animation
-  or real-time systems.
-- Secret chats and multi-account: separate security and persistence work.
-- i18n, WASM plugins and expanded Vim mode: separate integration surfaces.
-- Theme editor: tokens are in scope; editor and theme distribution are deferred.
+- Porting `tg-ws-proxy` inside the client: a separate networking project with
+  its own WebSocket/obfuscated2 tests; the bridge stays unchanged in phase A.
+- Full Tantivy-style local indexing is intentionally not planned; search uses
+  the bounded cache plus `messages.search`.
