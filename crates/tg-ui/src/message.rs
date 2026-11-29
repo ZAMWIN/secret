@@ -43,6 +43,8 @@ pub enum Message {
     OpenMenu(ContextTarget),
     /// Dismiss any open menu or overlay.
     CloseMenu,
+    /// Toggle the in-chat search panel.
+    ToggleSearch,
     /// Scroll the feed to the newest message.
     ScrollBottom,
     /// Feed viewport moved; carries offset and viewport height.

@@ -82,7 +82,7 @@ impl MockTg {
                 sender_name: "Ada".into(),
                 sender_color: 0x5288c1,
                 text: text.into(),
-                date: id,
+                date: chrono::Utc::now().timestamp(),
                 outgoing: false,
                 state: SendState::Sent,
                 reply: None,
@@ -134,13 +134,14 @@ impl Default for MockTg {
 }
 
 fn fixture_chats() -> Vec<Chat> {
+    let now = chrono::Utc::now().timestamp();
     vec![
         chat(
             10,
             "Ada Lovelace",
             ChatKind::Private,
             Preview::Text("See you tomorrow".into()),
-            400,
+            now - 3_600,
             0,
             false,
             false,
@@ -154,7 +155,7 @@ fn fixture_chats() -> Vec<Chat> {
                 color: 0xe1705e,
                 text: "mockups are ready".into(),
             },
-            390,
+            now - 7_200,
             2,
             true,
             false,
@@ -167,7 +168,7 @@ fn fixture_chats() -> Vec<Chat> {
                 kind: MediaKind::Photo,
                 caption: String::new(),
             },
-            380,
+            now - 90_000,
             0,
             false,
             true,
@@ -177,7 +178,7 @@ fn fixture_chats() -> Vec<Chat> {
             "News",
             ChatKind::Channel,
             Preview::Text("Weekly digest".into()),
-            370,
+            now - 200_000,
             5,
             false,
             false,
@@ -187,7 +188,7 @@ fn fixture_chats() -> Vec<Chat> {
             "Saved Messages",
             ChatKind::Saved,
             Preview::Text("Remember this".into()),
-            360,
+            now - 300_000,
             0,
             false,
             false,
@@ -197,7 +198,7 @@ fn fixture_chats() -> Vec<Chat> {
             "Old Group",
             ChatKind::Group,
             Preview::Text("archived chat".into()),
-            100,
+            now - 8 * 86_400,
             0,
             false,
             false,
@@ -236,6 +237,7 @@ fn chat(
 }
 
 fn fixture_history(chat_id: ChatId) -> Vec<Message> {
+    let now = chrono::Utc::now().timestamp();
     (1..=8)
         .map(|id| Message {
             id,
@@ -248,7 +250,7 @@ fn fixture_history(chat_id: ChatId) -> Vec<Message> {
             },
             sender_color: 0x6ab3f3,
             text: format!("message {id}"),
-            date: 300 + id,
+            date: now - (8 - id) * 600,
             outgoing: id % 3 != 0,
             state: SendState::Read,
             reply: None,
@@ -337,7 +339,10 @@ impl TgClient for MockTg {
             date: accepted.date,
         });
         self.emit(LiveEvent::NewMessage(accepted));
-        Ok(Acknowledgement { id, date: 300 })
+        Ok(Acknowledgement {
+            id,
+            date: chrono::Utc::now().timestamp(),
+        })
     }
 
     async fn edit(&self, chat_id: ChatId, id: MsgId, text: String) -> anyhow::Result<()> {

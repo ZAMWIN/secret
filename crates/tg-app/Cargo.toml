@@ -18,3 +18,5 @@ anyhow = "1"
 tracing = "0.1"
 rand = "0.8"
 layout-core = { path = "../layout-core" }
+tg-core = { path = "../tg-core" }
+dotenvy = "0.15"

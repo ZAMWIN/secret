@@ -3,7 +3,7 @@
 //! Palette values follow the Telegram Desktop dark theme fallback recorded in
 //! the phase A spec. Only one theme exists; the light theme is out of scope.
 
-use iced::widget::{button, container};
+use iced::widget::{button, container, scrollable};
 use iced::{color, Color, Theme};
 
 /// All colours used by the shell.
@@ -74,15 +74,71 @@ impl ThemeTokens {
         }
     }
 
-    /// Bubble style with rounded corners and a distinct outgoing colour.
-    pub fn bubble(background: Color) -> impl Fn(&Theme) -> container::Style {
+    /// Bubble style with rounded corners and a 4 px tail on the last in a group.
+    pub fn bubble(background: Color, tail: bool) -> impl Fn(&Theme) -> container::Style {
         move |_theme| container::Style {
             background: Some(background.into()),
             border: iced::Border {
-                radius: 12.0.into(),
+                radius: if tail {
+                    iced::border::Radius {
+                        top_left: 12.0,
+                        top_right: 12.0,
+                        bottom_right: 4.0,
+                        bottom_left: 12.0,
+                    }
+                } else {
+                    iced::border::Radius::from(12.0)
+                },
                 ..iced::Border::default()
             },
             ..container::Style::default()
+        }
+    }
+
+    /// Thin themed scrollbar: transparent track, 8 px thumb, 4 px radius.
+    pub fn themed_scrollbar(_theme: &Theme, status: scrollable::Status) -> scrollable::Style {
+        let tokens = Self::default();
+        let hovered = matches!(
+            status,
+            scrollable::Status::Hovered {
+                is_vertical_scrollbar_hovered: true,
+                ..
+            }
+        );
+        let thumb = if hovered {
+            tokens.accent
+        } else {
+            color!(0x2b, 0x3a, 0x4a)
+        };
+        let rail = scrollable::Rail {
+            background: Some(Color::TRANSPARENT.into()),
+            border: iced::Border {
+                radius: 4.0.into(),
+                width: 8.0,
+                color: Color::TRANSPARENT,
+            },
+            scroller: scrollable::Scroller {
+                background: thumb.into(),
+                border: iced::Border {
+                    radius: 4.0.into(),
+                    ..iced::Border::default()
+                },
+            },
+        };
+        scrollable::Style {
+            container: container::Style::default(),
+            vertical_rail: rail,
+            horizontal_rail: rail,
+            gap: None,
+            auto_scroll: scrollable::AutoScroll {
+                background: tokens.header_bg.into(),
+                border: iced::Border {
+                    radius: 4.0.into(),
+                    ..iced::Border::default()
+                },
+                shadow: iced::Shadow::default(),
+                icon: tokens.muted,
+            },
         }
     }
 

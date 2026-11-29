@@ -11,4 +11,5 @@ pub mod message;
 pub mod rail;
 pub mod shell;
 pub mod sidebar;
+pub mod taskbar;
 pub mod theme;

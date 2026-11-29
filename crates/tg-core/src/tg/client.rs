@@ -33,6 +33,8 @@ pub struct DialogInfo {
     pub preview: String,
     /// Localized date of the last message, as shown in the dialog list.
     pub date: String,
+    /// Raw TL `date` of the last message, in seconds since the epoch.
+    pub date_ts: i32,
     /// Reference used to request this chat's message history.
     pub peer: PeerRef,
     /// Highest outgoing message id already read by the peer (TL dialog field).
@@ -218,6 +220,7 @@ async fn dialog_info(client: &Client, dialog: &PeerDialog) -> Option<(DialogInfo
                 .map(message_text)
                 .unwrap_or_default(),
             date: date_format::format_dialogs_date(last_date),
+            date_ts: last_date,
             peer: dialog.peer_ref(),
             read_outbox_max_id: read_outbox_max_id(&dialog.raw),
             photo: load_avatar(client, peer, peer.id()).await,

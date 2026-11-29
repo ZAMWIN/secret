@@ -48,6 +48,28 @@ Record the build hash: `git rev-parse --short HEAD` → `______`.
 | 39 | Log Out (last!) | Confirm → session cleared → login screens | Manual-pending | |
 | 40 | Run `cargo run -- --mem-report` | Record RSS/startup/scroll numbers in the baseline columns below | Manual-pending | |
 
+## Fix-pass additions (mutating steps are for the owner only)
+
+| # | Steps | Expected result | Status | PASS/FAIL |
+| --- | --- | --- | --- | --- |
+| 41 | `cargo run` with the existing session | Banner shows version/mode/session path/proxy; window opens in ≤2 s; process stays alive | Manual-pending | |
+| 42 | Start with no session file | GUI phone → code → 2FA screens; never a silent exit | Manual-pending | |
+| 43 | Disconnect the proxy and start | Offline banner with Retry; UI remains usable; no crash | Manual-pending | |
+| 44 | Compare sidebar dates with tdesktop | Today `HH:MM`, weekday, `DD.MM.YY` — no `01.01.70` anywhere | Manual-pending | |
+| 45 | Compare feed date pills | Centred `Today` / `Yesterday` / `November 25` pill, not a partial strip | Manual-pending | |
+| 46 | Send short and long messages | Bubble width shrinks to text, capped at 480 px; no full-width 570 px bubbles | Manual-pending | |
+| 47 | Send from self and receive from a peer | Outgoing right/blue with ✓✓, incoming left/dark | Manual-pending | |
+| 48 | Three consecutive messages from one sender | 2 px gaps inside the group, 8 px between; 4 px tail; avatar 34 + coloured name on last incoming | Manual-pending | |
+| 49 | Inspect dialog rows | 68 px rows, 48 px letter avatar, single-line ellipsised name/time/preview, coloured sender prefix, media icon+caption, badge, pin glyph | Manual-pending | |
+| 50 | Open Archived | Same row component with avatar and left block; header icon + bold title + `...and N more chats` + badge | Manual-pending | |
+| 51 | Inspect chat header | One 56 px strip: name/status left, search icon and `⋮` right, no black rectangle | Manual-pending | |
+| 52 | Click the search icon | Search panel opens; Ctrl+F focuses it; Esc closes it | Manual-pending | |
+| 53 | Inspect send/emoji controls | Send button is a paper-plane, emoji button visible; emoji panel anchored above composer | Manual-pending | |
+| 54 | Toggle emoji twice / press Esc / click a chat | Panel closes on toggle, Esc and outside click | Manual-pending | |
+| 55 | Inspect scrollbars in feed and sidebar | 8 px themed thumb `#2b3a4a`, accent on hover, transparent track | Manual-pending | |
+| 56 | Receive messages from a second account | Window title `(N) tg-rs` and red taskbar circle capped at `9+` match real unread | Manual-pending | |
+| 57 | **Owner only:** send / edit / delete / reply / forward | All mutations work against the live account and match tdesktop | Manual-pending | |
+
 ## Baseline supplied by the owner (fill in the morning)
 
 | Metric | Our client | Telegram Desktop |

@@ -1,7 +1,11 @@
-//! Auto-growing message composer with reply/edit banners and an emoji panel.
+//! Auto-growing composer with tdesktop controls and an anchored emoji panel.
+//!
+//! The emoji button toggles a panel just above the composer; Esc or a second
+//! click closes it. Enter sends, Shift+Enter inserts a newline, and reply/edit
+//! banners carry the target name and a snippet.
 
-use iced::widget::{button, column, container, row, svg, text, text_input, Column};
-use iced::{Element, Fill, Length};
+use iced::widget::{button, container, row, svg, text, text_input, Column};
+use iced::{Element, Length};
 use tg_app::emoji::{self, Category};
 use tg_app::state::State;
 use tg_app::UserAction;
@@ -21,21 +25,33 @@ pub fn view<'a>(state: &'a State) -> Element<'a, Message> {
             reply_to: state.reply_to,
         }))
         .padding(10)
-        .width(Fill);
+        .width(iced::Fill);
 
-    let mut top = column![];
+    let mut top = Column::new();
     if let Some(id) = state.reply_to {
+        let snippet = state
+            .open_messages()
+            .iter()
+            .find(|message| message.id == id)
+            .map(|message| crate::sidebar::ellipsis(&message.text, 40))
+            .unwrap_or_else(|| format!("Message {id}"));
         top = top.push(banner(
             "Replying",
-            &format!("Message {id}"),
+            &snippet,
             &tokens,
             Message::Action(UserAction::CancelReply),
         ));
     }
     if let Some(id) = state.editing {
+        let snippet = state
+            .open_messages()
+            .iter()
+            .find(|message| message.id == id)
+            .map(|message| crate::sidebar::ellipsis(&message.text, 40))
+            .unwrap_or_else(|| format!("Message {id}"));
         top = top.push(banner(
             "Editing",
-            &format!("Message {id}"),
+            &snippet,
             &tokens,
             Message::Action(UserAction::CancelEdit),
         ));
@@ -49,24 +65,15 @@ pub fn view<'a>(state: &'a State) -> Element<'a, Message> {
             .on_press(Message::Action(UserAction::ToggleEmoji))
             .style(ThemeTokens::flat_button(tokens.header_bg, tokens.muted)),
         input,
-        button(
-            svg(icons::handle(if state.draft.is_empty() {
-                "star"
-            } else {
-                "send"
-            }))
-            .width(20)
-            .height(20)
-        )
-        .on_press(Message::Action(if state.draft.is_empty() {
-            UserAction::ToggleEmoji
-        } else {
-            UserAction::Send {
+        button(text("☺").size(20).color(tokens.text))
+            .on_press(Message::Action(UserAction::ToggleEmoji))
+            .style(ThemeTokens::flat_button(tokens.header_bg, tokens.text)),
+        button(svg(icons::handle("send")).width(20).height(20))
+            .on_press(Message::Action(UserAction::Send {
                 text: state.draft.clone(),
                 reply_to: state.reply_to,
-            }
-        }))
-        .style(ThemeTokens::flat_button(tokens.accent, tokens.text)),
+            }))
+            .style(ThemeTokens::flat_button(tokens.accent, tokens.text)),
     ]
     .spacing(6)
     .padding(6);
@@ -89,11 +96,10 @@ fn banner<'a>(
     tokens: &ThemeTokens,
     close: Message,
 ) -> Element<'a, Message> {
-    let label = text(format!("{title} — {detail}"))
-        .size(12)
-        .color(tokens.link);
     row![
-        label,
+        text(format!("{title} — {detail}"))
+            .size(12)
+            .color(tokens.link),
         button(text("✕").size(12).color(tokens.muted))
             .on_press(close)
             .style(ThemeTokens::flat_button(tokens.header_bg, tokens.muted)),
@@ -139,5 +145,20 @@ mod tests {
     fn composer_height_stays_within_bounds() {
         assert_eq!(composer_height(""), 52);
         assert_eq!(composer_height("a\nb\nc\nd\ne\nf\ng\nh"), 160);
+    }
+
+    #[test]
+    fn semantic_icons_are_vendored() {
+        for name in [
+            "send",
+            "paperclip",
+            "search",
+            "map-pin",
+            "archive",
+            "pencil",
+            "x",
+        ] {
+            assert!(icons::path(name).exists(), "missing {name}");
+        }
     }
 }

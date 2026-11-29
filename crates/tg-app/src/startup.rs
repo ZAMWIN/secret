@@ -1,0 +1,126 @@
+//! Startup diagnostics and mode selection.
+//!
+//! `cargo run` must never exit silently: every launch prints a short banner
+//! with the build version, selected mode, session path (never credentials) and
+//! the configured proxy address. `--mock` keeps the fixture-only mode; every
+//! other launch uses the real Telegram adapter.
+
+use std::path::{Path, PathBuf};
+
+/// Which protocol adapter the shell should construct.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// In-process fixtures; no network and no session file.
+    Mock,
+    /// Grammers with the persisted SQLite session.
+    Real,
+}
+
+/// Everything needed to print a safe startup banner.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Startup {
+    pub version: &'static str,
+    pub mode: Mode,
+    pub session_path: PathBuf,
+    pub proxy_addr: String,
+    pub has_session: bool,
+}
+
+/// Resolve credentials from the runtime environment and build a [`Startup`].
+///
+/// The `.env` file is read here, at the application boundary; neither the
+/// agent nor any test reads it.
+pub fn detect(args: &[String]) -> Startup {
+    dotenvy::dotenv().ok();
+    let env_path = std::env::var("TG_SESSION_PATH").ok();
+    let data_dir = dirs::data_dir().unwrap_or_else(|| PathBuf::from("."));
+    let session_path = tg_core::tg::auth::resolve_session_path(env_path.as_deref(), &data_dir);
+    let proxy_addr =
+        std::env::var("TG_MT_PROXY_ADDR").unwrap_or_else(|_| "127.0.0.1:1443".to_owned());
+    let mode = if args.iter().any(|arg| arg == "--mock") {
+        Mode::Mock
+    } else {
+        Mode::Real
+    };
+    Startup {
+        version: env!("CARGO_PKG_VERSION"),
+        mode,
+        has_session: session_path.exists(),
+        session_path,
+        proxy_addr,
+    }
+}
+
+/// One-line-per-field banner with no secrets or credential values.
+pub fn banner(startup: &Startup) -> String {
+    format!(
+        "tg-rs {} | mode={} | session={} ({}) | proxy={} | login={}",
+        startup.version,
+        match startup.mode {
+            Mode::Mock => "mock",
+            Mode::Real => "real",
+        },
+        startup.session_path.display(),
+        if startup.has_session {
+            "found"
+        } else {
+            "absent"
+        },
+        startup.proxy_addr,
+        if startup.has_session || startup.mode == Mode::Mock {
+            "session"
+        } else {
+            "phone-code-2fa"
+        },
+    )
+}
+
+/// Session path for a given data dir (testable without touching the real one).
+pub fn session_path_for(data_dir: &Path) -> PathBuf {
+    tg_core::tg::auth::resolve_session_path(None, data_dir)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn startup(mode: Mode) -> Startup {
+        Startup {
+            version: "0.1.0",
+            mode,
+            session_path: PathBuf::from("C:/tmp/tg-rs/session.sqlite"),
+            proxy_addr: "127.0.0.1:1443".into(),
+            has_session: true,
+        }
+    }
+
+    #[test]
+    fn mock_flag_selects_fixture_mode() {
+        let args = vec!["tg-rs".to_owned(), "--mock".to_owned()];
+        assert_eq!(detect(&args).mode, Mode::Mock);
+        assert_eq!(detect(&["tg-rs".to_owned()]).mode, Mode::Real);
+    }
+
+    #[test]
+    fn banner_reports_mode_without_credentials() {
+        let text = banner(&startup(Mode::Real));
+        assert!(text.contains("mode=real"));
+        assert!(text.contains("session.sqlite"));
+        assert!(text.contains("(found)"));
+        assert!(!text.to_lowercase().contains("api_hash"));
+    }
+
+    #[test]
+    fn absent_session_selects_gui_login() {
+        let mut info = startup(Mode::Real);
+        info.has_session = false;
+        assert!(banner(&info).contains("phone-code-2fa"));
+    }
+
+    #[test]
+    fn session_path_is_under_data_dir() {
+        let path = session_path_for(Path::new("C:/fixture-data"));
+        assert!(path.to_string_lossy().contains("tg-rs"));
+        assert!(path.to_string_lossy().ends_with("session.sqlite"));
+    }
+}

@@ -3,16 +3,20 @@
 //! This module wires the Tokio worker (ADR 0005) to the shell. It is the only
 //! place that owns an action sender; views never touch a channel directly.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use iced::futures::channel::mpsc as future_mpsc;
 use iced::futures::{SinkExt, Stream};
 use iced::widget::{button, column, container, row, text, text_input};
 use iced::{keyboard, time, Element, Fill, Subscription, Task};
-use tg_app::delta::{Delta, LoginStep};
+use tg_app::delta::{Delta, LoginStep, Status};
 use tg_app::layout_config::LayoutConfig;
 use tg_app::mock::MockTg;
 use tg_app::persist::{self, Preferences};
+use tg_app::real::RealTg;
+use tg_app::startup::{self, Mode};
 use tg_app::state::State;
 use tg_app::{UserAction, Worker};
 use tokio::sync::mpsc;
@@ -44,12 +48,22 @@ pub struct App {
     pub menu: Option<ContextTarget>,
     /// Last visible short status.
     pub notice: String,
+    /// Which adapter is active, used by the window title.
+    pub mode: Mode,
+    /// Per-chat drafts restored from disk.
+    pub drafts: BTreeMap<i64, String>,
+    /// Whether the in-chat search panel is open.
+    pub search_open: bool,
 }
 
 impl Default for App {
     fn default() -> Self {
         let config_path = persist::data_dir().join("config.toml");
+        let args: Vec<String> = std::env::args().collect();
         Self {
+            mode: startup::detect(&args).mode,
+            drafts: persist::load_drafts(),
+            search_open: false,
             state: State::new(),
             actions: None,
             config: LayoutConfig::load(&config_path),
@@ -68,34 +82,68 @@ pub fn new() -> App {
     App::default()
 }
 
+impl App {
+    fn emoji_close(&mut self) {
+        self.state.emoji_open = false;
+    }
+}
+
+/// Persist the active draft off the UI thread.
+fn save_draft(app: &mut App) -> Task<Message> {
+    if let Some(id) = app.state.selected {
+        app.drafts.insert(id, app.state.draft.clone());
+    }
+    let drafts = app.drafts.clone();
+    Task::perform(
+        async move {
+            let _ = tokio::task::spawn_blocking(move || persist::save_drafts(&drafts)).await;
+        },
+        |_| Message::Tick,
+    )
+}
+
 /// Handle one UI message.
 pub fn update(app: &mut App, message: Message) -> Task<Message> {
     match message {
         Message::Ready(sender) => {
             app.actions = Some(sender);
-            send(app, UserAction::Bootstrap);
             Task::none()
         }
         Message::Delta(delta) => {
             refresh_cache(app, &delta);
             if let Delta::Toast(text) = &delta {
                 app.notice = text.clone();
+                eprintln!("tg-rs: {text}");
+            }
+            if let Delta::Unread(total) = &delta {
+                crate::taskbar::set_overlay(*total);
+            }
+            if let Delta::Selected(Some(id)) = &delta {
+                let draft = app.drafts.get(id).cloned().unwrap_or_default();
+                app.state.apply(Delta::Draft(draft));
             }
             app.state.apply(delta);
             Task::none()
         }
         Message::Action(action) => {
-            if matches!(action, UserAction::Send { .. }) {
+            let mut task = Task::none();
+            if let UserAction::Send { .. } = &action {
+                task = save_draft(app);
                 app.state.apply(Delta::Draft(String::new()));
                 app.state.apply(Delta::Reply(None));
             }
+            if matches!(action, UserAction::SelectChat(_)) {
+                app.emoji_close();
+                app.search_open = false;
+            }
             send(app, action);
-            Task::none()
+            task
         }
         Message::ComposerInput(text) => {
             app.state.apply(Delta::Draft(text));
+            let task = save_draft(app);
             send(app, UserAction::SetTyping);
-            Task::none()
+            task
         }
         Message::SearchInput(query) => {
             app.state.apply(Delta::Query(query));
@@ -142,6 +190,13 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
         }
         Message::CloseMenu => {
             app.menu = None;
+            app.emoji_close();
+            app.search_open = false;
+            Task::none()
+        }
+        Message::ToggleSearch => {
+            app.search_open = !app.search_open;
+            app.emoji_close();
             Task::none()
         }
         Message::ScrollBottom => {
@@ -165,7 +220,13 @@ fn send(app: &App, action: UserAction) {
 }
 
 fn refresh_cache(app: &mut App, delta: &Delta) {
-    let width = 480u32;
+    let width = app
+        .preferences
+        .window
+        .width
+        .saturating_sub(u32::from(app.config.rail_width))
+        .saturating_sub(u32::from(app.config.sidebar_width))
+        .max(480);
     let scale = app.preferences.font_percent;
     match delta {
         Delta::Messages { messages, .. } => {
@@ -184,12 +245,16 @@ fn key_event(app: &mut App, event: keyboard::Event) -> Task<Message> {
     };
     if matches!(key, keyboard::Key::Named(keyboard::key::Named::Escape)) {
         app.menu = None;
+        app.emoji_close();
+        app.search_open = false;
         send(app, UserAction::CancelReply);
         return Task::none();
     }
     if modifiers.control()
         && matches!(key, keyboard::Key::Character(ref name) if name.eq_ignore_ascii_case("f"))
     {
+        app.search_open = true;
+        app.emoji_close();
         return Task::none();
     }
     if matches!(key, keyboard::Key::Named(keyboard::key::Named::ArrowUp))
@@ -207,11 +272,18 @@ pub fn view(app: &App) -> Element<'_, Message> {
     }
     let tokens = ThemeTokens::default();
     let header = header(app, &tokens);
+    let chat_width = app
+        .preferences
+        .window
+        .width
+        .saturating_sub(u32::from(app.config.rail_width))
+        .saturating_sub(u32::from(app.config.sidebar_width))
+        .max(480);
     let center = match app.state.selected {
         Some(_) => feed::view(
             &app.state,
             &app.cache,
-            480,
+            chat_width,
             app.preferences.font_percent,
             app.scroll.0,
             app.scroll.1,
@@ -225,12 +297,17 @@ pub fn view(app: &App) -> Element<'_, Message> {
         .center_y(Fill)
         .into(),
     };
-    let chat = column![
-        header,
-        container(center).height(Fill),
-        menu(app, &tokens),
-        composer::view(&app.state),
-    ];
+    let mut chat = column![header];
+    if !matches!(app.state.status, Status::Online) {
+        chat = chat.push(status_banner(app, &tokens));
+    }
+    if app.search_open {
+        chat = chat.push(search_panel(app, &tokens));
+    }
+    chat = chat
+        .push(container(center).height(Fill))
+        .push(menu(app, &tokens))
+        .push(composer::view(&app.state));
     container(row![
         rail::view(&app.state, &app.config),
         sidebar::view(&app.state, &app.config),
@@ -242,6 +319,39 @@ pub fn view(app: &App) -> Element<'_, Message> {
     .width(Fill)
     .height(Fill)
     .style(Tokens::panel(tokens.window_bg))
+    .into()
+}
+
+fn status_banner<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message> {
+    let label = match &app.state.status {
+        Status::Error(text) => format!("Offline: {text}"),
+        Status::Offline => "Offline — retrying".to_owned(),
+        Status::Connecting => "Connecting…".to_owned(),
+        Status::Online => String::new(),
+    };
+    row![
+        text(crate::sidebar::ellipsis(&label, 90))
+            .size(12)
+            .color(tokens.danger),
+        button(text("Retry").size(12).color(tokens.text))
+            .on_press(Message::Action(UserAction::Bootstrap))
+            .style(Tokens::flat_button(tokens.header_bg, tokens.text)),
+    ]
+    .padding([4, 10])
+    .into()
+}
+
+fn search_panel<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message> {
+    row![
+        text_input("Search in chat", &app.state.query)
+            .on_input(Message::SearchInput)
+            .width(Fill),
+        button(text("✕").size(12).color(tokens.muted))
+            .on_press(Message::ToggleSearch)
+            .style(Tokens::flat_button(tokens.header_bg, tokens.muted)),
+    ]
+    .padding([4, 10])
+    .spacing(6)
     .into()
 }
 
@@ -287,8 +397,8 @@ fn header<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message> {
     .spacing(10)
     .padding([0, 12]);
     bar = bar.push(
-        button(text("Search").size(12).color(tokens.muted))
-            .on_press(Message::Action(UserAction::SetQuery(String::new())))
+        button(crate::icons::icon("search", 20))
+            .on_press(Message::ToggleSearch)
             .style(Tokens::flat_button(tokens.header_bg, tokens.muted)),
     );
     bar = bar.push(
@@ -406,19 +516,89 @@ pub fn subscription(_app: &App) -> Subscription<Message> {
     ])
 }
 
+async fn forward_deltas(
+    mut deltas: mpsc::UnboundedReceiver<Delta>,
+    output: &mut future_mpsc::Sender<Message>,
+) {
+    while let Some(delta) = deltas.recv().await {
+        let _ = output.send(Message::Delta(delta)).await;
+    }
+}
+
 fn worker_stream() -> impl Stream<Item = Message> {
     iced::stream::channel(64, async |mut output| {
+        let args: Vec<String> = std::env::args().collect();
+        let info = startup::detect(&args);
         let (action_tx, action_rx) = mpsc::unbounded_channel();
-        let (delta_tx, mut delta_rx) = mpsc::unbounded_channel();
+        let (delta_tx, delta_rx) = mpsc::unbounded_channel();
+        let api_id = std::env::var("TG_API_ID")
+            .ok()
+            .and_then(|value| value.parse::<i32>().ok());
+        let api_hash = std::env::var("TG_API_HASH")
+            .ok()
+            .filter(|value| !value.is_empty());
+
+        if info.mode == Mode::Real {
+            if let (Some(id), Some(hash)) = (api_id, api_hash) {
+                match RealTg::connect(id, &hash, &info.session_path).await {
+                    Ok(real) => {
+                        let live = real.subscribe();
+                        let mut worker = Worker::new(real, live, action_rx, delta_tx);
+                        let _ = output.send(Message::Ready(Arc::new(action_tx))).await;
+                        let _ = output.send(Message::Action(UserAction::Bootstrap)).await;
+                        tokio::spawn(async move {
+                            worker.run().await;
+                        });
+                        forward_deltas(delta_rx, &mut output).await;
+                        return;
+                    }
+                    Err(error) => {
+                        let _ = output.send(Message::Ready(Arc::new(action_tx))).await;
+                        let _ = output
+                            .send(Message::Delta(Delta::Status(Status::Error(format!(
+                                "Connection failed: {error}; retry from the header"
+                            )))))
+                            .await;
+                        let _ = output
+                            .send(Message::Delta(Delta::Login(LoginStep::Failed(
+                                error.to_string(),
+                            ))))
+                            .await;
+                        // Stay alive with the offline fixture so the banner
+                        // and retry controls remain usable; no mutations reach
+                        // Telegram in this state.
+                        let mock = MockTg::new();
+                        let mut worker =
+                            Worker::new(mock.clone(), mock.subscribe(), action_rx, delta_tx);
+                        tokio::spawn(async move {
+                            worker.run().await;
+                        });
+                        forward_deltas(delta_rx, &mut output).await;
+                        return;
+                    }
+                }
+            }
+            let _ = output.send(Message::Ready(Arc::new(action_tx))).await;
+            let _ = output
+                .send(Message::Delta(Delta::Status(Status::Error(
+                    "TG_API_ID / TG_API_HASH are missing; set them in .env".into(),
+                ))))
+                .await;
+            let _ = output
+                .send(Message::Delta(Delta::Login(LoginStep::Phone)))
+                .await;
+            forward_deltas(delta_rx, &mut output).await;
+            return;
+        }
+
         let mock = MockTg::new();
         let mut worker = Worker::new(mock.clone(), mock.subscribe(), action_rx, delta_tx);
         let _ = output.send(Message::Ready(Arc::new(action_tx))).await;
+        let _ = output.send(Message::Action(UserAction::Bootstrap)).await;
         tokio::spawn(async move {
             worker.run().await;
         });
-        while let Some(delta) = delta_rx.recv().await {
-            let _ = output.send(Message::Delta(delta)).await;
-        }
+        forward_deltas(delta_rx, &mut output).await;
     })
 }
 
@@ -450,16 +630,26 @@ pub fn run() -> iced::Result {
         }
         return Ok(());
     }
-    let title = if std::env::args().any(|arg| arg == "--login") {
-        "tg-rs (Sign in)".to_owned()
-    } else {
-        "tg-rs (Mock)".to_owned()
-    };
+    let args: Vec<String> = std::env::args().collect();
+    let info = startup::detect(&args);
+    println!("{}", startup::banner(&info));
+    let mode = info.mode;
     iced::application(new, update, view)
         .subscription(subscription)
         .theme(theme)
         .window(window_settings(&new()))
-        .title(move |_app: &App| title.clone())
+        .title(move |app: &App| {
+            let unread = app.state.unread_total;
+            let base = if unread == 0 {
+                "tg-rs".to_owned()
+            } else {
+                format!("({unread}) tg-rs")
+            };
+            match mode {
+                Mode::Mock => format!("{base} (Mock)"),
+                Mode::Real => base,
+            }
+        })
         .run()
 }
 

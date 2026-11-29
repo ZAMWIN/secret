@@ -71,6 +71,18 @@ impl<C: TgClient> Worker<C> {
         let _ = self.out.send(delta);
     }
 
+    /// Publish the inbox total used by the title and taskbar overlay.
+    fn publish_unread(&mut self) {
+        let total: u32 = self
+            .state
+            .chats
+            .iter()
+            .filter(|chat| !chat.archived)
+            .map(|chat| chat.unread)
+            .sum();
+        self.apply(Delta::Unread(total));
+    }
+
     async fn handle(&mut self, action: UserAction) {
         match action {
             UserAction::Bootstrap => self.bootstrap().await,
@@ -234,6 +246,11 @@ impl<C: TgClient> Worker<C> {
         match self.client.chats().await {
             Ok(chats) => {
                 self.apply(Delta::Chats(chats.into_iter().take(DIALOG_CAP).collect()));
+                self.publish_unread();
+                self.apply(Delta::Toast(format!(
+                    "Loaded {} dialogs",
+                    self.state.chats.len()
+                )));
             }
             Err(error) => self.apply(Delta::Status(Status::Error(error.to_string()))),
         }
@@ -350,6 +367,7 @@ impl<C: TgClient> Worker<C> {
                     found.preview = Preview::Text(message.text);
                     found.date = message.date;
                     self.apply(Delta::ChatUpsert(found));
+                    self.publish_unread();
                 }
             }
             LiveEvent::Edited(message) => self.apply(Delta::MessageUpsert(message)),

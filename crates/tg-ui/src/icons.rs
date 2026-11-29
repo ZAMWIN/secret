@@ -22,6 +22,13 @@ pub fn handle(name: &str) -> svg::Handle {
     svg::Handle::from_path(path(name))
 }
 
+/// Sized SVG element from a semantic icon name.
+pub fn icon(name: &str, size: u16) -> iced::widget::Svg<'_> {
+    svg(handle(name))
+        .width(u32::from(size))
+        .height(u32::from(size))
+}
+
 /// Outline when inactive, filled when active.
 pub fn stateful(name: &str, active: bool) -> svg::Handle {
     if active {

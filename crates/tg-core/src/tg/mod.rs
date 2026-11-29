@@ -13,7 +13,7 @@ pub mod transport;
 pub mod updates;
 
 pub use grammers_client::client::DialogIter;
-pub use grammers_client::session::types::PeerId;
+pub use grammers_client::session::types::{PeerId, PeerRef};
 pub use grammers_client::Client;
 
 pub use auth_session::{AuthSession, AuthStep};
