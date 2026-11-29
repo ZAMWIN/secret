@@ -143,3 +143,6 @@ by offline tests.
 - The taskbar overlay uses the foreground window when it belongs to this
   process; an unobtrusive fallback is the `(N) tg-rs` title.
 - Visual parity and all live mutations remain Manual-pending for the owner.
+- `--mem-report` still runs on synthetic fixtures; real-data RSS/startup
+  numbers are Manual-pending because the upstream proxy refused the read-only
+  session in this environment.
