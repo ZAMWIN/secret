@@ -29,15 +29,36 @@ the owner's live verification is in [MANUAL_TESTS.md](MANUAL_TESTS.md).
 - `gitleaks protect --staged` per commit and `gitleaks git .` at delivery
 - Hidden layout harness: `tests/layout_core_harness.rs`
 
-Counts and hashes are filled in by the final stage when the gates have run on
-the complete tree. All live/visual behavior is **Manual-pending**.
+Final commit `29b9587` passed all five gates on the complete workspace:
+`cargo fmt --all -- --check`, strict `cargo clippy --all-targets --all-features
+-- -D warnings`, and `cargo test --all` with **130 passing tests** (10
+layout-core, 72 tg-core, 22 tg-app, 12 tg-ui lib + 1 tg-ui binary, 10 hidden
+layout harness, 2 Iced smoke, 1 root binary; 0 doc tests). Staged
+`gitleaks protect --staged` and the full `gitleaks git .` history scan are
+clean. `tg-rs --mock` stayed alive for 12 seconds without a panic.
+
+All live/visual behavior is **Manual-pending**.
 
 ## Performance
 
 Budgets: idle RSS ≤150 MiB, after 10k messages ≤250 MiB, warm start ≤2 s,
-worst scroll frame ≤50 ms. The offline `--mem-report` workload and its
-before/after table are recorded here once S11 is complete. The owner fills the
-Telegram Desktop baseline columns in `MANUAL_TESTS.md`.
+worst scroll frame ≤50 ms. The offline `--mem-report` workload ingests 1,000
+dialogs and 10,000 messages into `tg-app::State` and times a bounded wrap
+scroll simulation without opening a window or a Telegram client.
+
+| Metric | Target | Measured (`29b9587`) |
+| --- | ---: | ---: |
+| Startup to fixtures | ≤2,000 ms | 4 ms |
+| Idle working set | ≤150 MiB | 8.91 MiB |
+| Loaded working set (10k/1k) | ≤250 MiB | 12.25 MiB |
+| Scroll total, 10k rows | — | 23 ms |
+| Worst 100-row batch | ≤50 ms | 0 ms |
+| Retained rows / dialogs | 500 / 1,000 steady state | 10,000 / 1,000 in the stress fixture |
+
+The stress fixture intentionally retains all 10,000 rows; the steady-state
+history cap of 500 rows per chat is exercised by the app tests. These are
+headless numbers: native wgpu/tiny-skia timings and the Telegram Desktop
+baseline columns in `MANUAL_TESTS.md` are filled in by the owner.
 
 ## Toolchain adaptations
 
