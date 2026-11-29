@@ -34,6 +34,8 @@ impl CipherStream {
         material.extend_from_slice(&prekey_and_iv[..32]);
         material.extend_from_slice(secret);
         let key = Sha256::digest(material);
+        // INVARIANT: callers pass the 48-byte handshake init (32-byte prekey +
+        // 16-byte IV), so this slice is always exactly 16 bytes.
         let iv: [u8; 16] = prekey_and_iv[32..48]
             .try_into()
             .expect("prekey and iv are 48 bytes");
@@ -119,6 +121,8 @@ fn looks_like_probe(init: &[u8; INIT_LEN]) -> bool {
         b"\xdd\xdd\xdd\xdd",
         b"\x16\x03\x01\x02",
     ];
+    // INVARIANT: `init` is the fixed-size handshake buffer, so the first four
+    // bytes always convert to a `[u8; 4]`.
     let head: &[u8; 4] = init[..4].try_into().expect("four bytes");
     PREFIXES.iter().any(|prefix| prefix == &head)
 }
