@@ -24,6 +24,10 @@ pub struct Startup {
     pub session_path: PathBuf,
     pub proxy_addr: String,
     pub has_session: bool,
+    /// Whether a SOCKS5 proxy URL is configured (value never printed).
+    pub has_proxy_url: bool,
+    /// Whether an MTProto bridge secret is configured (value never printed).
+    pub has_bridge_secret: bool,
 }
 
 /// Resolve credentials from the runtime environment and build a [`Startup`].
@@ -46,6 +50,9 @@ pub fn detect(args: &[String]) -> Startup {
         version: env!("CARGO_PKG_VERSION"),
         mode,
         has_session: session_path.exists(),
+        has_proxy_url: std::env::var("TG_PROXY_URL").is_ok_and(|value| !value.trim().is_empty()),
+        has_bridge_secret: std::env::var("TG_MT_PROXY_SECRET")
+            .is_ok_and(|value| !value.trim().is_empty()),
         session_path,
         proxy_addr,
     }
@@ -53,6 +60,16 @@ pub fn detect(args: &[String]) -> Startup {
 
 /// One-line-per-field banner with no secrets or credential values.
 pub fn banner(startup: &Startup) -> String {
+    let proxy = format!(
+        "{} (proxy_url={}, bridge={})",
+        startup.proxy_addr,
+        if startup.has_proxy_url { "on" } else { "off" },
+        if startup.has_bridge_secret {
+            "on"
+        } else {
+            "off"
+        },
+    );
     format!(
         "tg-rs {} | mode={} | session={} ({}) | proxy={} | login={}",
         startup.version,
@@ -66,7 +83,7 @@ pub fn banner(startup: &Startup) -> String {
         } else {
             "absent"
         },
-        startup.proxy_addr,
+        proxy,
         if startup.has_session || startup.mode == Mode::Mock {
             "session"
         } else {
@@ -91,6 +108,8 @@ mod tests {
             session_path: PathBuf::from("C:/tmp/tg-rs/session.sqlite"),
             proxy_addr: "127.0.0.1:1443".into(),
             has_session: true,
+            has_proxy_url: true,
+            has_bridge_secret: true,
         }
     }
 

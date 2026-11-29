@@ -85,3 +85,61 @@ baseline columns in `MANUAL_TESTS.md` are filled in by the owner.
   with server results.
 - PGO and the interactive telemetry infographic are omitted cleanly because
   `llvm-profdata` is unavailable; `PROGRESS.md` is the primary ledger.
+
+## Fix-pass addendum (2026-11-30)
+
+Closed from the owner's screenshots: W1 (silent exit) and V1–V12. The Iced
+shell now picks its adapter from the command line: `--mock` keeps fixtures;
+every other launch loads the SQLite session, starts the SOCKS5→obfuscated2
+bridge, connects grammers and shows a startup banner (version, mode, session
+path, proxy address and boolean flags only — never credential values). A
+missing session or credentials opens the GUI login / offline banner instead of
+exiting.
+
+`tg-app::real::RealTg` implements the full app `TgClient` contract over
+`tg-core`: GUI login with grammers SRP, paged dialogs, history by `offset_id`,
+nonce sends reconciled by `UpdateMessageID`, edit/delete/read/pin/archive/
+typing/search/profile/logout, plus a live TL→app event bridge with UI actions
+prioritised over live events. `TG_READ_ONLY=1` disables every mutating call and
+was used by the agent for verification; no send/edit/delete/read/logout was
+issued by the agent.
+
+Visual fixes: now-relative fixture dates and local day labels (no
+`01.01.70`); shrink-to-fit bubbles through `layout-core::bubble_width` with
+right/left alignment, 2/8 px grouping, 4 px tails and 34 px group avatars;
+68 px sidebar rows with 48 px avatars and one-line ellipsis; the same row for
+Archived; a single 56 px header with an icon search panel; semantic runeicons
+with pale strokes; 8 px themed scrollbars; an anchored, closable emoji panel;
+per-chat persisted drafts; `(N)` title and a Windows taskbar overlay capped at
+`9+`.
+
+### Read-only live verification (what was actually observed)
+
+`TG_READ_ONLY=1 cargo run` (target on the `D:` working disk) printed:
+
+```
+tg-rs 0.1.0 | mode=real | session=<data_dir>/tg-rs/session.sqlite (found) |
+proxy=127.0.0.1:1443 (proxy_url=on, bridge=on) | login=session
+tg-rs: status: Connection failed: open telegram session: check authorization:
+request error: read 0 bytes; retry from the header
+```
+
+The process stayed alive (no silent exit), the banner and retry banner were
+visible, the local bridge bound `127.0.0.1:1081`, and debug logs confirmed
+`selected MTProxy DC destination=149.154.167.41:443 dc=2`. The already-running
+upstream `127.0.0.1:1443` closed the connection, so **no real dialog list could
+be loaded in this environment**. No Telegram mutation was attempted. The owner
+must confirm real dialogs/history in the daytime smoke (`MANUAL_TESTS.md`
+items 41–57) with their working proxy. This is an environment limitation, not
+a code stub; the full adapter and read-only guard are implemented and covered
+by offline tests.
+
+### Remaining limitations
+
+- Pixel-exact bubble heights still need a native renderer pass; the cache uses
+  wrapped line counts with overscan.
+- Spoiler/blockquote remain plain spans; animated stickers show a placeholder;
+  colour emoji rely on the Windows system font fallback.
+- The taskbar overlay uses the foreground window when it belongs to this
+  process; an unobtrusive fallback is the `(N) tg-rs` title.
+- Visual parity and all live mutations remain Manual-pending for the owner.

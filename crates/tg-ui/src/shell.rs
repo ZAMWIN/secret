@@ -115,6 +115,12 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
                 app.notice = text.clone();
                 eprintln!("tg-rs: {text}");
             }
+            if let Delta::Status(Status::Error(text)) = &delta {
+                eprintln!("tg-rs: status: {text}");
+            }
+            if let Delta::Login(LoginStep::Failed(text)) = &delta {
+                eprintln!("tg-rs: login: {text}");
+            }
             if let Delta::Unread(total) = &delta {
                 crate::taskbar::set_overlay(*total);
             }
@@ -556,13 +562,13 @@ fn worker_stream() -> impl Stream<Item = Message> {
                         let _ = output.send(Message::Ready(Arc::new(action_tx))).await;
                         let _ = output
                             .send(Message::Delta(Delta::Status(Status::Error(format!(
-                                "Connection failed: {error}; retry from the header"
+                                "Connection failed: {error:#}; retry from the header"
                             )))))
                             .await;
                         let _ = output
-                            .send(Message::Delta(Delta::Login(LoginStep::Failed(
-                                error.to_string(),
-                            ))))
+                            .send(Message::Delta(Delta::Login(LoginStep::Failed(format!(
+                                "{error:#}"
+                            )))))
                             .await;
                         // Stay alive with the offline fixture so the banner
                         // and retry controls remain usable; no mutations reach
@@ -630,6 +636,11 @@ pub fn run() -> iced::Result {
         }
         return Ok(());
     }
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn".into()),
+        )
+        .try_init();
     let args: Vec<String> = std::env::args().collect();
     let info = startup::detect(&args);
     println!("{}", startup::banner(&info));
