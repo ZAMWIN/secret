@@ -70,6 +70,7 @@ impl State {
             Delta::Chats(chats) => {
                 self.chats = chats;
                 Self::sort(&mut self.chats);
+                self.refresh_folders();
             }
             Delta::ChatUpsert(chat) => {
                 if let Some(old) = self.chats.iter_mut().find(|c| c.id == chat.id) {
@@ -78,8 +79,12 @@ impl State {
                     self.chats.push(chat);
                 }
                 Self::sort(&mut self.chats);
+                self.refresh_folders();
             }
-            Delta::ChatRemoved(id) => self.chats.retain(|c| c.id != id),
+            Delta::ChatRemoved(id) => {
+                self.chats.retain(|chat| chat.id != id);
+                self.refresh_folders();
+            }
             Delta::Messages {
                 chat_id,
                 messages,
@@ -119,7 +124,10 @@ impl State {
                 }
             }
             Delta::Selected(id) => self.selected = id,
-            Delta::Folders(folders) => self.folders = folders,
+            Delta::Folders(folders) => {
+                self.folders = folders;
+                self.refresh_folders();
+            }
             Delta::ActiveFolder(id) => self.active_folder = id,
             Delta::Search(hits) => self.search = hits,
             Delta::Query(query) => self.query = query,
@@ -153,9 +161,31 @@ impl State {
             .filter(|chat| match self.active_folder {
                 1 => chat.archived,
                 0 => !chat.archived,
-                folder => chat.folders.contains(&folder) && !chat.archived,
+                folder => chat.folders.contains(&folder),
             })
             .filter(move |chat| query.is_empty() || chat.title.to_lowercase().contains(&query))
+    }
+
+    fn refresh_folders(&mut self) {
+        for chat in &mut self.chats {
+            chat.folders.clear();
+            if !chat.archived {
+                chat.folders.push(0);
+            }
+            for folder in self.folders.iter().filter(|folder| folder.id > 1) {
+                if matches_folder(chat, folder) {
+                    chat.folders.push(folder.id);
+                }
+            }
+        }
+        for folder in self.folders.iter_mut().filter(|folder| folder.id > 1) {
+            folder.unread = self
+                .chats
+                .iter()
+                .filter(|chat| chat.folders.contains(&folder.id))
+                .map(|chat| chat.unread)
+                .fold(0, u32::saturating_add);
+        }
     }
 
     /// Open messages for the selected chat.
@@ -169,6 +199,32 @@ impl State {
     fn sort(chats: &mut [Chat]) {
         chats.sort_by(|a, b| b.pinned.cmp(&a.pinned).then_with(|| b.date.cmp(&a.date)));
     }
+}
+
+fn matches_folder(chat: &Chat, folder: &Folder) -> bool {
+    if folder.exclude_peers.contains(&chat.id)
+        || (folder.exclude_archived && chat.archived)
+        || (folder.exclude_muted && chat.muted)
+        || (folder.exclude_read && chat.unread == 0 && !chat.unread_mark)
+    {
+        return false;
+    }
+    if !folder.include_peers.is_empty() {
+        return folder.include_peers.contains(&chat.id);
+    }
+    let has_categories =
+        folder.contacts || folder.non_contacts || folder.bots || folder.groups || folder.broadcasts;
+    if !has_categories {
+        return true;
+    }
+    (folder.contacts && chat.is_contact)
+        || (folder.non_contacts
+            && !chat.is_contact
+            && !chat.is_bot
+            && chat.kind == crate::model::ChatKind::Private)
+        || (folder.bots && chat.is_bot)
+        || (folder.groups && chat.kind == crate::model::ChatKind::Group)
+        || (folder.broadcasts && chat.kind == crate::model::ChatKind::Channel)
 }
 
 fn message_order(message: &Message) -> (bool, i64, MsgId) {
@@ -189,6 +245,8 @@ mod tests {
             id,
             title: format!("Chat {id}"),
             kind: ChatKind::Private,
+            is_contact: false,
+            is_bot: false,
             initials: "C".into(),
             color: 0,
             preview: Preview::Empty,
@@ -197,6 +255,7 @@ mod tests {
             pinned,
             muted: false,
             archived: false,
+            unread_mark: false,
             online: false,
             draft: String::new(),
             folders: vec![0],
@@ -232,6 +291,124 @@ mod tests {
         assert_eq!(state.visible_chats()[0].id, 2);
         state.apply(Delta::ActiveFolder(1));
         assert!(state.visible_chats().is_empty());
+    }
+
+    #[test]
+    fn custom_folder_includes_explicit_peers_and_exclusions_override() {
+        let mut state = State::new();
+        state.apply(Delta::Chats(vec![
+            chat(1, 1, false),
+            chat(2, 2, false),
+            chat(3, 3, false),
+        ]));
+        state.apply(Delta::Folders(vec![Folder {
+            id: 2,
+            include_peers: vec![1, 2],
+            exclude_peers: vec![2],
+            contacts: true,
+            ..Folder::default()
+        }]));
+        state.apply(Delta::ActiveFolder(2));
+        assert_eq!(
+            state
+                .visible_chats()
+                .iter()
+                .map(|chat| chat.id)
+                .collect::<Vec<_>>(),
+            vec![1]
+        );
+        state.apply(Delta::ChatRemoved(1));
+        assert_eq!(
+            state
+                .folders
+                .iter()
+                .find(|folder| folder.id == 2)
+                .map(|folder| folder.unread),
+            Some(0)
+        );
+    }
+
+    #[test]
+    fn custom_folder_category_flags_and_empty_category_set_are_supported() {
+        let mut contact = chat(1, 1, false);
+        contact.is_contact = true;
+        contact.unread = 1;
+        let mut bot = chat(2, 2, false);
+        bot.is_bot = true;
+        bot.unread = 2;
+        let group = Chat {
+            id: 3,
+            kind: ChatKind::Group,
+            ..chat(3, 3, false)
+        };
+        let mut archived = chat(4, 4, false);
+        archived.archived = true;
+        archived.unread = 2;
+        let mut non_contact = chat(5, 5, false);
+        non_contact.muted = true;
+        let channel = Chat {
+            id: 6,
+            kind: ChatKind::Channel,
+            ..chat(6, 6, false)
+        };
+        let mut unread_mark = chat(7, 7, false);
+        unread_mark.unread_mark = true;
+        let mut state = State::new();
+        state.apply(Delta::Chats(vec![
+            contact,
+            bot,
+            group,
+            archived,
+            non_contact,
+            channel,
+            unread_mark,
+        ]));
+        state.apply(Delta::Folders(vec![
+            Folder {
+                id: 2,
+                contacts: true,
+                non_contacts: true,
+                bots: true,
+                groups: true,
+                broadcasts: true,
+                exclude_archived: true,
+                exclude_muted: true,
+                ..Folder::default()
+            },
+            Folder {
+                id: 3,
+                exclude_peers: vec![2],
+                exclude_read: true,
+                exclude_muted: true,
+                ..Folder::default()
+            },
+        ]));
+        state.apply(Delta::ActiveFolder(2));
+        assert_eq!(
+            state
+                .visible_chats()
+                .iter()
+                .map(|chat| chat.id)
+                .collect::<Vec<_>>(),
+            vec![7, 6, 3, 2, 1]
+        );
+        assert_eq!(
+            state
+                .folders
+                .iter()
+                .find(|folder| folder.id == 2)
+                .map(|folder| folder.unread),
+            Some(3)
+        );
+        state.apply(Delta::ActiveFolder(3));
+        assert_eq!(
+            state
+                .visible_chats()
+                .iter()
+                .map(|chat| chat.id)
+                .collect::<Vec<_>>(),
+            vec![7, 4, 1]
+        );
     }
 
     #[test]

@@ -110,6 +110,8 @@ pub struct Chat {
     pub id: ChatId,
     pub title: String,
     pub kind: ChatKind,
+    pub is_contact: bool,
+    pub is_bot: bool,
     pub initials: String,
     pub color: u32,
     pub preview: Preview,
@@ -118,6 +120,7 @@ pub struct Chat {
     pub pinned: bool,
     pub muted: bool,
     pub archived: bool,
+    pub unread_mark: bool,
     pub online: bool,
     pub draft: String,
     pub folders: Vec<i64>,
@@ -150,13 +153,23 @@ pub struct Message {
 }
 
 /// A folder in the navigation rail. Id `0` is All, `1` is Archived.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Folder {
     pub id: i64,
     pub title: String,
     pub icon: String,
     pub unread: u32,
     pub archived: bool,
+    pub include_peers: Vec<ChatId>,
+    pub exclude_peers: Vec<ChatId>,
+    pub contacts: bool,
+    pub non_contacts: bool,
+    pub bots: bool,
+    pub groups: bool,
+    pub broadcasts: bool,
+    pub exclude_muted: bool,
+    pub exclude_read: bool,
+    pub exclude_archived: bool,
 }
 
 /// One chat or message search result.

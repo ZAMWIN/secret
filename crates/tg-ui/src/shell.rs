@@ -52,6 +52,7 @@ pub struct App {
     pending_delete: Option<(i64, i64)>,
     /// Last visible short status.
     pub notice: String,
+    notice_since: Option<Instant>,
     /// Which adapter is active, used by the window title.
     pub mode: Mode,
     /// Per-chat drafts restored from disk.
@@ -102,6 +103,7 @@ impl Default for App {
             menu: None,
             pending_delete: None,
             notice: String::new(),
+            notice_since: None,
         }
     }
 }
@@ -200,6 +202,7 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             }
             if let Delta::Toast(text) = &delta {
                 app.notice = text.clone();
+                app.notice_since = Some(Instant::now());
                 eprintln!("tg-rs: {text}");
             }
             if let Delta::Status(Status::Error(text)) = &delta {
@@ -250,6 +253,8 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             }
         }
         Message::Action(action) => {
+            app.notice.clear();
+            app.notice_since = None;
             if let UserAction::Send { chat, text, .. } = &action {
                 if app.state.selected != Some(*chat)
                     || app.state.editing.is_some()
@@ -425,7 +430,16 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             app.sidebar_height = size.height;
             Task::none()
         }
-        Message::Tick => Task::none(),
+        Message::Tick => {
+            if app
+                .notice_since
+                .is_some_and(|since| since.elapsed() >= Duration::from_secs(5))
+            {
+                app.notice.clear();
+                app.notice_since = None;
+            }
+            Task::none()
+        }
     }
 }
 
@@ -448,6 +462,7 @@ fn reset_account(app: &mut App) {
     app.menu = None;
     app.pending_delete = None;
     app.notice.clear();
+    app.notice_since = None;
     app.search_open = false;
     app.sidebar_offset = 0.0;
 }
@@ -531,6 +546,8 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let mut chat = column![header];
     if !matches!(app.state.status, Status::Online) {
         chat = chat.push(status_banner(app, &tokens));
+    } else if !app.notice.is_empty() {
+        chat = chat.push(notice_banner(&app.notice, &tokens));
     }
     if app.search_open {
         chat = chat.push(search_panel(app, &tokens));
@@ -577,6 +594,13 @@ fn status_banner<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message>
     .into()
 }
 
+fn notice_banner<'a>(notice: &'a str, tokens: &ThemeTokens) -> Element<'a, Message> {
+    container(text(notice).size(12).color(tokens.text))
+        .padding([4, 10])
+        .style(Tokens::panel(tokens.header_bg))
+        .into()
+}
+
 fn search_panel<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message> {
     row![
         text_input("Search in chat", &app.state.query)
@@ -598,20 +622,7 @@ fn header<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message> {
         .and_then(|id| app.state.chats.iter().find(|chat| chat.id == id))
         .map(|chat| chat.title.clone())
         .unwrap_or_else(|| "tg-rs".to_owned());
-    let presence = if app.state.typing.is_some() {
-        "typing...".to_owned()
-    } else if app.state.presence.is_some() {
-        app.state.presence.clone().unwrap_or_default()
-    } else if app
-        .state
-        .selected
-        .and_then(|id| app.state.chats.iter().find(|chat| chat.id == id))
-        .is_some_and(|chat| chat.online)
-    {
-        "online".to_owned()
-    } else {
-        app.notice.clone()
-    };
+    let presence = header_presence(app);
     let badge = if app.state.unread_total == 0 {
         String::new()
     } else {
@@ -655,6 +666,23 @@ fn header<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message> {
         .height(u32::from(app.config.header_height))
         .style(Tokens::panel(tokens.header_bg))
         .into()
+}
+
+fn header_presence(app: &App) -> String {
+    if app.state.typing.is_some() {
+        "typing...".to_owned()
+    } else if let Some(presence) = &app.state.presence {
+        presence.clone()
+    } else if app
+        .state
+        .selected
+        .and_then(|id| app.state.chats.iter().find(|chat| chat.id == id))
+        .is_some_and(|chat| chat.online)
+    {
+        "online".to_owned()
+    } else {
+        String::new()
+    }
 }
 
 fn menu<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message> {
@@ -988,6 +1016,13 @@ pub fn run() -> iced::Result {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn informational_notices_do_not_replace_chat_presence() {
+        let mut app = App::default();
+        app.notice = "Loaded 451 dialogs".into();
+        assert!(header_presence(&app).is_empty());
+    }
 
     #[test]
     fn an_expired_session_uses_the_new_workers_phone_prompt() {

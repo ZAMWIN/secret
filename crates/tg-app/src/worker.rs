@@ -324,10 +324,6 @@ impl<C: TgClient> Worker<C> {
         self.apply(Delta::Status(Status::Online));
         self.apply(Delta::Chats(chats.into_iter().take(DIALOG_CAP).collect()));
         self.publish_unread();
-        self.apply(Delta::Toast(format!(
-            "Loaded {} dialogs",
-            self.state.chats.len()
-        )));
         if let Ok(folders) = self.client.folders().await {
             self.apply(Delta::Folders(folders));
         }
@@ -523,6 +519,8 @@ mod tests {
             id: 10,
             title: "Ada".into(),
             kind: crate::model::ChatKind::Private,
+            is_contact: false,
+            is_bot: false,
             initials: "A".into(),
             color: 0x5288c1,
             preview: Preview::Text(String::new()),
@@ -531,6 +529,7 @@ mod tests {
             pinned: false,
             muted: false,
             archived: false,
+            unread_mark: false,
             online: false,
             draft: String::new(),
             folders: vec![0],

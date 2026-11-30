@@ -221,12 +221,15 @@ fn map_chat(info: DialogInfo) -> Chat {
         color: 0x5288c1,
         title,
         kind: map_kind(info.kind),
+        is_contact: info.kind == DialogKind::Contact,
+        is_bot: info.kind == DialogKind::Bot,
         preview: preview_of(&info),
         date: i64::from(info.date_ts),
         unread: u32::try_from(info.unread_count.max(0)).unwrap_or(u32::MAX),
         pinned: info.is_pinned,
         muted: info.muted,
         archived: info.is_archived,
+        unread_mark: info.unread_mark,
         online: false,
         draft: String::new(),
         folders: vec![0],
@@ -274,8 +277,18 @@ fn map_folder(info: FolderInfo) -> Folder {
         id: i64::from(info.id),
         title: info.title,
         icon: "folder".into(),
-        unread: 0,
+        include_peers: info.include_peers.into_iter().map(chat_id).collect(),
+        exclude_peers: info.exclude_peers.into_iter().map(chat_id).collect(),
+        contacts: info.contacts,
+        non_contacts: info.non_contacts,
+        bots: info.bots,
+        groups: info.groups,
+        broadcasts: info.broadcasts,
+        exclude_muted: info.exclude_muted,
+        exclude_read: info.exclude_read,
+        exclude_archived: info.exclude_archived,
         archived: info.id == 1,
+        ..Folder::default()
     }
 }
 
@@ -366,8 +379,8 @@ impl TgClient for RealTg {
                 id: 0,
                 title: "All Chats".into(),
                 icon: "chats".into(),
-                unread: 0,
                 archived: false,
+                ..Folder::default()
             },
         );
         folders.insert(
@@ -376,8 +389,8 @@ impl TgClient for RealTg {
                 id: 1,
                 title: "Archived".into(),
                 icon: "archive".into(),
-                unread: 0,
                 archived: true,
+                ..Folder::default()
             },
         );
         Ok(folders)

@@ -232,6 +232,8 @@ fn chat(
         id,
         title: title.into(),
         kind,
+        is_contact: false,
+        is_bot: false,
         initials: title.chars().take(1).collect(),
         color: 0x5288c1,
         preview,
@@ -240,6 +242,7 @@ fn chat(
         pinned,
         muted,
         archived: id == 15,
+        unread_mark: false,
         online: id == 10,
         draft: String::new(),
         folders: if id == 12 { vec![0, 2] } else { vec![0] },
@@ -291,6 +294,7 @@ impl TgClient for MockTg {
                 icon: "chats".into(),
                 unread: 7,
                 archived: false,
+                ..Folder::default()
             },
             Folder {
                 id: 1,
@@ -298,6 +302,7 @@ impl TgClient for MockTg {
                 icon: "archive".into(),
                 unread: 0,
                 archived: true,
+                ..Folder::default()
             },
             Folder {
                 id: 2,
@@ -305,6 +310,8 @@ impl TgClient for MockTg {
                 icon: "folder".into(),
                 unread: 0,
                 archived: false,
+                include_peers: vec![12],
+                ..Folder::default()
             },
         ])
     }

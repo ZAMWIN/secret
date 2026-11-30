@@ -70,6 +70,8 @@ Record the build hash: `git rev-parse --short HEAD` → `______`.
 | 56 | Receive messages from a second account | Window title `(N) tg-rs` and red taskbar circle capped at `9+` match real unread | Manual-pending | |
 | 57 | **Owner only:** send / edit / delete / reply / forward | All mutations work against the live account and match tdesktop | Manual-pending | |
 | 58 | Verify FP3-1 in a private chat, group and channel | Self-authored bubbles are right/blue; incoming bubbles are left; group authors show full name or `@username`; channel posts identify the channel | Manual-pending | |
+| 59 | Compare custom folders with Telegram Desktop | Include/exclude peers, contact/bot/group/broadcast categories, unread, muted and archived filters match; folder unread counts stay current | Manual-pending | |
+| 60 | Load a large dialog list and switch chats | Dialog count is not shown as presence; short informational notices appear separately and clear after five seconds or an action | Manual-pending | |
 
 ## Baseline supplied by the owner (fill in the morning)
 
@@ -81,5 +83,7 @@ Record the build hash: `git rev-parse --short HEAD` → `______`.
 | Worst scroll frame (ms) | | |
 | Visual fidelity score (/100) | | |
 
-No toast notifications are expected anywhere. Live verification of assets,
-menus and timing is the only purpose of this checklist.
+Startup dialog counts are not shown as notifications. Short informational
+notices stay separate from chat presence and clear after five seconds or an
+action. Live verification of folders, assets, menus and timing is the purpose
+of this checklist.
