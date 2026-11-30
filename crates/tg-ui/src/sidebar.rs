@@ -226,7 +226,8 @@ fn dialog_row(
         .style(ThemeTokens::panel(rgb(chat.color)));
     let mut content = row![avatar, body]
         .spacing(CONTENT_GAP)
-        .padding([ROW_PADDING, ROW_PADDING]);
+        .padding([ROW_PADDING, ROW_PADDING])
+        .align_y(iced::alignment::Vertical::Center);
     if chat.unread > 0 {
         content = content.push(
             container(
@@ -239,8 +240,7 @@ fn dialog_row(
                 .color(tokens.text),
             )
             .style(ThemeTokens::panel(badge))
-            .padding(4)
-            .center_y(Fill),
+            .padding(4),
         );
     }
     button(container(content).height(Fill))

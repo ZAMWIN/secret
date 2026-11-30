@@ -60,9 +60,9 @@ Record the build hash: `git rev-parse --short HEAD` → `______`.
 | 46 | Send short and long messages | Bubble width shrinks to text, capped at 480 px; no full-width 570 px bubbles | Manual-pending | |
 | 47 | Send from self and receive from a peer | Outgoing right/blue with ✓✓, incoming left/dark | Manual-pending | |
 | 48 | Three consecutive messages from one sender | 2 px gaps inside the group, 8 px between; 4 px tail; avatar 34 + coloured name on last incoming | Manual-pending | |
-| 49 | Inspect dialog rows | 68 px rows, 48 px letter avatar, single-line ellipsised name/time/preview, coloured sender prefix, media icon+caption, badge, pin glyph | Manual-pending | |
+| 49 | Inspect dialog rows | 68 px rows, 48 px letter avatar, single-line ellipsised name/time/preview, coloured sender prefix, media icon+caption, compact centered unread badge, pin glyph | Manual-pending | |
 | 50 | Open Archived | Same row component with avatar and left block; header icon + bold title + `...and N more chats` + badge | Manual-pending | |
-| 51 | Inspect chat header | One 56 px strip: name/status left, search icon and `⋮` right, no black rectangle | Manual-pending | |
+| 51 | Inspect chat header | Full-width 56 px strip: name/status left, search/Latest/`⋮` right; status and notice rows also span the chat pane | Manual-pending | |
 | 52 | Click the search icon | Search panel opens; Ctrl+F focuses it; Esc closes it | Manual-pending | |
 | 53 | Inspect send/emoji controls | Send button is a paper-plane, emoji button visible; emoji panel anchored above composer | Manual-pending | |
 | 54 | Toggle emoji twice / press Esc / click a chat | Panel closes on toggle, Esc and outside click | Manual-pending | |

@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use iced::futures::channel::mpsc as future_mpsc;
 use iced::futures::{SinkExt, Stream};
-use iced::widget::{button, column, container, operation, row, text, text_input};
+use iced::widget::{button, column, container, operation, row, text, text_input, Space};
 use iced::{keyboard, time, Element, Fill, Subscription, Task};
 use tg_app::delta::{Delta, LoginStep, Status};
 use tg_app::layout_config::LayoutConfig;
@@ -525,8 +525,9 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let chat_width = app
         .window_width
         .saturating_sub(u32::from(app.config.rail_width))
-        .saturating_sub(u32::from(app.config.sidebar_width))
-        .max(480);
+        .saturating_sub(u32::from(
+            app.config.clamp_sidebar(app.config.sidebar_width),
+        ));
     let center = match app.state.selected {
         Some(_) => feed::view(
             &app.state,
@@ -543,7 +544,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         .center_y(Fill)
         .into(),
     };
-    let mut chat = column![header];
+    let mut chat = column![header].width(Fill).height(Fill);
     if !matches!(app.state.status, Status::Online) {
         chat = chat.push(status_banner(app, &tokens));
     } else if !app.notice.is_empty() {
@@ -553,7 +554,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         chat = chat.push(search_panel(app, &tokens));
     }
     chat = chat
-        .push(container(center).height(Fill))
+        .push(container(center).width(Fill).height(Fill))
         .push(menu(app, &tokens))
         .push(composer::view(&app.state));
     container(row![
@@ -586,16 +587,20 @@ fn status_banner<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message>
         text(crate::sidebar::ellipsis(&label, 90))
             .size(12)
             .color(tokens.danger),
+        Space::new().width(Fill),
         button(text("Retry").size(12).color(tokens.text))
             .on_press_maybe((app.state.status != Status::Connecting).then_some(Message::Reconnect))
             .style(Tokens::flat_button(tokens.header_bg, tokens.text)),
     ]
+    .width(Fill)
     .padding([4, 10])
+    .align_y(iced::alignment::Vertical::Center)
     .into()
 }
 
 fn notice_banner<'a>(notice: &'a str, tokens: &ThemeTokens) -> Element<'a, Message> {
     container(text(notice).size(12).color(tokens.text))
+        .width(Fill)
         .padding([4, 10])
         .style(Tokens::panel(tokens.header_bg))
         .into()
@@ -610,6 +615,7 @@ fn search_panel<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message> 
             .on_press(Message::ToggleSearch)
             .style(Tokens::flat_button(tokens.header_bg, tokens.muted)),
     ]
+    .width(Fill)
     .padding([4, 10])
     .spacing(6)
     .into()
@@ -633,7 +639,7 @@ fn header<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message> {
     } else {
         format!("{badge} — {title}")
     };
-    let mut bar = row![
+    let identity = row![
         button(text(name).size(15).color(tokens.text))
             .on_press(Message::Action(UserAction::OpenProfile(
                 app.state.selected.unwrap_or(0)
@@ -641,28 +647,31 @@ fn header<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message> {
             .style(Tokens::flat_button(tokens.header_bg, tokens.text)),
         text(presence).size(11).color(tokens.muted),
     ]
-    .spacing(10)
-    .padding([0, 12]);
-    bar = bar.push(
-        button(crate::icons::icon("search", 20))
-            .on_press(Message::ToggleSearch)
-            .style(Tokens::flat_button(tokens.header_bg, tokens.muted)),
-    );
+    .spacing(10);
+    let mut actions = row![button(crate::icons::icon("search", 20))
+        .on_press(Message::ToggleSearch)
+        .style(Tokens::flat_button(tokens.header_bg, tokens.muted))];
     if app.state.selected.is_some() {
-        bar = bar.push(
+        actions = actions.push(
             button(text("↓ Latest").size(12))
                 .on_press(Message::ScrollBottom)
                 .style(Tokens::flat_button(tokens.header_bg, tokens.muted)),
         );
     }
-    bar = bar.push(
+    actions = actions.push(
         button(text("⋮").size(16).color(tokens.text))
             .on_press(Message::OpenMenu(ContextTarget::Chat(
                 app.state.selected.unwrap_or(0),
             )))
             .style(Tokens::flat_button(tokens.header_bg, tokens.text)),
     );
+    let bar = row![identity, Space::new().width(Fill), actions]
+        .width(Fill)
+        .spacing(10)
+        .padding([0, 12])
+        .align_y(iced::alignment::Vertical::Center);
     container(bar)
+        .width(Fill)
         .height(u32::from(app.config.header_height))
         .style(Tokens::panel(tokens.header_bg))
         .into()

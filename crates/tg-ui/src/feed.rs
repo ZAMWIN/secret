@@ -1,8 +1,7 @@
 //! Chat feed with stable, renderer-measured scroll geometry.
 
 use chrono::{Local, NaiveDate, TimeZone as _};
-use iced::alignment::Horizontal;
-use iced::widget::{button, container, lazy, operation, row, scrollable, text, Column};
+use iced::widget::{button, container, lazy, operation, row, scrollable, text, Column, Space};
 use iced::{Element, Fill, Task};
 use tg_app::model::{Message, SendState};
 use tg_app::state::State;
@@ -191,22 +190,17 @@ fn bubble(
     let content = container(body)
         .padding([8, 12])
         .style(ThemeTokens::bubble(background, group_last));
-    let mut cell = container(
-        button(content)
-            .width(iced::Length::Fixed(width as f32))
-            .style(ThemeTokens::flat_button(tokens.chat_bg, tokens.text))
-            .on_press(UiMessage::OpenMenu(ContextTarget::Message {
-                chat: message.chat_id,
-                id: message.id,
-            })),
-    )
-    .width(Fill)
-    .align_x(if message.outgoing {
-        Horizontal::Right
-    } else {
-        Horizontal::Left
-    });
-    if !grouped && !message.outgoing {
+    let bubble = button(content)
+        .width(iced::Length::Fixed(width as f32))
+        .style(ThemeTokens::flat_button(tokens.chat_bg, tokens.text))
+        .on_press(UiMessage::OpenMenu(ContextTarget::Message {
+            chat: message.chat_id,
+            id: message.id,
+        }));
+    let spacer = Space::new().width(Fill);
+    let line = if message.outgoing {
+        row![spacer, bubble].width(Fill)
+    } else if !grouped {
         let avatar = container(
             text(message.sender_name.chars().take(1).collect::<String>())
                 .size(14)
@@ -217,9 +211,11 @@ fn bubble(
         .center_x(Fill)
         .center_y(Fill)
         .style(ThemeTokens::panel(rgb(message.sender_color)));
-        cell = container(row![avatar, cell].spacing(6)).width(Fill);
-    }
-    cell.into()
+        row![avatar, bubble, spacer].width(Fill).spacing(6)
+    } else {
+        row![bubble, spacer].width(Fill)
+    };
+    container(line).width(Fill).into()
 }
 
 #[cfg(test)]

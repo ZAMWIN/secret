@@ -25,7 +25,7 @@ pub fn view<'a>(state: &'a State) -> Element<'a, Message> {
         .padding(10)
         .width(iced::Fill);
 
-    let mut top = Column::new();
+    let mut top = Column::new().width(Length::Fill);
     if let Some(id) = state.reply_to {
         let snippet = state
             .open_messages()
@@ -70,11 +70,16 @@ pub fn view<'a>(state: &'a State) -> Element<'a, Message> {
             .on_press_maybe(submit)
             .style(ThemeTokens::flat_button(tokens.accent, tokens.text)),
     ]
+    .width(Length::Fill)
     .spacing(6)
     .padding(6);
 
-    top.push(container(controls).height(Length::Fixed(height as f32)))
-        .into()
+    top.push(
+        container(controls)
+            .width(Length::Fill)
+            .height(Length::Fixed(height as f32)),
+    )
+    .into()
 }
 
 fn submit_action(state: &State) -> Option<UserAction> {
