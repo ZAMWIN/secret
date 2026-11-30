@@ -219,11 +219,8 @@ fn dialog_row(
         );
     }
     let avatar = container(text(chat.initials.clone()).size(18).color(tokens.text))
-        .width(AVATAR_WIDTH)
-        .height(AVATAR_WIDTH)
-        .center_x(Fill)
-        .center_y(Fill)
-        .style(ThemeTokens::panel(rgb(chat.color)));
+        .center(AVATAR_WIDTH)
+        .style(ThemeTokens::avatar(rgb(chat.color)));
     let mut content = row![avatar, body]
         .spacing(CONTENT_GAP)
         .padding([ROW_PADDING, ROW_PADDING])
@@ -324,11 +321,8 @@ fn archived_row(
     let count = state.chats.iter().filter(|chat| chat.archived).count();
     let body_width = row_body_width(sidebar_width, false);
     let avatar = container(svg(icons::handle("archive-fill")).width(26).height(26))
-        .width(AVATAR_WIDTH)
-        .height(AVATAR_WIDTH)
-        .center_x(Fill)
-        .center_y(Fill)
-        .style(ThemeTokens::panel(tokens.accent));
+        .center(AVATAR_WIDTH)
+        .style(ThemeTokens::avatar(tokens.accent));
     let body = Column::new()
         .width(iced::Length::Fixed(body_width as f32))
         .spacing(3)

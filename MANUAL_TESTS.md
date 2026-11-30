@@ -59,8 +59,8 @@ Record the build hash: `git rev-parse --short HEAD` → `______`.
 | 45 | Compare feed date pills | Centred `Today` / `Yesterday` / `November 25` pill, not a partial strip | Manual-pending | |
 | 46 | Send short and long messages | Bubble width shrinks to text, capped at 480 px; no full-width 570 px bubbles | Manual-pending | |
 | 47 | Send from self and receive from a peer | Outgoing right/blue with ✓✓, incoming left/dark | Manual-pending | |
-| 48 | Three consecutive messages from one sender | 2 px gaps inside the group, 8 px between; 4 px tail; avatar 34 + coloured name on last incoming | Manual-pending | |
-| 49 | Inspect dialog rows | 68 px rows, 48 px letter avatar, single-line ellipsised name/time/preview, coloured sender prefix, media icon+caption, compact centered unread badge, pin glyph | Manual-pending | |
+| 48 | Three consecutive messages from one sender | Consistent 40 px left gutter; sender name on first incoming, round 34 px avatar beside last; 2 px gaps inside, 8 px between; 4 px tail | Manual-pending | |
+| 49 | Inspect dialog rows | 68 px rows, round 48 px letter avatar, single-line ellipsised name/time/preview, coloured sender prefix, media icon+caption, compact centered unread badge, pin glyph | Manual-pending | |
 | 50 | Open Archived | Same row component with avatar and left block; header icon + bold title + `...and N more chats` + badge | Manual-pending | |
 | 51 | Inspect chat header | Full-width 56 px strip: name/status left, search/Latest/`⋮` right; status and notice rows also span the chat pane | Manual-pending | |
 | 52 | Click the search icon | Search panel opens; Ctrl+F focuses it; Esc closes it | Manual-pending | |

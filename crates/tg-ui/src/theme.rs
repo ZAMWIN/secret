@@ -74,6 +74,18 @@ impl ThemeTokens {
         }
     }
 
+    /// Circular avatar background for fixed-size containers.
+    pub fn avatar(background: Color) -> impl Fn(&Theme) -> container::Style {
+        move |_theme| container::Style {
+            background: Some(background.into()),
+            border: iced::Border {
+                radius: 50.0.into(),
+                ..iced::Border::default()
+            },
+            ..container::Style::default()
+        }
+    }
+
     /// Bubble style with rounded corners and a 4 px tail on the last in a group.
     pub fn bubble(background: Color, tail: bool) -> impl Fn(&Theme) -> container::Style {
         move |_theme| container::Style {

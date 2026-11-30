@@ -10,6 +10,7 @@ use crate::message::{ContextTarget, Message as UiMessage};
 use crate::theme::{rgb, ThemeTokens};
 
 const SCROLL_ID: &str = "chat-history";
+const FEED_AVATAR_SIZE: u32 = 34;
 
 /// Return to the latest message. The offset starts at the bottom edge.
 pub(crate) fn latest() -> Task<UiMessage> {
@@ -200,20 +201,23 @@ fn bubble(
     let spacer = Space::new().width(Fill);
     let line = if message.outgoing {
         row![spacer, bubble].width(Fill)
-    } else if !grouped {
-        let avatar = container(
-            text(message.sender_name.chars().take(1).collect::<String>())
-                .size(14)
-                .color(tokens.text),
-        )
-        .width(34)
-        .height(34)
-        .center_x(Fill)
-        .center_y(Fill)
-        .style(ThemeTokens::panel(rgb(message.sender_color)));
-        row![avatar, bubble, spacer].width(Fill).spacing(6)
     } else {
-        row![bubble, spacer].width(Fill)
+        let leading: Element<'static, UiMessage> = if group_last {
+            container(
+                text(message.sender_name.chars().take(1).collect::<String>())
+                    .size(14)
+                    .color(tokens.text),
+            )
+            .center(FEED_AVATAR_SIZE)
+            .style(ThemeTokens::avatar(rgb(message.sender_color)))
+            .into()
+        } else {
+            Space::new().width(FEED_AVATAR_SIZE).into()
+        };
+        row![leading, bubble, spacer]
+            .width(Fill)
+            .spacing(6)
+            .align_y(iced::alignment::Vertical::Bottom)
     };
     container(line).width(Fill).into()
 }
