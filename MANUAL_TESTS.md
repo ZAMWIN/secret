@@ -73,7 +73,7 @@ Record the build hash: `git rev-parse --short HEAD` → `______`.
 | 59 | Compare custom folders with Telegram Desktop | Include/exclude peers, contact/bot/group/broadcast categories, unread, muted and archived filters match; folder unread counts stay current | Manual-pending | |
 | 60 | Load a large dialog list and switch chats | Dialog count is not shown as presence; short informational notices appear separately and clear after five seconds or an action | Manual-pending | |
 | 61 | Inspect long sidebar labels in Latin, CJK, RTL and emoji-ZWJ | Names and previews remain one line with an ellipsis; every row stays 68 px | Manual-pending | |
-| 62 | Open a message action menu | Actions stay attached below the selected bubble, do not create a toolbar at the feed bottom, and confirmation applies only to that message | Manual-pending | |
+| 62 | Open a message action menu | Compact actions stay attached below the selected bubble, aligned to its side; confirmation applies only to that message | Manual-pending | |
 
 ## Baseline supplied by the owner (fill in the morning)
 

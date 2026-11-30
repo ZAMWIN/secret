@@ -1,6 +1,6 @@
 //! Message-row actions displayed beside the message they target.
 
-use iced::widget::{button, container, row, text};
+use iced::widget::{button, container, row, text, Space};
 use iced::{Element, Fill};
 use tg_app::model::{Message, SendState};
 
@@ -40,7 +40,11 @@ pub(crate) fn view(
         ]
         .spacing(4)
         .wrap();
-        container(actions).padding(4).style(panel_style).into()
+        container(actions)
+            .width(iced::Length::Shrink)
+            .padding(4)
+            .style(panel_style)
+            .into()
     } else {
         let mut actions = vec![
             action_button(
@@ -83,28 +87,18 @@ pub(crate) fn view(
         }
         actions.push(action_button("Close", UiMessage::CloseMenu, tokens));
         container(row(actions).spacing(4).wrap())
+            .width(iced::Length::Shrink)
             .padding(4)
             .style(panel_style)
             .into()
     };
 
-    let padding = if message.outgoing {
-        iced::Padding::ZERO
+    let leading = if message.outgoing {
+        Space::new().width(Fill)
     } else {
-        iced::Padding {
-            left: incoming_gutter,
-            ..iced::Padding::ZERO
-        }
+        Space::new().width(iced::Length::Fixed(incoming_gutter))
     };
-    container(menu)
-        .width(Fill)
-        .padding(padding)
-        .align_x(if message.outgoing {
-            iced::alignment::Horizontal::Right
-        } else {
-            iced::alignment::Horizontal::Left
-        })
-        .into()
+    row![leading, menu].width(Fill).into()
 }
 
 fn action_button(
