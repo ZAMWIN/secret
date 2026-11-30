@@ -18,7 +18,7 @@ use tg_core::tg::client::{self, DialogInfo, DialogKind, FolderInfo, MessageInfo 
 use tg_core::tg::downloader::MediaKind as CoreMediaKind;
 use tg_core::tg::updates::{self, DeleteScope as CoreDeleteScope, LiveEvent as CoreLiveEvent};
 use tg_core::tg::{Client, PeerId, PeerRef};
-use tokio::sync::{broadcast, Mutex, OnceCell};
+use tokio::sync::{broadcast, Mutex, OnceCell, RwLock};
 use tokio::task::JoinSet;
 
 use crate::client::{Acknowledgement, LiveEvent, TgClient};
@@ -40,6 +40,7 @@ pub struct RealTg {
     auth: Arc<AuthSession>,
     peers: Arc<Mutex<HashMap<ChatId, PeerRef>>>,
     reads: Arc<Mutex<HashMap<ChatId, i32>>>,
+    self_id: RwLock<Option<PeerId>>,
     live: broadcast::Sender<LiveEvent>,
     update_tasks: Mutex<JoinSet<()>>,
     /// Set with `TG_READ_ONLY=1` for safe verification: no Telegram mutation.
@@ -66,6 +67,17 @@ impl RealTg {
                 .context("open telegram session")?,
         );
         let client = auth.client();
+        let self_id = if matches!(auth.current_step().await, Some(AuthStep::LoggedIn)) {
+            Some(
+                client
+                    .get_me()
+                    .await
+                    .context("load own Telegram identity")?
+                    .id(),
+            )
+        } else {
+            None
+        };
         let (live, _) = broadcast::channel(256);
         let peers: Arc<Mutex<HashMap<ChatId, PeerRef>>> = Arc::new(Mutex::new(HashMap::new()));
         let reads: Arc<Mutex<HashMap<ChatId, i32>>> = Arc::new(Mutex::new(HashMap::new()));
@@ -75,6 +87,7 @@ impl RealTg {
             auth,
             peers,
             reads,
+            self_id: RwLock::new(self_id),
             live,
             update_tasks: Mutex::new(JoinSet::new()),
             read_only: std::env::var("TG_READ_ONLY").is_ok(),
@@ -88,11 +101,12 @@ impl RealTg {
         let (core_tx, mut core_rx) = tokio::sync::mpsc::channel(256);
         let client = self.client.clone();
         let live = self.live.clone();
+        let self_id = *self.self_id.read().await;
         self.update_tasks.lock().await.spawn(async move {
             let stream = async move { updates::stream_once(client, raw, &core_tx).await };
             let forward = async {
                 while let Some(event) = core_rx.recv().await {
-                    if let Some(event) = translate(event) {
+                    if let Some(event) = translate(event, self_id) {
                         let _ = live.send(event);
                     }
                 }
@@ -138,6 +152,17 @@ impl RealTg {
         let id = chat_id(info.peer.id);
         self.peers.lock().await.insert(id, info.peer);
         self.reads.lock().await.insert(id, info.read_outbox_max_id);
+    }
+
+    async fn refresh_self_id(&self) -> Result<()> {
+        let self_id = self
+            .client
+            .get_me()
+            .await
+            .context("load own Telegram identity")?
+            .id();
+        *self.self_id.write().await = Some(self_id);
+        Ok(())
     }
 }
 
@@ -208,10 +233,11 @@ fn map_chat(info: DialogInfo) -> Chat {
     }
 }
 
-fn map_message(info: CoreMessage, chat: ChatId) -> Message {
+fn map_message(info: CoreMessage, chat: ChatId, self_id: Option<PeerId>) -> Message {
+    let outgoing = info.is_outgoing || info.sender.is_some_and(|sender| Some(sender) == self_id);
     let state = if info.failed {
         SendState::Failed
-    } else if info.is_read {
+    } else if info.is_read && outgoing {
         SendState::Read
     } else {
         SendState::Sent
@@ -219,8 +245,8 @@ fn map_message(info: CoreMessage, chat: ChatId) -> Message {
     Message {
         id: i64::from(info.id),
         chat_id: chat,
-        sender_id: info.sender.map(chat_id).unwrap_or(0),
-        sender_name: if info.is_outgoing {
+        sender_id: info.sender.map(chat_id).unwrap_or(chat),
+        sender_name: if outgoing {
             "Me".into()
         } else {
             info.sender_name
@@ -231,7 +257,7 @@ fn map_message(info: CoreMessage, chat: ChatId) -> Message {
         sender_color: 0x6ab3f3,
         text: info.text,
         date: i64::from(info.date),
-        outgoing: info.is_outgoing,
+        outgoing,
         state,
         reply: None,
         media: info.media.map(|media| match media.kind {
@@ -263,7 +289,7 @@ fn map_step(step: AuthStep) -> LoginStep {
     }
 }
 
-fn translate(event: CoreLiveEvent) -> Option<LiveEvent> {
+fn translate(event: CoreLiveEvent, self_id: Option<PeerId>) -> Option<LiveEvent> {
     let id_of = |peer: PeerId| -> ChatId {
         peer.bot_api_dialog_id()
             .unwrap_or_else(|| peer.bot_api_dialog_id_unchecked())
@@ -272,11 +298,17 @@ fn translate(event: CoreLiveEvent) -> Option<LiveEvent> {
         CoreLiveEvent::NewMessage { peer, message, .. } => {
             // Peers are registered by `chats()`; an unknown chat still gets a
             // message bubble, but its header falls back until the next poll.
-            Some(LiveEvent::NewMessage(map_message(message, id_of(peer))))
+            Some(LiveEvent::NewMessage(map_message(
+                message,
+                id_of(peer),
+                self_id,
+            )))
         }
-        CoreLiveEvent::MessageEdited { peer, message } => {
-            Some(LiveEvent::Edited(map_message(message, id_of(peer))))
-        }
+        CoreLiveEvent::MessageEdited { peer, message } => Some(LiveEvent::Edited(map_message(
+            message,
+            id_of(peer),
+            self_id,
+        ))),
         CoreLiveEvent::MessagesDeleted { scope, ids } => Some(LiveEvent::Deleted {
             scope: match scope {
                 CoreDeleteScope::NonChannel => DeleteScope::NonChannel,
@@ -365,10 +397,11 @@ impl TgClient for RealTg {
             Some(i32::try_from(offset_id.max(0)).unwrap_or(i32::MAX))
         };
         let history = client::get_history(&self.client, &peer, read, limit, offset).await?;
+        let self_id = *self.self_id.read().await;
         Ok(history
             .messages
             .into_iter()
-            .map(|message| map_message(message, chat_id))
+            .map(|message| map_message(message, chat_id, self_id))
             .collect())
     }
 
@@ -479,11 +512,19 @@ impl TgClient for RealTg {
     }
 
     async fn login_code(&self, code: String) -> Result<LoginStep> {
-        Ok(map_step(self.auth.submit_code(&code).await?))
+        let step = self.auth.submit_code(&code).await?;
+        if matches!(step, AuthStep::LoggedIn) {
+            self.refresh_self_id().await?;
+        }
+        Ok(map_step(step))
     }
 
     async fn login_password(&self, password: String) -> Result<LoginStep> {
-        Ok(map_step(self.auth.submit_password(&password).await?))
+        let step = self.auth.submit_password(&password).await?;
+        if matches!(step, AuthStep::LoggedIn) {
+            self.refresh_self_id().await?;
+        }
+        Ok(map_step(step))
     }
 
     async fn sign_out(&self) -> Result<()> {
@@ -519,9 +560,45 @@ mod tests {
             media: None,
             media_path: None,
         };
-        let message = map_message(info, 42);
+        let message = map_message(info, 42, None);
         assert_eq!(message.sender_name, "Ada Lovelace");
         assert!(!message.outgoing);
+    }
+
+    #[test]
+    fn outgoing_flag_is_preserved_even_when_sender_is_not_self() {
+        let info = message_info(true, PeerId::user(84).expect("valid sender id"));
+        let message = map_message(info, 42, Some(PeerId::user(42).expect("valid self id")));
+        assert!(message.outgoing);
+    }
+
+    #[test]
+    fn self_authored_group_message_is_outgoing() {
+        let self_id = PeerId::user(42).expect("valid self id");
+        let info = message_info(false, self_id);
+        let message = map_message(info, -1007, Some(self_id));
+        assert!(message.outgoing);
+        assert_eq!(message.sender_id, 42);
+    }
+
+    fn message_info(is_outgoing: bool, sender: PeerId) -> CoreMessage {
+        CoreMessage {
+            text: "hello".into(),
+            rich_text: "hello".into(),
+            is_outgoing,
+            sender: Some(sender),
+            sender_name: Some("Test sender".into()),
+            date: 10,
+            date_label: "10:10".into(),
+            id: 7,
+            random_id: 0,
+            reply_to: None,
+            failed: false,
+            sent_at_ms: 0,
+            is_read: true,
+            media: None,
+            media_path: None,
+        }
     }
 
     #[test]

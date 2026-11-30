@@ -69,6 +69,7 @@ Record the build hash: `git rev-parse --short HEAD` → `______`.
 | 55 | Inspect scrollbars in feed and sidebar | 8 px themed thumb `#2b3a4a`, accent on hover, transparent track | Manual-pending | |
 | 56 | Receive messages from a second account | Window title `(N) tg-rs` and red taskbar circle capped at `9+` match real unread | Manual-pending | |
 | 57 | **Owner only:** send / edit / delete / reply / forward | All mutations work against the live account and match tdesktop | Manual-pending | |
+| 58 | Verify FP3-1 in a private chat, group and channel | Self-authored bubbles are right/blue; incoming bubbles are left; group authors show full name or `@username`; channel posts identify the channel | Manual-pending | |
 
 ## Baseline supplied by the owner (fill in the morning)
 

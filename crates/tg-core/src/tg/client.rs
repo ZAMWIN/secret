@@ -10,7 +10,7 @@ use grammers_client::client::DialogIter;
 use grammers_client::media::Media;
 use grammers_client::message::Message;
 use grammers_client::peer::{Dialog as PeerDialog, Peer};
-use grammers_client::session::types::{PeerId, PeerRef};
+use grammers_client::session::types::{PeerId, PeerKind, PeerRef};
 use grammers_client::{tl, Client};
 
 use crate::tg::downloader::{self, MediaRef};
@@ -495,14 +495,40 @@ pub fn message_info(message: &Message, read_outbox_max_id: i32) -> MessageInfo {
         id: message.id(),
         date: date_timestamp(message),
         is_outgoing: message.outgoing(),
-        sender: message.sender_id(),
+        sender: message_sender_id(message),
         sender_name: message
             .sender()
-            .and_then(|peer| peer.name())
-            .map(str::to_owned),
+            .and_then(display_peer_name)
+            .or_else(|| message.peer().and_then(display_peer_name)),
         reply_to: message.reply_to_message_id(),
         is_read: message_is_read(message, read_outbox_max_id),
     })
+}
+
+fn message_sender_id(message: &Message) -> Option<PeerId> {
+    sender_id_or_channel(message.sender_id(), message.peer_id())
+}
+
+fn sender_id_or_channel(sender: Option<PeerId>, peer: PeerId) -> Option<PeerId> {
+    sender.or_else(|| (peer.kind() == PeerKind::Channel).then_some(peer))
+}
+
+fn display_peer_name(peer: &Peer) -> Option<String> {
+    if let Peer::User(user) = peer {
+        let full_name = user.full_name();
+        if !full_name.trim().is_empty() {
+            return Some(full_name);
+        }
+    }
+
+    peer.username()
+        .filter(|username| !username.trim().is_empty())
+        .map(|username| format!("@{username}"))
+        .or_else(|| {
+            peer.name()
+                .filter(|name| !name.trim().is_empty())
+                .map(str::to_owned)
+        })
 }
 
 /// Entities carried by the raw TL message, or an empty slice.
@@ -694,8 +720,8 @@ mod tests {
 
     use super::{
         avatar_file, display_text, is_archived, is_pinned, media_label, message_snapshot,
-        optimistic_message, outgoing_is_read, parse_filters, read_outbox_max_id, unread_count,
-        MediaLabel, SnapshotParts,
+        optimistic_message, outgoing_is_read, parse_filters, read_outbox_max_id,
+        sender_id_or_channel, unread_count, MediaLabel, SnapshotParts,
     };
 
     fn raw_dialog(
@@ -754,6 +780,19 @@ mod tests {
     #[test]
     fn absent_media_has_no_label() {
         assert_eq!(media_label(None), MediaLabel::None);
+    }
+
+    #[test]
+    fn channel_post_uses_the_channel_as_sender_when_from_id_is_absent() {
+        let channel = PeerId::channel(7).expect("valid channel id");
+        assert_eq!(sender_id_or_channel(None, channel), Some(channel));
+    }
+
+    #[test]
+    fn group_sender_identity_takes_precedence_over_the_chat_peer() {
+        let sender = PeerId::user(42).expect("valid sender id");
+        let group = PeerId::chat(9).expect("valid group id");
+        assert_eq!(sender_id_or_channel(Some(sender), group), Some(sender));
     }
 
     #[test]

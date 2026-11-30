@@ -155,7 +155,7 @@ fn bubble(
         body = body.push(
             text(message.sender_name.clone())
                 .size(11)
-                .color(tokens.link)
+                .color(rgb(message.sender_color))
                 .width(iced::Length::Fixed(text_width as f32)),
         );
     }
