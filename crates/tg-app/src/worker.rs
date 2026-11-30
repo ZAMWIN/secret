@@ -13,7 +13,7 @@ use tokio::sync::{broadcast, mpsc};
 use crate::action::UserAction;
 use crate::client::{Acknowledgement, LiveEvent, TgClient};
 use crate::delta::{Delta, LoginStep, Status};
-use crate::model::{Message, Preview, SendState};
+use crate::model::{DeleteScope, Message, Preview, SendState};
 use crate::state::State;
 
 /// Maximum history rows held in memory for one chat.
@@ -89,28 +89,61 @@ impl<C: TgClient> Worker<C> {
             UserAction::SelectChat(id) => self.select_chat(id).await,
             UserAction::SelectFolder(id) => self.apply(Delta::ActiveFolder(id)),
             UserAction::SetQuery(query) => {
-                self.apply(Delta::Query(query.clone()));
+                self.state.apply(Delta::Query(query.clone()));
                 match self.client.search(query).await {
                     Ok(hits) => self.apply(Delta::Search(hits)),
                     Err(error) => self.apply(Delta::Toast(format!("Search failed: {error}"))),
                 }
             }
-            UserAction::Send { text, reply_to } => self.send(text, reply_to).await,
-            UserAction::Edit { id, text } => {
-                let Some(chat) = self.state.selected else {
+            UserAction::Send {
+                chat,
+                text,
+                reply_to,
+            } => {
+                self.send_to(chat, text, reply_to).await;
+            }
+            UserAction::Edit { chat, id, text } => {
+                if self.state.selected != Some(chat)
+                    || self.state.editing != Some(id)
+                    || text.trim().is_empty()
+                {
                     return;
-                };
+                }
                 match self.client.edit(chat, id, text.clone()).await {
-                    Ok(()) => self.apply(Delta::Editing(None)),
+                    Ok(()) => {
+                        if let Some(mut message) = self
+                            .state
+                            .open_messages()
+                            .iter()
+                            .find(|row| row.id == id)
+                            .cloned()
+                        {
+                            message.text = text;
+                            message.edited = true;
+                            self.apply(Delta::MessageUpsert(message));
+                        }
+                        self.apply(Delta::Editing(None));
+                        self.state.apply(Delta::Draft(String::new()));
+                    }
                     Err(error) => self.apply(Delta::Toast(format!("Edit failed: {error}"))),
                 }
             }
-            UserAction::Delete { id, .. } => {
-                let Some(chat) = self.state.selected else {
+            UserAction::Delete { chat, id, revoke } => {
+                if id <= 0
+                    || !self
+                        .state
+                        .messages
+                        .get(&chat)
+                        .is_some_and(|feed| feed.iter().any(|row| row.id == id))
+                {
                     return;
-                };
-                if let Err(error) = self.client.delete(chat, vec![id], true).await {
-                    self.apply(Delta::Toast(format!("Delete failed: {error}")));
+                }
+                match self.client.delete(chat, vec![id], revoke).await {
+                    Ok(()) => self.apply(Delta::MessagesRemoved {
+                        scope: DeleteScope::Chat(chat),
+                        ids: vec![id],
+                    }),
+                    Err(error) => self.apply(Delta::Toast(format!("Delete failed: {error}"))),
                 }
             }
             UserAction::Reply(id) => self.apply(Delta::Reply(Some(id))),
@@ -158,19 +191,29 @@ impl<C: TgClient> Worker<C> {
             }
             UserAction::LoadOlder(chat) => self.load_older(chat).await,
             UserAction::JumpTo(id) => self.apply(Delta::Toast(format!("Jump to {id}"))),
-            UserAction::BeginEdit(id) => {
+            UserAction::BeginEdit { chat, id } => {
+                if self.state.selected != Some(chat) {
+                    return;
+                }
                 let text = self
                     .state
                     .open_messages()
                     .iter()
-                    .find(|m| m.id == id)
-                    .map(|m| m.text.clone())
-                    .unwrap_or_default();
+                    .find(|m| m.id == id && m.id > 0 && m.outgoing)
+                    .map(|m| m.text.clone());
+                let Some(text) = text else {
+                    return;
+                };
                 self.apply(Delta::Editing(Some(id)));
                 self.apply(Delta::Draft(text));
             }
             UserAction::EditLast => {
-                if let Some(message) = self.state.open_messages().iter().rev().find(|m| m.outgoing)
+                if let Some(message) = self
+                    .state
+                    .open_messages()
+                    .iter()
+                    .rev()
+                    .find(|m| m.outgoing && m.id > 0)
                 {
                     let id = message.id;
                     let text = message.text.clone();
@@ -180,7 +223,7 @@ impl<C: TgClient> Worker<C> {
             }
             UserAction::CancelEdit => {
                 self.apply(Delta::Editing(None));
-                self.apply(Delta::Draft(String::new()));
+                self.state.apply(Delta::Draft(String::new()));
             }
             UserAction::ToggleEmoji => self.apply(Delta::EmojiToggle),
             UserAction::InsertEmoji(emoji) => {
@@ -208,52 +251,83 @@ impl<C: TgClient> Worker<C> {
                 self.apply(Delta::Settings(settings));
             }
             UserAction::ClearCache => self.apply(Delta::Toast("Cache cleared".into())),
-            UserAction::Logout => {
-                if self.client.sign_out().await.is_ok() {
-                    self.apply(Delta::Login(LoginStep::Phone));
-                }
+            UserAction::Logout => match self.client.sign_out().await {
+                Ok(()) => self.apply(Delta::SignedOut),
+                Err(error) => self.apply(Delta::Toast(format!("Sign out failed: {error}"))),
+            },
+            UserAction::LoginPhone(phone) => {
+                self.login_step(self.client.login_phone(phone).await).await
             }
-            UserAction::LoginPhone(phone) => self.login_step(self.client.login_phone(phone).await),
-            UserAction::LoginCode(code) => self.login_step(self.client.login_code(code).await),
+            UserAction::LoginCode(code) => {
+                self.login_step(self.client.login_code(code).await).await
+            }
             UserAction::LoginPassword(password) => {
                 self.login_step(self.client.login_password(password).await)
+                    .await
+            }
+            UserAction::RestoreUnsent(messages) => {
+                if self.state.login == LoginStep::LoggedIn {
+                    for mut message in messages {
+                        message.state = SendState::Failed;
+                        self.apply(Delta::MessageUpsert(message));
+                    }
+                }
             }
             UserAction::Retry(id) => {
                 if let Some(mut message) = self
                     .state
                     .open_messages()
                     .iter()
-                    .find(|m| m.id == id)
+                    .find(|m| m.id == id && m.state == SendState::Failed)
                     .cloned()
                 {
                     message.state = SendState::Sending;
                     self.deliver(message).await;
                 }
             }
-            UserAction::DismissFailed(id) => self.apply(Delta::MessageRemoved(id)),
+            UserAction::DismissFailed(id) => {
+                if let Some(chat) = self.state.selected.filter(|_| {
+                    self.state
+                        .open_messages()
+                        .iter()
+                        .any(|row| row.id == id && row.state == SendState::Failed)
+                }) {
+                    self.apply(Delta::MessagesRemoved {
+                        scope: DeleteScope::Chat(chat),
+                        ids: vec![id],
+                    });
+                }
+            }
         }
     }
 
-    fn login_step(&mut self, result: anyhow::Result<LoginStep>) {
+    async fn login_step(&mut self, result: anyhow::Result<LoginStep>) {
         match result {
+            Ok(LoginStep::LoggedIn) => self.bootstrap().await,
             Ok(step) => self.apply(Delta::Login(step)),
-            Err(error) => self.apply(Delta::Login(LoginStep::Failed(error.to_string()))),
+            Err(error) => self.apply(Delta::LoginError(format!("{error:#}"))),
         }
     }
 
     async fn bootstrap(&mut self) {
         self.apply(Delta::Loading(true));
-        match self.client.chats().await {
-            Ok(chats) => {
-                self.apply(Delta::Chats(chats.into_iter().take(DIALOG_CAP).collect()));
-                self.publish_unread();
-                self.apply(Delta::Toast(format!(
-                    "Loaded {} dialogs",
-                    self.state.chats.len()
-                )));
+        let chats = match self.client.chats().await {
+            Ok(chats) => chats,
+            Err(error) => {
+                let reason = format!("Load dialogs: {error:#}");
+                self.apply(Delta::Status(Status::Error(reason.clone())));
+                self.apply(Delta::Login(LoginStep::Failed(reason)));
+                self.apply(Delta::Loading(false));
+                return;
             }
-            Err(error) => self.apply(Delta::Status(Status::Error(error.to_string()))),
-        }
+        };
+        self.apply(Delta::Status(Status::Online));
+        self.apply(Delta::Chats(chats.into_iter().take(DIALOG_CAP).collect()));
+        self.publish_unread();
+        self.apply(Delta::Toast(format!(
+            "Loaded {} dialogs",
+            self.state.chats.len()
+        )));
         if let Ok(folders) = self.client.folders().await {
             self.apply(Delta::Folders(folders));
         }
@@ -307,16 +381,11 @@ impl<C: TgClient> Worker<C> {
         }
     }
 
-    async fn send(&mut self, text: String, reply_to: Option<i64>) {
-        let Some(chat_id) = self.state.selected else {
-            return;
-        };
-        self.send_to(chat_id, text, reply_to).await;
-    }
-
     async fn send_to(&mut self, chat_id: i64, text: String, reply_to: Option<i64>) {
+        if text.trim().is_empty() {
+            return;
+        }
         let random_id = rand::thread_rng().gen_range(1..i64::MAX);
-        let editing = self.state.editing;
         let message = Message {
             id: -random_id,
             chat_id,
@@ -333,7 +402,7 @@ impl<C: TgClient> Worker<C> {
                 snippet: String::new(),
             }),
             media: None,
-            edited: editing.is_some(),
+            edited: false,
             random_id,
         };
         self.deliver(message).await;
@@ -360,18 +429,22 @@ impl<C: TgClient> Worker<C> {
 
     fn live_event(&mut self, event: LiveEvent) {
         match event {
+            LiveEvent::Disconnected(error) => self.apply(Delta::Status(Status::Error(error))),
             LiveEvent::NewMessage(message) => {
                 let chat = message.chat_id;
                 self.apply(Delta::MessageUpsert(message.clone()));
                 if let Some(mut found) = self.state.chats.iter().find(|c| c.id == chat).cloned() {
                     found.preview = Preview::Text(message.text);
                     found.date = message.date;
+                    if self.state.selected != Some(chat) && !message.outgoing {
+                        found.unread = found.unread.saturating_add(1);
+                    }
                     self.apply(Delta::ChatUpsert(found));
                     self.publish_unread();
                 }
             }
             LiveEvent::Edited(message) => self.apply(Delta::MessageUpsert(message)),
-            LiveEvent::Deleted { id, .. } => self.apply(Delta::MessageRemoved(id)),
+            LiveEvent::Deleted { scope, ids } => self.apply(Delta::MessagesRemoved { scope, ids }),
             LiveEvent::Acknowledged {
                 random_id,
                 id,
@@ -391,19 +464,33 @@ impl<C: TgClient> Worker<C> {
                     self.apply(Delta::MessageUpsert(message));
                 }
             }
-            LiveEvent::Typing { name, .. } => self.apply(Delta::Typing(Some(name))),
-            LiveEvent::Read { chat_id, id } => {
-                for message in self.state.messages.entry(chat_id).or_default().iter_mut() {
-                    if message.outgoing && message.id <= id {
-                        message.state = SendState::Read;
-                    }
+            LiveEvent::Typing { chat_id, name } => {
+                if self.state.selected == Some(chat_id) && self.state.typing.as_ref() != Some(&name)
+                {
+                    self.apply(Delta::Typing(Some(name)));
                 }
-                let updated: Vec<Message> = self.state.messages[&chat_id].clone();
-                self.apply(Delta::Messages {
-                    chat_id,
-                    messages: updated,
-                    prepend: false,
-                });
+            }
+            LiveEvent::Read { chat_id, id } => {
+                let changed_messages = {
+                    let Some(feed) = self.state.messages.get_mut(&chat_id) else {
+                        return;
+                    };
+                    let mut changed = false;
+                    for message in feed.iter_mut().filter(|row| {
+                        row.outgoing && row.id > 0 && row.id <= id && row.state == SendState::Sent
+                    }) {
+                        message.state = SendState::Read;
+                        changed = true;
+                    }
+                    changed.then(|| feed.clone())
+                };
+                if let Some(messages) = changed_messages {
+                    self.apply(Delta::Messages {
+                        chat_id,
+                        messages,
+                        prepend: false,
+                    });
+                }
             }
             LiveEvent::Presence { chat_id, online } => {
                 if let Some(mut found) = self.state.chats.iter().find(|c| c.id == chat_id).cloned()
@@ -424,6 +511,49 @@ fn now() -> i64 {
 mod tests {
     use super::*;
     use crate::mock::MockTg;
+
+    #[test]
+    fn incoming_message_increments_unread_only_in_a_different_chat() {
+        let mock = MockTg::new();
+        let live = mock.subscribe();
+        let (_action_tx, action_rx) = mpsc::unbounded_channel();
+        let (delta_tx, _delta_rx) = mpsc::unbounded_channel();
+        let mut worker = Worker::new(mock, live, action_rx, delta_tx);
+        worker.state.apply(Delta::Chats(vec![crate::model::Chat {
+            id: 10,
+            title: "Ada".into(),
+            kind: crate::model::ChatKind::Private,
+            initials: "A".into(),
+            color: 0x5288c1,
+            preview: Preview::Text(String::new()),
+            date: 0,
+            unread: 0,
+            pinned: false,
+            muted: false,
+            archived: false,
+            online: false,
+            draft: String::new(),
+            folders: vec![0],
+        }]));
+        worker.state.apply(Delta::Selected(Some(11)));
+        worker.live_event(LiveEvent::NewMessage(Message {
+            id: 1,
+            chat_id: 10,
+            sender_id: 2,
+            sender_name: "Ada".into(),
+            sender_color: 0x5288c1,
+            text: "hello".into(),
+            date: 1,
+            outgoing: false,
+            state: SendState::Sent,
+            reply: None,
+            media: None,
+            edited: false,
+            random_id: 0,
+        }));
+        assert_eq!(worker.state.chats[0].unread, 1);
+        assert_eq!(worker.state.unread_total, 1);
+    }
 
     fn fixture() -> (
         MockTg,
@@ -459,6 +589,115 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn failed_dialog_bootstrap_offers_connection_retry() {
+        let mock = MockTg::new();
+        mock.fail_dialogs();
+        let (_actions, action_rx) = mpsc::unbounded_channel();
+        let (delta_tx, _deltas) = mpsc::unbounded_channel();
+        let mut worker = Worker::new(mock.clone(), mock.subscribe(), action_rx, delta_tx);
+        worker.handle(UserAction::Bootstrap).await;
+        assert!(matches!(worker.state.login, LoginStep::Failed(_)));
+        assert!(matches!(worker.state.status, Status::Error(_)));
+        assert!(!worker.state.loading);
+    }
+
+    #[tokio::test]
+    async fn sign_in_failure_keeps_the_step_and_success_loads_the_dialogs() {
+        let mock = MockTg::new();
+        let (_actions, action_rx) = mpsc::unbounded_channel();
+        let (delta_tx, mut deltas) = mpsc::unbounded_channel();
+        let mut worker = Worker::new(mock.clone(), mock.subscribe(), action_rx, delta_tx);
+        worker
+            .handle(UserAction::LoginPhone("fixture".into()))
+            .await;
+        worker.handle(UserAction::LoginCode(String::new())).await;
+        assert!(matches!(worker.state.login, LoginStep::Code { .. }));
+        assert!(matches!(
+            deltas.try_recv(),
+            Ok(Delta::Login(LoginStep::Code { .. }))
+        ));
+        assert!(matches!(deltas.try_recv(), Ok(Delta::LoginError(_))));
+        worker.handle(UserAction::LoginCode("fixture".into())).await;
+        worker
+            .handle(UserAction::LoginPassword("fixture".into()))
+            .await;
+        assert_eq!(worker.state.login, LoginStep::LoggedIn);
+        assert!(!worker.state.chats.is_empty());
+    }
+
+    #[tokio::test]
+    async fn failed_send_retries_then_edits_and_deletes_the_same_message() {
+        let mock = MockTg::new();
+        let (_actions, action_rx) = mpsc::unbounded_channel();
+        let (delta_tx, _deltas) = mpsc::unbounded_channel();
+        let mut worker = Worker::new(mock.clone(), mock.subscribe(), action_rx, delta_tx);
+        worker.handle(UserAction::SelectChat(10)).await;
+        mock.set_flood(true);
+        worker
+            .handle(UserAction::Send {
+                chat: 10,
+                text: "original".into(),
+                reply_to: None,
+            })
+            .await;
+        let failed = worker
+            .state
+            .open_messages()
+            .last()
+            .expect("failed row")
+            .clone();
+        assert_eq!(failed.state, SendState::Failed);
+        mock.set_flood(false);
+        // Reconnect replaces the worker; the UI hands back its unsent rows.
+        let (_actions, action_rx) = mpsc::unbounded_channel();
+        let (delta_tx, _deltas) = mpsc::unbounded_channel();
+        let mut worker = Worker::new(mock.clone(), mock.subscribe(), action_rx, delta_tx);
+        worker.handle(UserAction::Bootstrap).await;
+        worker
+            .handle(UserAction::RestoreUnsent(vec![failed.clone()]))
+            .await;
+        worker.handle(UserAction::SelectChat(10)).await;
+        worker.handle(UserAction::Retry(failed.id)).await;
+        let sent = worker.state.open_messages().last().expect("accepted row");
+        let id = sent.id;
+        assert!(id > 0);
+        assert_eq!(sent.random_id, failed.random_id);
+        worker.handle(UserAction::SelectChat(10)).await;
+        worker.handle(UserAction::BeginEdit { chat: 10, id }).await;
+        worker
+            .handle(UserAction::Edit {
+                chat: 10,
+                id,
+                text: "edited".into(),
+            })
+            .await;
+        assert_eq!(
+            worker
+                .state
+                .open_messages()
+                .last()
+                .expect("edited row")
+                .text,
+            "edited"
+        );
+        worker.handle(UserAction::SelectChat(11)).await;
+        worker
+            .handle(UserAction::Delete {
+                chat: 10,
+                id,
+                revoke: true,
+            })
+            .await;
+        assert!(mock
+            .history(10, i64::MAX, HISTORY_CAP)
+            .await
+            .expect("history")
+            .iter()
+            .all(|message| message.id != id));
+        assert_eq!(worker.state.selected, Some(11));
+    }
+
+    #[tokio::test]
     async fn optimistic_send_is_acknowledged() {
         let (_mock, actions, mut deltas) = fixture();
         actions.send(UserAction::SelectChat(10)).expect("queued");
@@ -473,6 +712,7 @@ mod tests {
         }
         actions
             .send(UserAction::Send {
+                chat: 10,
                 text: "hi".into(),
                 reply_to: None,
             })

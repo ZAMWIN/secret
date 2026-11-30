@@ -13,12 +13,14 @@ use tokio::sync::mpsc;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ContextTarget {
     Chat(i64),
-    Message(i64),
+    Message { chat: i64, id: i64 },
 }
 
 /// Application message.
 #[derive(Debug, Clone)]
 pub enum Message {
+    /// Transport message tagged with its connection attempt.
+    Connection(u64, Box<Message>),
     /// The worker subscription is live.
     Ready(Arc<mpsc::UnboundedSender<UserAction>>),
     /// An incremental state change from the worker.
@@ -30,25 +32,35 @@ pub enum Message {
     /// Search field changed; debounced before `CommitSearch`.
     SearchInput(String),
     /// Debounce timer fired.
-    CommitSearch,
+    CommitSearch(String),
+    /// The single in-flight background draft write has completed.
+    DraftSaved(Option<String>),
+    /// Flush the draft queue before letting the window close.
+    CloseRequested(iced::window::Id),
     /// Shared login field changed.
     LoginInput(String),
     /// Submit the current login step.
     LoginSubmit,
+    /// Establish a fresh connection using the current startup configuration.
+    Reconnect,
     /// Copy text to the system clipboard.
     Copy(String),
     /// Raw keyboard event for global shortcuts.
     KeyEvent(keyboard::Event),
     /// Open a context menu for a row or bubble.
     OpenMenu(ContextTarget),
+    /// Ask for confirmation before contacting Telegram.
+    ConfirmDelete { chat: i64, id: i64 },
     /// Dismiss any open menu or overlay.
     CloseMenu,
     /// Toggle the in-chat search panel.
     ToggleSearch,
     /// Scroll the feed to the newest message.
     ScrollBottom,
-    /// Feed viewport moved; carries offset and viewport height.
-    Scrolled(f32, f32),
+    /// Sidebar viewport moved; the dialog rows have a fixed height.
+    SidebarScrolled { offset: f32, height: f32 },
+    /// Use actual window dimensions for layout after resizing.
+    Resized(iced::Size),
     /// Periodic tick used to expire typing indicators.
     Tick,
 }

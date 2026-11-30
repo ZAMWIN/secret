@@ -1,7 +1,7 @@
 //! Intent messages emitted by the Iced shell. The worker drains these before
 //! live protocol events, so a click is never starved by an update burst.
 
-use crate::model::{ChatId, MsgId};
+use crate::model::{ChatId, Message, MsgId};
 
 /// Everything the UI can ask the single writer to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -12,14 +12,17 @@ pub enum UserAction {
     SelectFolder(i64),
     SetQuery(String),
     Send {
+        chat: ChatId,
         text: String,
         reply_to: Option<MsgId>,
     },
     Edit {
+        chat: ChatId,
         id: MsgId,
         text: String,
     },
     Delete {
+        chat: ChatId,
         id: MsgId,
         revoke: bool,
     },
@@ -44,7 +47,10 @@ pub enum UserAction {
     },
     LoadOlder(ChatId),
     JumpTo(MsgId),
-    BeginEdit(MsgId),
+    BeginEdit {
+        chat: ChatId,
+        id: MsgId,
+    },
     EditLast,
     CancelEdit,
     ToggleEmoji,
@@ -61,6 +67,8 @@ pub enum UserAction {
     LoginPhone(String),
     LoginCode(String),
     LoginPassword(String),
+    /// Give a reconnected worker the previous worker's unresolved sends.
+    RestoreUnsent(Vec<Message>),
     Retry(MsgId),
     DismissFailed(MsgId),
 }

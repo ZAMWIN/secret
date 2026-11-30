@@ -4,7 +4,7 @@
 //! [`crate::state::State`] copy; no model is ever replaced wholesale unless a
 //! full snapshot is explicitly requested at startup.
 
-use crate::model::{Chat, ChatId, Folder, Message, MsgId, SearchHit};
+use crate::model::{Chat, ChatId, DeleteScope, Folder, Message, MsgId, SearchHit};
 
 /// Status of the sign-in flow shown before the main window.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -68,7 +68,10 @@ pub enum Delta {
         prepend: bool,
     },
     MessageUpsert(Message),
-    MessageRemoved(MsgId),
+    MessagesRemoved {
+        scope: DeleteScope,
+        ids: Vec<MsgId>,
+    },
     Selected(Option<ChatId>),
     Folders(Vec<Folder>),
     ActiveFolder(i64),
@@ -81,6 +84,10 @@ pub enum Delta {
     Presence(Option<String>),
     Unread(u32),
     Login(LoginStep),
+    /// The current credential was rejected; the login step is unchanged.
+    LoginError(String),
+    /// The authenticated account signed out and its in-memory data is invalid.
+    SignedOut,
     Profile(Option<Profile>),
     Settings(Settings),
     Status(Status),

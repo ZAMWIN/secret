@@ -114,6 +114,8 @@ pub struct MessageInfo {
     pub is_outgoing: bool,
     /// Sender identity for grouping consecutive bubbles, when Telegram includes it.
     pub sender: Option<PeerId>,
+    /// Display name for the sender, when it is available in the peer cache.
+    pub sender_name: Option<String>,
     /// Unix timestamp of the message, taken from the TL `date` field.
     pub date: i32,
     /// Localized label for `date` (clock, yesterday, weekday or full date).
@@ -494,6 +496,10 @@ pub fn message_info(message: &Message, read_outbox_max_id: i32) -> MessageInfo {
         date: date_timestamp(message),
         is_outgoing: message.outgoing(),
         sender: message.sender_id(),
+        sender_name: message
+            .sender()
+            .and_then(|peer| peer.name())
+            .map(str::to_owned),
         reply_to: message.reply_to_message_id(),
         is_read: message_is_read(message, read_outbox_max_id),
     })
@@ -517,6 +523,7 @@ struct SnapshotParts<'a> {
     date: i32,
     is_outgoing: bool,
     sender: Option<PeerId>,
+    sender_name: Option<String>,
     reply_to: Option<i32>,
     is_read: bool,
 }
@@ -532,6 +539,7 @@ fn message_snapshot(parts: SnapshotParts<'_>) -> MessageInfo {
         date,
         is_outgoing,
         sender,
+        sender_name,
         reply_to,
         is_read,
     } = parts;
@@ -544,6 +552,7 @@ fn message_snapshot(parts: SnapshotParts<'_>) -> MessageInfo {
         text,
         is_outgoing,
         sender,
+        sender_name,
         date,
         date_label: date_format::format_date(date),
         id,
@@ -569,6 +578,7 @@ pub fn optimistic_message(text: &str, random_id: i64) -> MessageInfo {
         rich_text: text_parser::format_markdown(text, &[]),
         is_outgoing: true,
         sender: None,
+        sender_name: Some("Me".into()),
         date,
         date_label: date_format::format_date(date),
         id: -(magnitude as i32),
@@ -794,6 +804,7 @@ mod tests {
             date: 1,
             is_outgoing: false,
             sender: None,
+            sender_name: Some("Ada Lovelace".into()),
             reply_to: None,
             is_read: true,
         });

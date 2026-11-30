@@ -5,8 +5,10 @@
 //! icon plus coloured caption, unread badges follow mute state and pinned chats
 //! show a pin glyph instead of an emoji.
 
+use std::ops::Range;
+
 use chrono::Offset;
-use iced::widget::{button, container, row, scrollable, svg, text, text_input, Column};
+use iced::widget::{button, container, row, scrollable, svg, text, text_input, Column, Space};
 use iced::{Element, Fill};
 use tg_app::layout_config::LayoutConfig;
 use tg_app::model::Preview;
@@ -17,28 +19,51 @@ use crate::icons;
 use crate::message::{ContextTarget, Message};
 use crate::theme::{rgb, ThemeTokens};
 
+pub(crate) const SCROLL_ID: &str = "dialog-list";
+const ROW_HEIGHT: f32 = 68.0;
+const OVERSCAN: usize = 4;
+
 /// Render the sidebar from state and configured width.
-pub fn view<'a>(state: &'a State, config: &'a LayoutConfig) -> Element<'a, Message> {
+pub fn view<'a>(
+    state: &'a State,
+    config: &'a LayoutConfig,
+    offset: f32,
+    viewport: f32,
+) -> Element<'a, Message> {
     let tokens = ThemeTokens::default();
     let search = text_input("Search", &state.query)
         .on_input(Message::SearchInput)
         .padding(8)
         .width(Fill);
-    let mut list = Column::new().spacing(0);
-
-    if state.active_folder == 1 {
+    let archived = usize::from(state.active_folder == 1);
+    let chats: Vec<_> = state.visible_chat_rows().collect();
+    let count = archived + chats.len();
+    let window = row_window(count, offset, viewport);
+    let mut list = Column::new().width(Fill);
+    list = list.push(Space::new().height(window.start as f32 * ROW_HEIGHT));
+    if archived != 0 && window.contains(&0) {
         list = list.push(archived_row(state, &tokens));
     }
-    for chat in state.visible_chats() {
-        list = list.push(dialog_row(&chat, &tokens));
+    let now = chrono::Local::now();
+    let utc_offset = now.offset().fix().local_minus_utc();
+    for chat in &chats[window.start.saturating_sub(archived)..window.end.saturating_sub(archived)] {
+        let date = layout_core::format_dialog_date_at(chat.date, now.timestamp(), utc_offset);
+        list = list.push(dialog_row(chat, date, &tokens));
     }
+    list = list.push(Space::new().height((count - window.end) as f32 * ROW_HEIGHT));
 
     container(
         Column::new()
             .push(search)
             .push(
                 scrollable(list)
+                    .id(SCROLL_ID)
+                    .width(Fill)
                     .height(Fill)
+                    .on_scroll(|viewport| Message::SidebarScrolled {
+                        offset: viewport.absolute_offset().y,
+                        height: viewport.bounds().height,
+                    })
                     .style(ThemeTokens::themed_scrollbar),
             )
             .spacing(6),
@@ -50,6 +75,14 @@ pub fn view<'a>(state: &'a State, config: &'a LayoutConfig) -> Element<'a, Messa
     .into()
 }
 
+fn row_window(count: usize, offset: f32, viewport: f32) -> Range<usize> {
+    let max_offset = (count as f32 * ROW_HEIGHT - viewport).max(0.0);
+    let offset = offset.clamp(0.0, max_offset);
+    let start = (offset / ROW_HEIGHT) as usize;
+    let end = ((offset + viewport) / ROW_HEIGHT).ceil() as usize;
+    start.saturating_sub(OVERSCAN)..end.saturating_add(OVERSCAN).min(count)
+}
+
 fn semibold() -> iced::Font {
     iced::Font {
         weight: iced::font::Weight::Semibold,
@@ -59,19 +92,26 @@ fn semibold() -> iced::Font {
 
 /// Cut a label to one line; tdesktop ellipsises rather than wrapping.
 pub fn ellipsis(value: &str, max_chars: usize) -> String {
-    let chars: Vec<char> = value.chars().collect();
-    if chars.len() <= max_chars {
-        return value.to_owned();
-    }
     if max_chars == 0 {
         return String::new();
     }
-    let mut out: String = chars[..max_chars - 1].iter().collect();
+    let mut indices = value.char_indices().skip(max_chars - 1);
+    let Some((end, _)) = indices.next() else {
+        return value.to_owned();
+    };
+    if indices.next().is_none() {
+        return value.to_owned();
+    }
+    let mut out = value[..end].to_owned();
     out.push('…');
     out
 }
 
-fn dialog_row(chat: &tg_app::model::Chat, tokens: &ThemeTokens) -> Element<'static, Message> {
+fn dialog_row(
+    chat: &tg_app::model::Chat,
+    date: String,
+    tokens: &ThemeTokens,
+) -> Element<'static, Message> {
     let badge = if chat.muted {
         tokens.muted
     } else {
@@ -82,10 +122,7 @@ fn dialog_row(chat: &tg_app::model::Chat, tokens: &ThemeTokens) -> Element<'stat
         .size(14)
         .color(tokens.text)
         .width(Fill);
-    let mut head = row![
-        name,
-        text(dialog_time(chat.date)).size(12).color(tokens.muted)
-    ];
+    let mut head = row![name, text(date).size(12).color(tokens.muted)];
     if chat.pinned {
         head = head.push(svg(icons::handle("map-pin")).width(12).height(12));
     }
@@ -123,8 +160,11 @@ fn dialog_row(chat: &tg_app::model::Chat, tokens: &ThemeTokens) -> Element<'stat
             .center_y(Fill),
         );
     }
-    button(container(content).height(68))
+    button(container(content).height(Fill))
         .width(Fill)
+        .height(ROW_HEIGHT)
+        .padding(0)
+        .clip(true)
         .style(ThemeTokens::flat_button(tokens.sidebar_bg, tokens.text))
         .on_press(Message::Action(UserAction::SelectChat(chat.id)))
         .into()
@@ -189,16 +229,14 @@ fn archived_row(state: &State, tokens: &ThemeTokens) -> Element<'static, Message
                 .size(13)
                 .color(tokens.muted),
         );
-    button(container(row![avatar, body].spacing(10).padding([8, 8])).height(68))
+    button(container(row![avatar, body].spacing(10).padding([8, 8])).height(Fill))
         .width(Fill)
+        .height(ROW_HEIGHT)
+        .padding(0)
+        .clip(true)
         .style(ThemeTokens::flat_button(tokens.sidebar_bg, tokens.text))
         .on_press(Message::OpenMenu(ContextTarget::Chat(1)))
         .into()
-}
-
-fn dialog_time(timestamp: i64) -> String {
-    let offset = chrono::Local::now().offset().fix().local_minus_utc();
-    layout_core::format_dialog_date_at(timestamp, chrono::Utc::now().timestamp(), offset)
 }
 
 #[cfg(test)]
@@ -206,9 +244,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_thousand_dialogs_keep_constant_scroll_height_and_reach_the_last_row() {
+        let count = 1_000;
+        let viewport = 600.0;
+        for offset in [0.0, 31_234.0, count as f32 * ROW_HEIGHT - viewport] {
+            let window = row_window(count, offset, viewport);
+            assert!(window.len() <= 20, "built {} rows", window.len());
+            assert_eq!(
+                (window.start + window.len() + count - window.end) as f32 * ROW_HEIGHT,
+                count as f32 * ROW_HEIGHT
+            );
+        }
+        assert_eq!(row_window(count, 67_400.0, viewport).end, count);
+    }
+
+    #[test]
+    fn shrinking_the_list_keeps_rows_visible_at_a_stale_scroll_offset() {
+        assert_eq!(row_window(2, 67_400.0, 600.0), 0..2);
+        assert_eq!(row_window(0, 67_400.0, 600.0), 0..0);
+    }
+
+    #[test]
     fn dialog_time_for_recent_is_a_clock_not_epoch() {
-        let now = chrono::Utc::now().timestamp();
-        let label = dialog_time(now - 3_600);
+        let now = chrono::Local::now();
+        let label = layout_core::format_dialog_date_at(
+            now.timestamp() - 3_600,
+            now.timestamp(),
+            now.offset().fix().local_minus_utc(),
+        );
         assert!(!label.contains("01.01.70"), "got {label}");
         assert!(label.contains(':'));
     }

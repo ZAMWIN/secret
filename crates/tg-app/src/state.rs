@@ -87,32 +87,35 @@ impl State {
             } => {
                 let feed = self.messages.entry(chat_id).or_default();
                 if prepend {
-                    for message in messages {
-                        if !feed.iter().any(|old| old.id == message.id) {
-                            feed.insert(0, message);
-                        }
-                    }
+                    // Keep the existing copy when a page overlaps an edit/live update.
+                    feed.extend(messages);
+                    feed.sort_by_key(message_order);
+                    feed.dedup_by_key(|message| message.id);
                 } else {
+                    let mut messages = messages;
+                    messages.extend(feed.drain(..).filter(|message| message.id < 0));
+                    messages.sort_by_key(message_order);
+                    messages.dedup_by_key(|message| message.id);
                     *feed = messages;
                 }
             }
             Delta::MessageUpsert(message) => {
                 let feed = self.messages.entry(message.chat_id).or_default();
+                if message.id > 0 && message.random_id != 0 {
+                    feed.retain(|row| row.id > 0 || row.random_id != message.random_id);
+                }
                 if let Some(old) = feed.iter_mut().find(|m| m.id == message.id) {
-                    *old = message;
-                } else if let Some(old) = feed
-                    .iter_mut()
-                    .find(|m| m.id < 0 && m.random_id != 0 && m.random_id == message.random_id)
-                {
                     *old = message;
                 } else {
                     feed.push(message);
                 }
-                feed.sort_by_key(|m| m.id);
+                feed.sort_by_key(message_order);
             }
-            Delta::MessageRemoved(id) => {
-                for feed in self.messages.values_mut() {
-                    feed.retain(|m| m.id != id);
+            Delta::MessagesRemoved { scope, ids } => {
+                for (&chat, feed) in &mut self.messages {
+                    if scope.matches(chat) {
+                        feed.retain(|message| !ids.contains(&message.id));
+                    }
                 }
             }
             Delta::Selected(id) => self.selected = id,
@@ -127,17 +130,24 @@ impl State {
             Delta::Presence(presence) => self.presence = presence,
             Delta::Unread(total) => self.unread_total = total,
             Delta::Login(step) => self.login = step,
+            Delta::SignedOut => *self = Self::new(),
             Delta::Profile(profile) => self.profile = profile,
             Delta::Settings(settings) => self.settings = settings,
             Delta::Status(status) => self.status = status,
             Delta::Loading(loading) => self.loading = loading,
             Delta::EmojiToggle => self.emoji_open = !self.emoji_open,
-            Delta::Toast(_) => {}
+            Delta::LoginError(_) | Delta::Toast(_) => {}
         }
     }
 
     /// Visible chats for the active folder, already sorted.
     pub fn visible_chats(&self) -> Vec<Chat> {
+        self.visible_chat_rows().cloned().collect()
+    }
+
+    /// Borrow the matching rows so the sidebar can build just its viewport.
+    pub fn visible_chat_rows(&self) -> impl Iterator<Item = &Chat> {
+        let query = self.query.to_lowercase();
         self.chats
             .iter()
             .filter(|chat| match self.active_folder {
@@ -145,9 +155,7 @@ impl State {
                 0 => !chat.archived,
                 folder => chat.folders.contains(&folder) && !chat.archived,
             })
-            .filter(|chat| self.matches_query(chat))
-            .cloned()
-            .collect()
+            .filter(move |chat| query.is_empty() || chat.title.to_lowercase().contains(&query))
     }
 
     /// Open messages for the selected chat.
@@ -158,23 +166,23 @@ impl State {
             .unwrap_or(&[])
     }
 
-    fn matches_query(&self, chat: &Chat) -> bool {
-        self.query.is_empty()
-            || chat
-                .title
-                .to_lowercase()
-                .contains(&self.query.to_lowercase())
-    }
-
     fn sort(chats: &mut [Chat]) {
         chats.sort_by(|a, b| b.pinned.cmp(&a.pinned).then_with(|| b.date.cmp(&a.date)));
+    }
+}
+
+fn message_order(message: &Message) -> (bool, i64, MsgId) {
+    if message.id < 0 {
+        (true, message.date, message.id)
+    } else {
+        (false, 0, message.id)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{ChatKind, Preview, SendState};
+    use crate::model::{ChatKind, DeleteScope, Preview, SendState};
 
     fn chat(id: i64, date: i64, pinned: bool) -> Chat {
         Chat {
@@ -253,5 +261,66 @@ mod tests {
         edited.text = "edited".into();
         state.apply(Delta::MessageUpsert(edited));
         assert_eq!(state.messages[&1][1].text, "edited");
+    }
+
+    #[test]
+    fn failed_send_stays_at_the_bottom_after_a_history_refresh() {
+        let mut state = State::new();
+        let mut failed = message(-99, 1, 99);
+        failed.state = SendState::Failed;
+        state.apply(Delta::MessageUpsert(failed.clone()));
+        state.apply(Delta::Messages {
+            chat_id: 1,
+            messages: vec![message(42, 1, 0)],
+            prepend: false,
+        });
+        assert_eq!(state.messages[&1].last(), Some(&failed));
+        state.apply(Delta::MessageUpsert(message(42, 1, 99)));
+        assert_eq!(state.messages[&1].len(), 1);
+    }
+
+    #[test]
+    fn older_pages_stay_in_chronological_order() {
+        let mut state = State::new();
+        state.apply(Delta::Messages {
+            chat_id: 1,
+            messages: vec![message(3, 1, 0), message(4, 1, 0)],
+            prepend: false,
+        });
+        state.apply(Delta::Messages {
+            chat_id: 1,
+            messages: vec![message(1, 1, 0), message(2, 1, 0), message(3, 1, 0)],
+            prepend: true,
+        });
+        let ids: Vec<_> = state.messages[&1].iter().map(|row| row.id).collect();
+        assert_eq!(ids, [1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn a_channel_delete_keeps_the_same_ids_in_other_chats_and_removes_the_whole_batch() {
+        let channel = -1_000_000_000_001;
+        let other_channel = -1_000_000_000_002;
+        let mut state = State::new();
+        for chat in [channel, other_channel, 10] {
+            state.apply(Delta::Messages {
+                chat_id: chat,
+                messages: vec![message(42, chat, 0), message(43, chat, 0)],
+                prepend: false,
+            });
+        }
+        state.apply(Delta::MessagesRemoved {
+            scope: DeleteScope::Chat(channel),
+            ids: vec![42, 43],
+        });
+        assert!(state.messages[&channel].is_empty());
+        assert_eq!(state.messages[&other_channel].len(), 2);
+        assert_eq!(state.messages[&10].len(), 2);
+
+        state.apply(Delta::MessagesRemoved {
+            scope: DeleteScope::NonChannel,
+            ids: vec![42],
+        });
+        assert_eq!(state.messages[&other_channel].len(), 2);
+        assert_eq!(state.messages[&10][0].id, 43);
     }
 }

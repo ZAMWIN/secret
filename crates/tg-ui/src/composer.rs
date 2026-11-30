@@ -18,12 +18,10 @@ use crate::theme::ThemeTokens;
 pub fn view<'a>(state: &'a State) -> Element<'a, Message> {
     let tokens = ThemeTokens::default();
     let height = composer_height(&state.draft);
+    let submit = submit_action(state).map(Message::Action);
     let input = text_input("Message", &state.draft)
         .on_input(Message::ComposerInput)
-        .on_submit(Message::Action(UserAction::Send {
-            text: state.draft.clone(),
-            reply_to: state.reply_to,
-        }))
+        .on_submit_maybe(submit.clone())
         .padding(10)
         .width(iced::Fill);
 
@@ -69,10 +67,7 @@ pub fn view<'a>(state: &'a State) -> Element<'a, Message> {
             .on_press(Message::Action(UserAction::ToggleEmoji))
             .style(ThemeTokens::flat_button(tokens.header_bg, tokens.text)),
         button(svg(icons::handle("send")).width(20).height(20))
-            .on_press(Message::Action(UserAction::Send {
-                text: state.draft.clone(),
-                reply_to: state.reply_to,
-            }))
+            .on_press_maybe(submit)
             .style(ThemeTokens::flat_button(tokens.accent, tokens.text)),
     ]
     .spacing(6)
@@ -80,6 +75,19 @@ pub fn view<'a>(state: &'a State) -> Element<'a, Message> {
 
     top.push(container(controls).height(Length::Fixed(height as f32)))
         .into()
+}
+
+fn submit_action(state: &State) -> Option<UserAction> {
+    let chat = state.selected.filter(|_| !state.draft.trim().is_empty())?;
+    let text = state.draft.clone();
+    Some(match state.editing {
+        Some(id) => UserAction::Edit { chat, id, text },
+        None => UserAction::Send {
+            chat,
+            text,
+            reply_to: state.reply_to,
+        },
+    })
 }
 
 fn composer_height(draft: &str) -> u32 {
@@ -140,6 +148,22 @@ fn emoji_panel<'a>(tokens: &ThemeTokens) -> Element<'a, Message> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn submitting_while_editing_targets_the_existing_message() {
+        let mut state = State::new();
+        state.selected = Some(10);
+        state.draft = "updated".into();
+        state.editing = Some(42);
+        assert_eq!(
+            submit_action(&state),
+            Some(UserAction::Edit {
+                chat: 10,
+                id: 42,
+                text: "updated".into()
+            })
+        );
+    }
 
     #[test]
     fn composer_height_stays_within_bounds() {

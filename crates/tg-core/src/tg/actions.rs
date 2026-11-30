@@ -7,7 +7,7 @@ use std::path::Path;
 
 use anyhow::{Context as _, Result};
 use grammers_client::message::InputMessage;
-use grammers_client::session::types::PeerRef;
+use grammers_client::session::types::{PeerKind, PeerRef};
 use grammers_client::{tl, Client};
 
 use super::client::message_info;
@@ -85,16 +85,35 @@ pub async fn edit_message(
     Ok(())
 }
 
-/// Delete messages for both sides of the conversation.
+/// Delete messages for everyone when `revoke` is set, or only for this account.
 ///
 /// # Errors
 ///
 /// Returns an error when Telegram refuses the deletion.
-pub async fn delete_messages(client: &Client, peer: &PeerRef, ids: &[i32]) -> Result<()> {
-    client
-        .delete_messages(*peer, ids)
-        .await
-        .context("delete messages")?;
+pub async fn delete_messages(
+    client: &Client,
+    peer: &PeerRef,
+    ids: &[i32],
+    revoke: bool,
+) -> Result<()> {
+    if revoke {
+        client
+            .delete_messages(*peer, ids)
+            .await
+            .context("delete messages")?;
+    } else {
+        anyhow::ensure!(
+            peer.id.kind() != PeerKind::Channel,
+            "channel messages can only be deleted for everyone"
+        );
+        client
+            .invoke(&tl::functions::messages::DeleteMessages {
+                revoke,
+                id: ids.to_vec(),
+            })
+            .await
+            .context("delete messages for this account")?;
+    }
     Ok(())
 }
 

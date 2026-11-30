@@ -35,17 +35,19 @@ pub struct Startup {
 /// The `.env` file is read here, at the application boundary; neither the
 /// agent nor any test reads it.
 pub fn detect(args: &[String]) -> Startup {
-    dotenvy::dotenv().ok();
-    let env_path = std::env::var("TG_SESSION_PATH").ok();
-    let data_dir = dirs::data_dir().unwrap_or_else(|| PathBuf::from("."));
-    let session_path = tg_core::tg::auth::resolve_session_path(env_path.as_deref(), &data_dir);
-    let proxy_addr =
-        std::env::var("TG_MT_PROXY_ADDR").unwrap_or_else(|_| "127.0.0.1:1443".to_owned());
     let mode = if args.iter().any(|arg| arg == "--mock") {
         Mode::Mock
     } else {
         Mode::Real
     };
+    if mode == Mode::Real && !cfg!(test) {
+        dotenvy::dotenv().ok();
+    }
+    let env_path = std::env::var("TG_SESSION_PATH").ok();
+    let data_dir = dirs::data_dir().unwrap_or_else(|| PathBuf::from("."));
+    let session_path = tg_core::tg::auth::resolve_session_path(env_path.as_deref(), &data_dir);
+    let proxy_addr =
+        std::env::var("TG_MT_PROXY_ADDR").unwrap_or_else(|_| "127.0.0.1:1443".to_owned());
     Startup {
         version: env!("CARGO_PKG_VERSION"),
         mode,

@@ -14,7 +14,7 @@ use grammers_client::client::{LoginToken, PasswordToken};
 use grammers_client::sender::SenderPool;
 use grammers_client::session::storages::SqliteSession;
 use grammers_client::session::updates::UpdatesLike;
-use grammers_client::{Client, SignInError};
+use grammers_client::{tl, Client, SignInError};
 use tokio::sync::{mpsc, Mutex};
 use tokio::task::JoinSet;
 
@@ -228,14 +228,31 @@ impl AuthSession {
     /// password step. Never logs the password.
     pub async fn submit_password(&self, pass: &str) -> Result<AuthStep> {
         let mut state = self.state.lock().await;
-        let token = state
-            .password_token
-            .take()
-            .context("2fa password is not required")?;
+        let next = state.phase.after_password()?;
+        let token = match state.password_token.take() {
+            Some(token) => token,
+            None => {
+                // Grammers consumes the token on transport/RPC errors. Obtain fresh SRP parameters on retry.
+                let password: tl::types::account::Password = self
+                    .client
+                    .invoke(&tl::functions::account::GetPassword {})
+                    .await
+                    .context("refresh 2fa parameters")?
+                    .into();
+                anyhow::ensure!(
+                    password.has_password
+                        && password.current_algo.is_some()
+                        && password.srp_id.is_some()
+                        && password.srp_b.is_some(),
+                    "missing 2fa parameters"
+                );
+                PasswordToken::new(password)
+            }
+        };
 
-        match self.client.check_password(token, pass.trim()).await {
+        match self.client.check_password(token, pass).await {
             Ok(_) => {
-                state.phase = state.phase.after_password()?;
+                state.phase = next;
                 verify_session_file(&self.session_path)?;
                 Ok(AuthStep::LoggedIn)
             }

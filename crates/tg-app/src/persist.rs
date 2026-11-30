@@ -5,6 +5,7 @@
 //! into place, so a crash cannot leave truncated JSON.
 
 use std::collections::BTreeMap;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -132,12 +133,19 @@ fn save_drafts_from(dir: &Path, drafts: &BTreeMap<i64, String>) -> anyhow::Resul
 fn atomic_write(dir: &Path, name: &str, bytes: &[u8]) -> anyhow::Result<()> {
     std::fs::create_dir_all(dir)?;
     let target = dir.join(name);
-    let temporary = dir.join(format!(".{name}.tmp"));
-    std::fs::write(&temporary, bytes)?;
-    if target.exists() {
-        std::fs::remove_file(&target)?;
+    let token = rand::random::<u64>();
+    let temporary = dir.join(format!(".{name}.{token:016x}.tmp"));
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temporary)?;
+    let written = file.write_all(bytes).and_then(|()| file.sync_all());
+    drop(file);
+    let replaced = written.and_then(|()| std::fs::rename(&temporary, target));
+    if replaced.is_err() {
+        let _ = std::fs::remove_file(&temporary);
     }
-    std::fs::rename(&temporary, &target)?;
+    replaced?;
     Ok(())
 }
 
@@ -178,6 +186,17 @@ mod tests {
             load_drafts_from(&dir).get(&10).map(String::as_str),
             Some("hello")
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_second_save_replaces_the_previous_snapshot() {
+        let dir = temp_dir("drafts-replace");
+        let first = BTreeMap::from([(1, "sent text".to_owned()), (2, "keep".to_owned())]);
+        let second = BTreeMap::from([(2, "keep".to_owned())]);
+        save_drafts_from(&dir, &first).expect("first snapshot");
+        save_drafts_from(&dir, &second).expect("replacement snapshot");
+        assert_eq!(load_drafts_from(&dir), second);
         let _ = std::fs::remove_dir_all(dir);
     }
 }

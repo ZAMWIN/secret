@@ -16,20 +16,23 @@ use anyhow::{anyhow, Context as _, Result};
 use tg_core::tg::auth_session::{AuthSession, AuthStep};
 use tg_core::tg::client::{self, DialogInfo, DialogKind, FolderInfo, MessageInfo as CoreMessage};
 use tg_core::tg::downloader::MediaKind as CoreMediaKind;
-use tg_core::tg::updates::{self, LiveEvent as CoreLiveEvent};
-use tg_core::tg::{Client, DialogIter, PeerId, PeerRef};
-use tokio::sync::{broadcast, Mutex};
+use tg_core::tg::updates::{self, DeleteScope as CoreDeleteScope, LiveEvent as CoreLiveEvent};
+use tg_core::tg::{Client, PeerId, PeerRef};
+use tokio::sync::{broadcast, Mutex, OnceCell};
+use tokio::task::JoinSet;
 
 use crate::client::{Acknowledgement, LiveEvent, TgClient};
 use crate::delta::{LoginStep, Profile};
 use crate::model::{
-    Chat, ChatId, ChatKind, Folder, MediaKind, Message, MsgId, Preview, SearchHit, SendState,
+    Chat, ChatId, ChatKind, DeleteScope, Folder, MediaKind, Message, MsgId, Preview, SearchHit,
+    SendState,
 };
 
 /// How many dialogs to load per page and hold in memory.
 pub const DIALOG_PAGE: usize = 100;
 /// Upper bound for cached conversations.
 pub const DIALOG_CAP: usize = 1_000;
+static PROXY_BRIDGE: OnceCell<()> = OnceCell::const_new();
 
 /// Authorized client, peer cache and live-event bridge.
 pub struct RealTg {
@@ -37,21 +40,26 @@ pub struct RealTg {
     auth: Arc<AuthSession>,
     peers: Arc<Mutex<HashMap<ChatId, PeerRef>>>,
     reads: Arc<Mutex<HashMap<ChatId, i32>>>,
-    dialog_iter: Mutex<Option<DialogIter>>,
     live: broadcast::Sender<LiveEvent>,
+    update_tasks: Mutex<JoinSet<()>>,
     /// Set with `TG_READ_ONLY=1` for safe verification: no Telegram mutation.
     read_only: bool,
 }
 
 impl RealTg {
-    /// Load the SQLite session, start the proxy bridge and the update stream.
+    /// Load the SQLite session and start the process-wide proxy bridge.
     ///
     /// No mutation of Telegram state happens here; this is safe for the
     /// read-only verification pass.
     pub async fn connect(api_id: i32, api_hash: &str, session_path: &Path) -> Result<Self> {
-        if let Some(config) = tg_core::proxy_bridge::from_env()? {
-            tg_core::proxy_bridge::spawn(config).await?;
-        }
+        PROXY_BRIDGE
+            .get_or_try_init(|| async {
+                if let Some(config) = tg_core::proxy_bridge::from_env()? {
+                    tg_core::proxy_bridge::spawn(config).await?;
+                }
+                Ok::<(), anyhow::Error>(())
+            })
+            .await?;
         let auth = Arc::new(
             AuthSession::connect(api_id, api_hash, session_path)
                 .await
@@ -62,31 +70,39 @@ impl RealTg {
         let peers: Arc<Mutex<HashMap<ChatId, PeerRef>>> = Arc::new(Mutex::new(HashMap::new()));
         let reads: Arc<Mutex<HashMap<ChatId, i32>>> = Arc::new(Mutex::new(HashMap::new()));
 
-        let (core_tx, mut core_rx) = tokio::sync::mpsc::channel(256);
-        if let Some(raw) = auth.take_updates().await {
-            let stream_client = client.clone();
-            tokio::spawn(async move {
-                let _ = updates::stream_once(stream_client, raw, &core_tx).await;
-            });
-        }
-        let bridge_live = live.clone();
-        tokio::spawn(async move {
-            while let Some(event) = core_rx.recv().await {
-                if let Some(mapped) = translate(event) {
-                    let _ = bridge_live.send(mapped);
-                }
-            }
-        });
-
         Ok(Self {
             client,
             auth,
             peers,
             reads,
-            dialog_iter: Mutex::new(None),
             live,
+            update_tasks: Mutex::new(JoinSet::new()),
             read_only: std::env::var("TG_READ_ONLY").is_ok(),
         })
+    }
+
+    async fn start_updates(&self) {
+        let Some(raw) = self.auth.take_updates().await else {
+            return;
+        };
+        let (core_tx, mut core_rx) = tokio::sync::mpsc::channel(256);
+        let client = self.client.clone();
+        let live = self.live.clone();
+        self.update_tasks.lock().await.spawn(async move {
+            let stream = async move { updates::stream_once(client, raw, &core_tx).await };
+            let forward = async {
+                while let Some(event) = core_rx.recv().await {
+                    if let Some(event) = translate(event) {
+                        let _ = live.send(event);
+                    }
+                }
+            };
+            // Deliver any updates already queued before reporting the lost connection.
+            let (result, ()) = tokio::join!(stream, forward);
+            if let Err(error) = result {
+                let _ = live.send(LiveEvent::Disconnected(format!("{error:#}")));
+            }
+        });
     }
 
     /// Receiver for app-level live events.
@@ -207,7 +223,10 @@ fn map_message(info: CoreMessage, chat: ChatId) -> Message {
         sender_name: if info.is_outgoing {
             "Me".into()
         } else {
-            "Peer".into()
+            info.sender_name
+                .clone()
+                .filter(|name| !name.trim().is_empty())
+                .unwrap_or_else(|| "Unknown sender".into())
         },
         sender_color: 0x6ab3f3,
         text: info.text,
@@ -258,13 +277,13 @@ fn translate(event: CoreLiveEvent) -> Option<LiveEvent> {
         CoreLiveEvent::MessageEdited { peer, message } => {
             Some(LiveEvent::Edited(map_message(message, id_of(peer))))
         }
-        CoreLiveEvent::MessagesDeleted { ids, .. } => ids
-            .into_iter()
-            .map(|id| LiveEvent::Deleted {
-                chat_id: 0,
-                id: i64::from(id),
-            })
-            .next(),
+        CoreLiveEvent::MessagesDeleted { scope, ids } => Some(LiveEvent::Deleted {
+            scope: match scope {
+                CoreDeleteScope::NonChannel => DeleteScope::NonChannel,
+                CoreDeleteScope::Channel(peer) => DeleteScope::Chat(id_of(peer)),
+            },
+            ids: ids.into_iter().map(i64::from).collect(),
+        }),
         CoreLiveEvent::MessageId { nonce, id } => Some(LiveEvent::Acknowledged {
             random_id: nonce,
             id: i64::from(id),
@@ -287,11 +306,10 @@ fn translate(event: CoreLiveEvent) -> Option<LiveEvent> {
 
 impl TgClient for RealTg {
     async fn chats(&self) -> Result<Vec<Chat>> {
-        let mut guard = self.dialog_iter.lock().await;
-        let iter = guard.get_or_insert_with(|| client::new_dialog_iter(&self.client));
+        let mut iter = client::new_dialog_iter(&self.client);
         let mut chats = Vec::new();
         for _ in 0..(DIALOG_CAP / DIALOG_PAGE) {
-            let page = client::list_dialogs(&self.client, iter, DIALOG_PAGE).await?;
+            let page = client::list_dialogs(&self.client, &mut iter, DIALOG_PAGE).await?;
             for info in page.dialogs {
                 self.remember(&info).await;
                 chats.push(map_chat(info));
@@ -300,6 +318,7 @@ impl TgClient for RealTg {
                 break;
             }
         }
+        self.start_updates().await;
         Ok(chats)
     }
 
@@ -379,14 +398,14 @@ impl TgClient for RealTg {
         tg_core::tg::actions::edit_message(&self.client, &peer, i32::try_from(id)?, &text).await
     }
 
-    async fn delete(&self, chat_id: ChatId, ids: Vec<MsgId>, _revoke: bool) -> Result<()> {
+    async fn delete(&self, chat_id: ChatId, ids: Vec<MsgId>, revoke: bool) -> Result<()> {
         self.guard_write()?;
         let peer = self.peer(chat_id).await?;
         let ids: Result<Vec<i32>> = ids
             .into_iter()
             .map(|id| i32::try_from(id).map_err(anyhow::Error::from))
             .collect();
-        tg_core::tg::actions::delete_messages(&self.client, &peer, &ids?).await
+        tg_core::tg::actions::delete_messages(&self.client, &peer, &ids?, revoke).await
     }
 
     async fn read(&self, chat_id: ChatId, _id: MsgId) -> Result<()> {
@@ -480,6 +499,30 @@ impl TgClient for RealTg {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn incoming_message_keeps_the_real_sender_name() {
+        let info = CoreMessage {
+            text: "hello".into(),
+            rich_text: "hello".into(),
+            is_outgoing: false,
+            sender: Some(PeerId::user(42).expect("valid user id")),
+            sender_name: Some("Ada Lovelace".into()),
+            date: 10,
+            date_label: "10:10".into(),
+            id: 7,
+            random_id: 0,
+            reply_to: None,
+            failed: false,
+            sent_at_ms: 0,
+            is_read: true,
+            media: None,
+            media_path: None,
+        };
+        let message = map_message(info, 42);
+        assert_eq!(message.sender_name, "Ada Lovelace");
+        assert!(!message.outgoing);
+    }
 
     #[test]
     fn chat_id_is_stable_for_a_peer() {

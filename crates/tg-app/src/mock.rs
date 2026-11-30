@@ -15,7 +15,8 @@ use tokio::sync::broadcast;
 use crate::client::{Acknowledgement, LiveEvent, TgClient};
 use crate::delta::{LoginStep, Profile};
 use crate::model::{
-    Chat, ChatId, ChatKind, Folder, MediaKind, Message, MsgId, Preview, SearchHit, SendState,
+    Chat, ChatId, ChatKind, DeleteScope, Folder, MediaKind, Message, MsgId, Preview, SearchHit,
+    SendState,
 };
 
 /// Mutable fixture state behind a short-lived lock.
@@ -24,6 +25,8 @@ struct MockData {
     messages: BTreeMap<ChatId, Vec<Message>>,
     next_id: i64,
     flood: bool,
+    #[cfg(test)]
+    fail_dialogs: bool,
 }
 
 /// Deterministic Telegram stand-in used by every app-layer test.
@@ -47,6 +50,8 @@ impl MockTg {
                 messages,
                 next_id: 1_000,
                 flood: false,
+                #[cfg(test)]
+                fail_dialogs: false,
             })),
             live,
         }
@@ -67,6 +72,11 @@ impl MockTg {
         if let Ok(mut data) = self.data.lock() {
             data.flood = flood;
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fail_dialogs(&self) {
+        self.lock().fail_dialogs = true;
     }
 
     /// Simulate an incoming message from another user.
@@ -267,7 +277,10 @@ fn fixture_history(chat_id: ChatId) -> Vec<Message> {
 
 impl TgClient for MockTg {
     async fn chats(&self) -> anyhow::Result<Vec<Chat>> {
-        Ok(self.lock().chats.clone())
+        let data = self.lock();
+        #[cfg(test)]
+        anyhow::ensure!(!data.fail_dialogs, "fixture dialog request failed");
+        Ok(data.chats.clone())
     }
 
     async fn folders(&self) -> anyhow::Result<Vec<Folder>> {
@@ -317,22 +330,19 @@ impl TgClient for MockTg {
     }
 
     async fn send(&self, message: Message) -> anyhow::Result<Acknowledgement> {
-        if self.lock().flood {
-            anyhow::bail!("FLOOD_WAIT_5");
-        }
-        let id = {
-            let mut data = self.lock();
-            let id = data.next_id;
-            data.next_id = data.next_id.saturating_add(1);
-            data.messages
-                .entry(message.chat_id)
-                .or_default()
-                .push(message.clone());
-            id
-        };
         let mut accepted = message;
-        accepted.id = id;
-        accepted.state = SendState::Sent;
+        {
+            let mut data = self.lock();
+            anyhow::ensure!(!data.flood, "FLOOD_WAIT_5");
+            accepted.id = data.next_id;
+            data.next_id = data.next_id.saturating_add(1);
+            accepted.state = SendState::Sent;
+            data.messages
+                .entry(accepted.chat_id)
+                .or_default()
+                .push(accepted.clone());
+        }
+        let id = accepted.id;
         self.emit(LiveEvent::Acknowledged {
             random_id: accepted.random_id,
             id,
@@ -368,9 +378,10 @@ impl TgClient for MockTg {
                 feed.retain(|m| !ids.contains(&m.id));
             }
         }
-        for id in ids {
-            self.emit(LiveEvent::Deleted { chat_id, id });
-        }
+        self.emit(LiveEvent::Deleted {
+            scope: DeleteScope::Chat(chat_id),
+            ids,
+        });
         Ok(())
     }
 
@@ -467,7 +478,8 @@ impl TgClient for MockTg {
         })
     }
 
-    async fn login_code(&self, _code: String) -> anyhow::Result<LoginStep> {
+    async fn login_code(&self, code: String) -> anyhow::Result<LoginStep> {
+        anyhow::ensure!(!code.trim().is_empty(), "invalid code");
         Ok(LoginStep::Password { hint: "2FA".into() })
     }
 

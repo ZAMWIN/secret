@@ -5,11 +5,11 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use iced::futures::channel::mpsc as future_mpsc;
 use iced::futures::{SinkExt, Stream};
-use iced::widget::{button, column, container, row, text, text_input};
+use iced::widget::{button, column, container, operation, row, text, text_input};
 use iced::{keyboard, time, Element, Fill, Subscription, Task};
 use tg_app::delta::{Delta, LoginStep, Status};
 use tg_app::layout_config::LayoutConfig;
@@ -22,7 +22,7 @@ use tg_app::{UserAction, Worker};
 use tokio::sync::mpsc;
 
 use crate::composer;
-use crate::feed::{self, FeedCache};
+use crate::feed;
 use crate::message::{ContextTarget, Message};
 use crate::rail;
 use crate::sidebar;
@@ -38,20 +38,29 @@ pub struct App {
     pub config: LayoutConfig,
     /// Persisted preferences.
     pub preferences: Preferences,
-    /// Cached bubble heights.
-    pub cache: FeedCache,
-    /// Current feed scroll offset and viewport height.
-    pub scroll: (f32, f32),
+    feed_revision: u64,
+    window_width: u32,
+    sidebar_offset: f32,
+    sidebar_height: f32,
     /// Shared login input.
     pub login_value: String,
+    login_pending: bool,
+    login_error: Option<String>,
+    connection_attempt: u64,
     /// Open context menu target.
     pub menu: Option<ContextTarget>,
+    pending_delete: Option<(i64, i64)>,
     /// Last visible short status.
     pub notice: String,
     /// Which adapter is active, used by the window title.
     pub mode: Mode,
     /// Per-chat drafts restored from disk.
     pub drafts: BTreeMap<i64, String>,
+    writing_drafts: bool,
+    dirty_drafts: bool,
+    closing_window: Option<iced::window::Id>,
+    search_timer: Option<iced::task::Handle>,
+    last_typing: Option<Instant>,
     /// Whether the in-chat search panel is open.
     pub search_open: bool,
 }
@@ -59,19 +68,39 @@ pub struct App {
 impl Default for App {
     fn default() -> Self {
         let config_path = persist::data_dir().join("config.toml");
-        let args: Vec<String> = std::env::args().collect();
+        let preferences = persist::load_preferences();
+        let mode = if std::env::args().any(|arg| arg == "--mock") {
+            Mode::Mock
+        } else {
+            Mode::Real
+        };
         Self {
-            mode: startup::detect(&args).mode,
-            drafts: persist::load_drafts(),
+            mode,
+            drafts: if mode == Mode::Real && !cfg!(test) {
+                persist::load_drafts()
+            } else {
+                BTreeMap::new()
+            },
+            writing_drafts: false,
+            dirty_drafts: false,
+            closing_window: None,
+            search_timer: None,
+            last_typing: None,
             search_open: false,
             state: State::new(),
             actions: None,
             config: LayoutConfig::load(&config_path),
-            preferences: persist::load_preferences(),
-            cache: FeedCache::default(),
-            scroll: (0.0, 600.0),
+            feed_revision: 0,
+            window_width: preferences.window.width,
+            sidebar_offset: 0.0,
+            sidebar_height: preferences.window.height as f32,
+            preferences,
             login_value: String::new(),
+            login_pending: false,
+            login_error: None,
+            connection_attempt: 0,
             menu: None,
+            pending_delete: None,
             notice: String::new(),
         }
     }
@@ -90,27 +119,85 @@ impl App {
 
 /// Persist the active draft off the UI thread.
 fn save_draft(app: &mut App) -> Task<Message> {
-    if let Some(id) = app.state.selected {
+    let Some(id) = app.state.selected.filter(|_| app.state.editing.is_none()) else {
+        return Task::none();
+    };
+    if app.state.draft.is_empty() {
+        app.drafts.remove(&id);
+    } else {
         app.drafts.insert(id, app.state.draft.clone());
     }
+    if app.mode == Mode::Mock {
+        return Task::none();
+    }
+    app.dirty_drafts = true;
+    write_drafts(app)
+}
+
+fn write_drafts(app: &mut App) -> Task<Message> {
+    if app.writing_drafts || !app.dirty_drafts {
+        return Task::none();
+    }
+    app.writing_drafts = true;
+    app.dirty_drafts = false;
     let drafts = app.drafts.clone();
     Task::perform(
         async move {
-            let _ = tokio::task::spawn_blocking(move || persist::save_drafts(&drafts)).await;
+            match tokio::task::spawn_blocking(move || persist::save_drafts(&drafts)).await {
+                Ok(result) => result.err().map(|error| error.to_string()),
+                Err(error) => Some(error.to_string()),
+            }
         },
-        |_| Message::Tick,
+        Message::DraftSaved,
     )
 }
 
 /// Handle one UI message.
 pub fn update(app: &mut App, message: Message) -> Task<Message> {
     match message {
+        Message::Connection(attempt, message) => {
+            if attempt == app.connection_attempt {
+                update(app, *message)
+            } else {
+                Task::none()
+            }
+        }
         Message::Ready(sender) => {
             app.actions = Some(sender);
+            let unsent: Vec<_> = app
+                .state
+                .messages
+                .values()
+                .flatten()
+                .filter(|message| message.id < 0)
+                .cloned()
+                .collect();
+            if !unsent.is_empty() {
+                send(app, UserAction::RestoreUnsent(unsent));
+            }
             Task::none()
         }
         Message::Delta(delta) => {
-            refresh_cache(app, &delta);
+            let selected = app.state.selected;
+            let reset_feed = matches!(&delta, Delta::Selected(id) if *id != selected);
+            let reset_sidebar = matches!(&delta, Delta::ActiveFolder(id) if *id != app.state.active_folder)
+                || matches!(&delta, Delta::Query(query) if *query != app.state.query);
+            let chat_changed = match &delta {
+                Delta::Messages { chat_id, .. } => Some(*chat_id) == selected,
+                Delta::MessageUpsert(message) => Some(message.chat_id) == selected,
+                Delta::MessagesRemoved { scope, ids } => {
+                    selected.is_some_and(|chat| scope.matches(chat))
+                        && app
+                            .state
+                            .open_messages()
+                            .iter()
+                            .any(|row| ids.contains(&row.id))
+                }
+                _ => false,
+            };
+            if chat_changed {
+                app.feed_revision = app.feed_revision.wrapping_add(1);
+            }
             if let Delta::Toast(text) = &delta {
                 app.notice = text.clone();
                 eprintln!("tg-rs: {text}");
@@ -118,48 +205,142 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             if let Delta::Status(Status::Error(text)) = &delta {
                 eprintln!("tg-rs: status: {text}");
             }
-            if let Delta::Login(LoginStep::Failed(text)) = &delta {
-                eprintln!("tg-rs: login: {text}");
+            match &delta {
+                Delta::SignedOut => {
+                    reset_account(app);
+                    return update(app, Message::Reconnect);
+                }
+                Delta::Login(LoginStep::Phone) => reset_account(app),
+                Delta::Login(_) => {
+                    app.login_pending = false;
+                    app.login_error = None;
+                }
+                Delta::LoginError(error) => {
+                    app.login_pending = false;
+                    app.login_error = Some(error.clone());
+                }
+                _ => {}
             }
             if let Delta::Unread(total) = &delta {
-                crate::taskbar::set_overlay(*total);
+                if *total != app.state.unread_total {
+                    crate::taskbar::set_overlay(*total);
+                }
             }
-            if let Delta::Selected(Some(id)) = &delta {
-                let draft = app.drafts.get(id).cloned().unwrap_or_default();
+            let restore_draft = matches!(&delta, Delta::Selected(_))
+                || matches!(&delta, Delta::Editing(None) if app.state.editing.is_some());
+            app.state.apply(delta);
+            if restore_draft {
+                let draft = app
+                    .state
+                    .selected
+                    .and_then(|id| app.drafts.get(&id))
+                    .cloned()
+                    .unwrap_or_default();
                 app.state.apply(Delta::Draft(draft));
             }
-            app.state.apply(delta);
-            Task::none()
+            if reset_feed {
+                app.menu = None;
+                app.pending_delete = None;
+                app.last_typing = None;
+                feed::latest()
+            } else if reset_sidebar {
+                sidebar_top(app)
+            } else {
+                Task::none()
+            }
         }
         Message::Action(action) => {
-            let mut task = Task::none();
-            if let UserAction::Send { .. } = &action {
-                task = save_draft(app);
+            if let UserAction::Send { chat, text, .. } = &action {
+                if app.state.selected != Some(*chat)
+                    || app.state.editing.is_some()
+                    || *text != app.state.draft
+                    || text.trim().is_empty()
+                {
+                    return Task::none();
+                }
+                if !send(app, action) {
+                    app.notice = "Not connected — draft kept".into();
+                    return Task::none();
+                }
                 app.state.apply(Delta::Draft(String::new()));
                 app.state.apply(Delta::Reply(None));
+                return save_draft(app);
+            }
+            if let UserAction::InsertEmoji(emoji) = action {
+                let mut draft = app.state.draft.clone();
+                draft.push_str(&emoji);
+                return update(app, Message::ComposerInput(draft));
+            }
+            if let UserAction::Delete { chat, id, .. } = &action {
+                if app.pending_delete != Some((*chat, *id)) {
+                    return Task::none();
+                }
             }
             if matches!(action, UserAction::SelectChat(_)) {
                 app.emoji_close();
                 app.search_open = false;
+                app.menu = None;
+                app.pending_delete = None;
+            }
+            if matches!(
+                action,
+                UserAction::Delete { .. } | UserAction::BeginEdit { .. }
+            ) {
+                app.menu = None;
+                app.pending_delete = None;
             }
             send(app, action);
-            task
+            Task::none()
         }
         Message::ComposerInput(text) => {
             app.state.apply(Delta::Draft(text));
             let task = save_draft(app);
-            send(app, UserAction::SetTyping);
+            let now = Instant::now();
+            if app.state.selected.is_some()
+                && !app.state.draft.is_empty()
+                && app
+                    .last_typing
+                    .is_none_or(|last| now.duration_since(last) >= Duration::from_secs(5))
+            {
+                app.last_typing = Some(now);
+                send(app, UserAction::SetTyping);
+            }
             task
         }
-        Message::SearchInput(query) => {
-            app.state.apply(Delta::Query(query));
-            Task::perform(tokio::time::sleep(Duration::from_millis(300)), |_| {
-                Message::CommitSearch
-            })
+        Message::DraftSaved(error) => {
+            app.writing_drafts = false;
+            if let Some(error) = error {
+                app.notice = format!("Drafts could not be saved: {error}");
+                eprintln!("tg-rs: {}", app.notice);
+                if !app.dirty_drafts {
+                    // A later edit or close request can retry the last snapshot.
+                    app.dirty_drafts = true;
+                    app.closing_window = None;
+                    return Task::none();
+                }
+            }
+            finish_drafts(app)
         }
-        Message::CommitSearch => {
-            let query = app.state.query.clone();
-            send(app, UserAction::SetQuery(query));
+        Message::CloseRequested(id) => {
+            app.closing_window = Some(id);
+            finish_drafts(app)
+        }
+        Message::SearchInput(query) => {
+            app.state.apply(Delta::Query(query.clone()));
+            let (task, handle) = Task::perform(
+                async { tokio::time::sleep(Duration::from_millis(300)).await },
+                move |_| Message::CommitSearch(query),
+            )
+            .abortable();
+            if let Some(previous) = app.search_timer.replace(handle) {
+                previous.abort();
+            }
+            Task::batch([sidebar_top(app), task])
+        }
+        Message::CommitSearch(query) => {
+            if query == app.state.query {
+                send(app, UserAction::SetQuery(query));
+            }
             Task::none()
         }
         Message::LoginInput(value) => {
@@ -167,6 +348,9 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::LoginSubmit => {
+            if app.login_pending || app.actions.is_none() || app.login_value.trim().is_empty() {
+                return Task::none();
+            }
             let value = app.login_value.clone();
             let action = match app.state.login {
                 LoginStep::Phone => UserAction::LoginPhone(value),
@@ -174,8 +358,23 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
                 LoginStep::Password { .. } => UserAction::LoginPassword(value),
                 _ => return Task::none(),
             };
+            if send(app, action) {
+                app.login_value.clear();
+                app.login_pending = true;
+                app.login_error = None;
+            }
+            Task::none()
+        }
+        Message::Reconnect => {
+            app.connection_attempt = app.connection_attempt.wrapping_add(1);
+            app.actions = None;
             app.login_value.clear();
-            send(app, action);
+            app.login_pending = false;
+            app.login_error = None;
+            if app.state.login != LoginStep::LoggedIn {
+                app.state.apply(Delta::Login(LoginStep::Phone));
+            }
+            app.state.apply(Delta::Status(Status::Connecting));
             Task::none()
         }
         Message::Copy(text) => Task::perform(
@@ -191,11 +390,21 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
         ),
         Message::KeyEvent(event) => key_event(app, event),
         Message::OpenMenu(target) => {
+            app.pending_delete = None;
             app.menu = Some(target);
+            Task::none()
+        }
+        Message::ConfirmDelete { chat, id } => {
+            if app.menu == Some(ContextTarget::Message { chat, id })
+                && app.state.selected == Some(chat)
+            {
+                app.pending_delete = Some((chat, id));
+            }
             Task::none()
         }
         Message::CloseMenu => {
             app.menu = None;
+            app.pending_delete = None;
             app.emoji_close();
             app.search_open = false;
             Task::none()
@@ -205,44 +414,59 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             app.emoji_close();
             Task::none()
         }
-        Message::ScrollBottom => {
-            if let Some(id) = app.state.open_messages().last().map(|message| message.id) {
-                send(app, UserAction::JumpTo(id));
-            }
+        Message::ScrollBottom => feed::latest(),
+        Message::SidebarScrolled { offset, height } => {
+            app.sidebar_offset = offset;
+            app.sidebar_height = height;
             Task::none()
         }
-        Message::Scrolled(offset, viewport) => {
-            app.scroll = (offset, viewport);
+        Message::Resized(size) => {
+            app.window_width = size.width as u32;
+            app.sidebar_height = size.height;
             Task::none()
         }
         Message::Tick => Task::none(),
     }
 }
 
-fn send(app: &App, action: UserAction) {
-    if let Some(sender) = &app.actions {
-        let _ = sender.send(action);
+fn finish_drafts(app: &mut App) -> Task<Message> {
+    if !app.writing_drafts && !app.dirty_drafts {
+        if let Some(id) = app.closing_window.take() {
+            return iced::window::close(id);
+        }
     }
+    write_drafts(app)
 }
 
-fn refresh_cache(app: &mut App, delta: &Delta) {
-    let width = app
-        .preferences
-        .window
-        .width
-        .saturating_sub(u32::from(app.config.rail_width))
-        .saturating_sub(u32::from(app.config.sidebar_width))
-        .max(480);
-    let scale = app.preferences.font_percent;
-    match delta {
-        Delta::Messages { messages, .. } => {
-            for message in messages {
-                app.cache.remember(message, width, scale);
-            }
-        }
-        Delta::MessageUpsert(message) => app.cache.remember(message, width, scale),
-        _ => {}
+fn reset_account(app: &mut App) {
+    if app.state.unread_total != 0 {
+        crate::taskbar::set_overlay(0);
     }
+    app.state.apply(Delta::SignedOut);
+    app.login_pending = false;
+    app.login_error = None;
+    app.menu = None;
+    app.pending_delete = None;
+    app.notice.clear();
+    app.search_open = false;
+    app.sidebar_offset = 0.0;
+}
+
+fn send(app: &App, action: UserAction) -> bool {
+    app.actions
+        .as_ref()
+        .is_some_and(|sender| sender.send(action).is_ok())
+}
+
+fn sidebar_top(app: &mut App) -> Task<Message> {
+    app.sidebar_offset = 0.0;
+    operation::scroll_to(
+        sidebar::SCROLL_ID,
+        operation::AbsoluteOffset {
+            x: None,
+            y: Some(0.0),
+        },
+    )
 }
 
 fn key_event(app: &mut App, event: keyboard::Event) -> Task<Message> {
@@ -251,9 +475,14 @@ fn key_event(app: &mut App, event: keyboard::Event) -> Task<Message> {
     };
     if matches!(key, keyboard::Key::Named(keyboard::key::Named::Escape)) {
         app.menu = None;
+        app.pending_delete = None;
         app.emoji_close();
         app.search_open = false;
-        send(app, UserAction::CancelReply);
+        if app.state.editing.is_some() {
+            send(app, UserAction::CancelEdit);
+        } else {
+            send(app, UserAction::CancelReply);
+        }
         return Task::none();
     }
     if modifiers.control()
@@ -279,20 +508,16 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let tokens = ThemeTokens::default();
     let header = header(app, &tokens);
     let chat_width = app
-        .preferences
-        .window
-        .width
+        .window_width
         .saturating_sub(u32::from(app.config.rail_width))
         .saturating_sub(u32::from(app.config.sidebar_width))
         .max(480);
     let center = match app.state.selected {
         Some(_) => feed::view(
             &app.state,
-            &app.cache,
+            app.feed_revision,
             chat_width,
             app.preferences.font_percent,
-            app.scroll.0,
-            app.scroll.1,
         ),
         None => container(
             text("Select a chat to start messaging")
@@ -316,7 +541,12 @@ pub fn view(app: &App) -> Element<'_, Message> {
         .push(composer::view(&app.state));
     container(row![
         rail::view(&app.state, &app.config),
-        sidebar::view(&app.state, &app.config),
+        sidebar::view(
+            &app.state,
+            &app.config,
+            app.sidebar_offset,
+            app.sidebar_height
+        ),
         container(chat)
             .width(Fill)
             .height(Fill)
@@ -331,7 +561,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
 fn status_banner<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message> {
     let label = match &app.state.status {
         Status::Error(text) => format!("Offline: {text}"),
-        Status::Offline => "Offline — retrying".to_owned(),
+        Status::Offline => "Offline".to_owned(),
         Status::Connecting => "Connecting…".to_owned(),
         Status::Online => String::new(),
     };
@@ -340,7 +570,7 @@ fn status_banner<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message>
             .size(12)
             .color(tokens.danger),
         button(text("Retry").size(12).color(tokens.text))
-            .on_press(Message::Action(UserAction::Bootstrap))
+            .on_press_maybe((app.state.status != Status::Connecting).then_some(Message::Reconnect))
             .style(Tokens::flat_button(tokens.header_bg, tokens.text)),
     ]
     .padding([4, 10])
@@ -407,6 +637,13 @@ fn header<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message> {
             .on_press(Message::ToggleSearch)
             .style(Tokens::flat_button(tokens.header_bg, tokens.muted)),
     );
+    if app.state.selected.is_some() {
+        bar = bar.push(
+            button(text("↓ Latest").size(12))
+                .on_press(Message::ScrollBottom)
+                .style(Tokens::flat_button(tokens.header_bg, tokens.muted)),
+        );
+    }
     bar = bar.push(
         button(text("⋮").size(16).color(tokens.text))
             .on_press(Message::OpenMenu(ContextTarget::Chat(
@@ -421,13 +658,38 @@ fn header<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message> {
 }
 
 fn menu<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message> {
+    if let Some((chat, id)) = app.pending_delete {
+        return container(
+            row![
+                text("Delete this message for everyone?").color(tokens.text),
+                button("Delete for everyone").on_press(Message::Action(UserAction::Delete {
+                    chat,
+                    id,
+                    revoke: true
+                })),
+                button("Cancel").on_press(Message::CloseMenu),
+            ]
+            .spacing(6),
+        )
+        .padding(6)
+        .style(Tokens::panel(tokens.header_bg))
+        .into();
+    }
     let Some(target) = app.menu else {
         return container(text("")).into();
     };
     let close = Message::CloseMenu;
     let mut actions: Vec<Element<'a, Message>> = Vec::new();
     match target {
-        ContextTarget::Message(id) => {
+        ContextTarget::Message { chat, id } => {
+            let Some(message) = app
+                .state
+                .open_messages()
+                .iter()
+                .find(|message| message.chat_id == chat && message.id == id)
+            else {
+                return container(text("")).into();
+            };
             actions.push(
                 button(text("Reply"))
                     .on_press(Message::Action(UserAction::Reply(id)))
@@ -435,19 +697,34 @@ fn menu<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message> {
             );
             actions.push(
                 button(text("Copy"))
-                    .on_press(Message::Action(UserAction::Copy(id)))
+                    .on_press(Message::Copy(message.text.clone()))
                     .into(),
             );
-            actions.push(
-                button(text("Edit"))
-                    .on_press(Message::Action(UserAction::BeginEdit(id)))
-                    .into(),
-            );
-            actions.push(
-                button(text("Delete"))
-                    .on_press(Message::Action(UserAction::Delete { id, revoke: true }))
-                    .into(),
-            );
+            if id > 0 {
+                if message.outgoing {
+                    actions.push(
+                        button("Edit")
+                            .on_press(Message::Action(UserAction::BeginEdit { chat, id }))
+                            .into(),
+                    );
+                }
+                actions.push(
+                    button("Delete")
+                        .on_press(Message::ConfirmDelete { chat, id })
+                        .into(),
+                );
+            } else if message.state == tg_app::model::SendState::Failed {
+                actions.push(
+                    button("Retry send")
+                        .on_press(Message::Action(UserAction::Retry(id)))
+                        .into(),
+                );
+                actions.push(
+                    button("Dismiss")
+                        .on_press(Message::Action(UserAction::DismissFailed(id)))
+                        .into(),
+                );
+            }
         }
         ContextTarget::Chat(id) => {
             actions.push(
@@ -486,24 +763,53 @@ fn login_view(app: &App) -> Element<'_, Message> {
         LoginStep::Phone => ("Sign in", "Phone number"),
         LoginStep::Code { .. } => ("Enter code", "Code"),
         LoginStep::Password { .. } => ("Two-factor authentication", "Password"),
-        LoginStep::Failed(ref reason) => ("Sign in failed", reason.as_str()),
+        LoginStep::Failed(_) => ("Connection failed", ""),
         LoginStep::LoggedIn => ("Sign in", "Phone number"),
     };
-    let field = text_input(placeholder, &app.login_value)
-        .on_input(Message::LoginInput)
-        .on_submit(Message::LoginSubmit)
-        .padding(10)
-        .width(300);
-    container(
-        column![
-            text(title).size(22).color(tokens.text),
-            field,
-            button(text("Continue"))
-                .on_press(Message::LoginSubmit)
+    let mut login = column![text(title).size(22).color(tokens.text)];
+    match &app.state.login {
+        LoginStep::Failed(reason) => {
+            login = login.push(text(reason).color(tokens.danger).width(420));
+            login = login.push(button("Retry connection").on_press(Message::Reconnect));
+        }
+        _ if app.state.loading => login = login.push(text("Loading dialogs…")),
+        _ if app.actions.is_none() || app.state.status == Status::Connecting => {
+            login = login.push(text("Connecting…"));
+        }
+        _ => {
+            let field = text_input(placeholder, &app.login_value)
+                .secure(matches!(app.state.login, LoginStep::Password { .. }))
+                .on_input_maybe((!app.login_pending).then_some(Message::LoginInput))
+                .on_submit(Message::LoginSubmit)
+                .padding(10)
+                .width(300);
+            login = login.push(field).push(
+                button(if app.login_pending {
+                    "Please wait…"
+                } else {
+                    "Continue"
+                })
+                .on_press_maybe((!app.login_pending).then_some(Message::LoginSubmit))
                 .style(Tokens::flat_button(tokens.accent, tokens.text)),
-        ]
-        .spacing(12)
-        .align_x(iced::alignment::Horizontal::Center),
+            );
+            if let Some(error) = &app.login_error {
+                login = login.push(text(error).color(tokens.danger).width(420));
+            }
+            if matches!(
+                app.state.login,
+                LoginStep::Code { .. } | LoginStep::Password { .. }
+            ) {
+                login = login.push(
+                    button("Start over")
+                        .on_press_maybe((!app.login_pending).then_some(Message::Reconnect)),
+                );
+            }
+        }
+    }
+    container(
+        login
+            .spacing(12)
+            .align_x(iced::alignment::Horizontal::Center),
     )
     .center_x(Fill)
     .center_y(Fill)
@@ -514,10 +820,12 @@ fn login_view(app: &App) -> Element<'_, Message> {
 }
 
 /// Passive subscriptions: worker deltas, keyboard and periodic ticks.
-pub fn subscription(_app: &App) -> Subscription<Message> {
+pub fn subscription(app: &App) -> Subscription<Message> {
     Subscription::batch([
-        Subscription::run(worker_stream),
+        Subscription::run_with(app.connection_attempt, worker_stream),
         keyboard::listen().map(Message::KeyEvent),
+        iced::window::close_requests().map(Message::CloseRequested),
+        iced::window::resize_events().map(|(_, size)| Message::Resized(size)),
         time::every(Duration::from_secs(5)).map(|_| Message::Tick),
     ])
 }
@@ -531,81 +839,93 @@ async fn forward_deltas(
     }
 }
 
-fn worker_stream() -> impl Stream<Item = Message> {
+fn worker_stream(attempt: &u64) -> impl Stream<Item = Message> {
+    use iced::futures::StreamExt as _;
+
+    let attempt = *attempt;
     iced::stream::channel(64, async |mut output| {
         let args: Vec<String> = std::env::args().collect();
         let info = startup::detect(&args);
-        let (action_tx, action_rx) = mpsc::unbounded_channel();
-        let (delta_tx, delta_rx) = mpsc::unbounded_channel();
-        let api_id = std::env::var("TG_API_ID")
-            .ok()
-            .and_then(|value| value.parse::<i32>().ok());
-        let api_hash = std::env::var("TG_API_HASH")
-            .ok()
-            .filter(|value| !value.is_empty());
-
-        if info.mode == Mode::Real {
-            if let (Some(id), Some(hash)) = (api_id, api_hash) {
-                match RealTg::connect(id, &hash, &info.session_path).await {
-                    Ok(real) => {
-                        let live = real.subscribe();
-                        let mut worker = Worker::new(real, live, action_rx, delta_tx);
-                        let _ = output.send(Message::Ready(Arc::new(action_tx))).await;
-                        let _ = output.send(Message::Action(UserAction::Bootstrap)).await;
-                        tokio::spawn(async move {
-                            worker.run().await;
-                        });
-                        forward_deltas(delta_rx, &mut output).await;
-                        return;
-                    }
-                    Err(error) => {
-                        let _ = output.send(Message::Ready(Arc::new(action_tx))).await;
-                        let _ = output
-                            .send(Message::Delta(Delta::Status(Status::Error(format!(
-                                "Connection failed: {error:#}; retry from the header"
-                            )))))
-                            .await;
-                        let _ = output
-                            .send(Message::Delta(Delta::Login(LoginStep::Failed(format!(
-                                "{error:#}"
-                            )))))
-                            .await;
-                        // Stay alive with the offline fixture so the banner
-                        // and retry controls remain usable; no mutations reach
-                        // Telegram in this state.
-                        let mock = MockTg::new();
-                        let mut worker =
-                            Worker::new(mock.clone(), mock.subscribe(), action_rx, delta_tx);
-                        tokio::spawn(async move {
-                            worker.run().await;
-                        });
-                        forward_deltas(delta_rx, &mut output).await;
-                        return;
-                    }
-                }
-            }
-            let _ = output.send(Message::Ready(Arc::new(action_tx))).await;
-            let _ = output
-                .send(Message::Delta(Delta::Status(Status::Error(
-                    "TG_API_ID / TG_API_HASH are missing; set them in .env".into(),
-                ))))
-                .await;
-            let _ = output
-                .send(Message::Delta(Delta::Login(LoginStep::Phone)))
-                .await;
-            forward_deltas(delta_rx, &mut output).await;
+        if info.mode == Mode::Mock {
+            let mock = MockTg::new();
+            let live = mock.subscribe();
+            run_worker(mock, live, true, &mut output).await;
             return;
         }
-
-        let mock = MockTg::new();
-        let mut worker = Worker::new(mock.clone(), mock.subscribe(), action_rx, delta_tx);
-        let _ = output.send(Message::Ready(Arc::new(action_tx))).await;
-        let _ = output.send(Message::Action(UserAction::Bootstrap)).await;
-        tokio::spawn(async move {
-            worker.run().await;
-        });
-        forward_deltas(delta_rx, &mut output).await;
+        let _ = output
+            .send(Message::Delta(Delta::Status(Status::Connecting)))
+            .await;
+        let connected = async {
+            let id = std::env::var("TG_API_ID")
+                .ok()
+                .and_then(|id| id.parse::<i32>().ok());
+            let hash = std::env::var("TG_API_HASH")
+                .ok()
+                .filter(|hash| !hash.is_empty());
+            let (Some(id), Some(hash)) = (id, hash) else {
+                return Err("TG_API_ID / TG_API_HASH are missing or invalid".to_owned());
+            };
+            let client = RealTg::connect(id, &hash, &info.session_path)
+                .await
+                .map_err(|error| format!("{error:#}"))?;
+            let authorized = client
+                .is_authorized()
+                .await
+                .map_err(|error| format!("{error:#}"))?;
+            Ok((client, authorized))
+        }
+        .await;
+        match connected {
+            Ok((client, authorized)) => {
+                if !authorized {
+                    let _ = output
+                        .send(Message::Delta(Delta::Login(LoginStep::Phone)))
+                        .await;
+                    let _ = output
+                        .send(Message::Delta(Delta::Status(Status::Online)))
+                        .await;
+                }
+                let live = client.subscribe();
+                run_worker(client, live, authorized, &mut output).await;
+            }
+            Err(error) => {
+                let _ = output
+                    .send(Message::Delta(Delta::Status(Status::Error(error.clone()))))
+                    .await;
+                let _ = output
+                    .send(Message::Delta(Delta::Login(LoginStep::Failed(error))))
+                    .await;
+            }
+        }
+        // Keep the subscription alive until the user starts a new attempt.
+        std::future::pending::<()>().await;
     })
+    .map(move |message| Message::Connection(attempt, Box::new(message)))
+}
+
+async fn run_worker<C: tg_app::client::TgClient>(
+    client: C,
+    live: tokio::sync::broadcast::Receiver<tg_app::client::LiveEvent>,
+    authorized: bool,
+    output: &mut future_mpsc::Sender<Message>,
+) {
+    let (action_tx, action_rx) = mpsc::unbounded_channel();
+    let (delta_tx, delta_rx) = mpsc::unbounded_channel();
+    let mut worker = Worker::new(client, live, action_rx, delta_tx);
+    if authorized {
+        let _ = action_tx.send(UserAction::Bootstrap);
+    }
+    if output
+        .send(Message::Ready(Arc::new(action_tx)))
+        .await
+        .is_ok()
+    {
+        // Replacing the subscription drops the worker along with its transport.
+        tokio::select! {
+            () = worker.run() => {}
+            () = forward_deltas(delta_rx, output) => {}
+        }
+    }
 }
 
 /// Window settings honour the configured geometry and 940×600 minimum.
@@ -619,6 +939,7 @@ pub fn window_settings(app: &App) -> iced::window::Settings {
         )),
         min_size: Some(iced::Size::new(940.0, 600.0)),
         maximized: false,
+        exit_on_close_request: false,
         ..iced::window::Settings::default()
     }
 }
@@ -667,6 +988,201 @@ pub fn run() -> iced::Result {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_expired_session_uses_the_new_workers_phone_prompt() {
+        let mut app = App::default();
+        app.state.login = LoginStep::LoggedIn;
+        app.state.selected = Some(10);
+        let _ = update(&mut app, Message::Reconnect);
+        let attempt = app.connection_attempt;
+        let _ = update(&mut app, Message::Delta(Delta::Login(LoginStep::Phone)));
+        assert_eq!(app.connection_attempt, attempt);
+        assert_eq!(app.state.login, LoginStep::Phone);
+        assert_eq!(app.state.selected, None);
+    }
+
+    #[test]
+    fn emoji_insertion_and_chat_switch_restore_each_draft() {
+        let mut app = App {
+            drafts: BTreeMap::from([(10, "draft".into()), (11, "other chat".into())]),
+            ..App::default()
+        };
+        let _ = update(&mut app, Message::Delta(Delta::Selected(Some(10))));
+        let _ = update(
+            &mut app,
+            Message::Action(UserAction::InsertEmoji("🙂".into())),
+        );
+        let _ = update(&mut app, Message::Delta(Delta::Selected(Some(11))));
+        assert_eq!(app.state.draft, "other chat");
+        let _ = update(&mut app, Message::Delta(Delta::Selected(Some(10))));
+        assert_eq!(app.state.draft, "draft🙂");
+    }
+
+    #[test]
+    fn failed_draft_write_keeps_the_window_open_and_can_retry_on_close() {
+        let mut app = App {
+            writing_drafts: true,
+            ..App::default()
+        };
+        let id = iced::window::Id::unique();
+        let _ = update(&mut app, Message::CloseRequested(id));
+        assert_eq!(app.closing_window, Some(id));
+        let _ = update(&mut app, Message::DraftSaved(Some("disk error".into())));
+        assert!(app.closing_window.is_none());
+        assert!(app.dirty_drafts);
+        let _ = update(&mut app, Message::CloseRequested(id));
+        assert!(app.writing_drafts);
+        assert!(app.closing_window.is_some());
+        let _ = update(&mut app, Message::DraftSaved(None));
+        assert!(app.closing_window.is_none());
+    }
+
+    #[test]
+    fn delete_is_sent_only_after_confirmation_for_that_chat_and_message() {
+        let mut app = App::default();
+        let (actions, mut rx) = mpsc::unbounded_channel();
+        app.actions = Some(Arc::new(actions));
+        app.state.selected = Some(10);
+        let target = ContextTarget::Message { chat: 10, id: 42 };
+        let confirmed = UserAction::Delete {
+            chat: 10,
+            id: 42,
+            revoke: true,
+        };
+        let _ = update(&mut app, Message::OpenMenu(target));
+        let _ = update(&mut app, Message::Action(confirmed.clone()));
+        assert!(rx.try_recv().is_err());
+        let _ = update(&mut app, Message::ConfirmDelete { chat: 10, id: 42 });
+        let _ = update(
+            &mut app,
+            Message::Action(UserAction::Delete {
+                chat: 11,
+                id: 42,
+                revoke: true,
+            }),
+        );
+        assert!(rx.try_recv().is_err());
+        let _ = update(&mut app, Message::Action(confirmed.clone()));
+        assert_eq!(rx.try_recv().expect("confirmed deletion"), confirmed);
+    }
+
+    #[test]
+    fn an_edit_cannot_replace_the_unsent_draft() {
+        let mut app = App::default();
+        app.state.selected = Some(10);
+        app.drafts = BTreeMap::from([(10, "unsent".into())]);
+        let _ = update(&mut app, Message::Delta(Delta::Editing(Some(42))));
+        let _ = update(&mut app, Message::ComposerInput("modified message".into()));
+        assert_eq!(app.drafts[&10], "unsent");
+        let _ = update(&mut app, Message::Delta(Delta::Editing(None)));
+        assert_eq!(app.state.draft, "unsent");
+    }
+
+    #[test]
+    fn bad_code_keeps_the_code_prompt_and_allows_a_new_submission() {
+        let mut app = App::default();
+        let (actions, mut rx) = mpsc::unbounded_channel();
+        app.actions = Some(Arc::new(actions));
+        app.state.login = LoginStep::Code {
+            hint: "code".into(),
+        };
+        for code in ["wrong", "correct"] {
+            let _ = update(&mut app, Message::LoginInput(code.into()));
+            let _ = update(&mut app, Message::LoginSubmit);
+            let _ = update(&mut app, Message::LoginSubmit);
+            assert_eq!(
+                rx.try_recv().expect("code submitted"),
+                UserAction::LoginCode(code.into())
+            );
+            assert!(rx.try_recv().is_err());
+            let _ = update(
+                &mut app,
+                Message::Delta(Delta::LoginError("invalid code".into())),
+            );
+            assert!(matches!(app.state.login, LoginStep::Code { .. }));
+        }
+    }
+
+    #[test]
+    fn retry_starts_a_new_connection_and_ignores_the_previous_worker() {
+        let mut app = App::default();
+        app.state.status = Status::Error("connection failed".into());
+        let attempt = app.connection_attempt;
+        let _ = update(&mut app, Message::Reconnect);
+        assert_ne!(app.connection_attempt, attempt);
+        let _ = update(
+            &mut app,
+            Message::Connection(
+                attempt,
+                Box::new(Message::Delta(Delta::Login(LoginStep::LoggedIn))),
+            ),
+        );
+        assert_eq!(app.state.status, Status::Connecting);
+        assert_eq!(app.state.login, LoginStep::Phone);
+    }
+
+    #[test]
+    fn finishing_a_send_clears_only_the_selected_chats_saved_draft() {
+        let mut app = App::default();
+        let (actions, _rx) = mpsc::unbounded_channel();
+        app.actions = Some(Arc::new(actions));
+        app.state.selected = Some(10);
+        app.state.draft = "sent text".into();
+        app.drafts = BTreeMap::from([(10, "sent text".into()), (11, "keep".into())]);
+        let _ = update(
+            &mut app,
+            Message::Action(UserAction::Send {
+                chat: 10,
+                text: "sent text".into(),
+                reply_to: None,
+            }),
+        );
+        assert!(!app.drafts.contains_key(&10));
+        assert_eq!(app.drafts[&11], "keep");
+    }
+
+    #[test]
+    fn a_stale_search_timer_cannot_send_an_outdated_query() {
+        let mut app = App::default();
+        let (actions, mut rx) = mpsc::unbounded_channel();
+        app.actions = Some(Arc::new(actions));
+        let _ = update(&mut app, Message::SearchInput("a".into()));
+        let _ = update(&mut app, Message::SearchInput("ab".into()));
+        let _ = update(&mut app, Message::CommitSearch("a".into()));
+        let _ = update(&mut app, Message::CommitSearch("ab".into()));
+        assert_eq!(
+            rx.try_recv().expect("latest search"),
+            UserAction::SetQuery("ab".into())
+        );
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn only_changes_to_the_open_history_invalidate_the_feed() {
+        let mut app = App::default();
+        app.state.selected = Some(10);
+        let initial = app.feed_revision;
+        let _ = update(&mut app, Message::Delta(Delta::Typing(Some("Ada".into()))));
+        let _ = update(
+            &mut app,
+            Message::Delta(Delta::Messages {
+                chat_id: 11,
+                messages: Vec::new(),
+                prepend: false,
+            }),
+        );
+        assert_eq!(app.feed_revision, initial);
+        let _ = update(
+            &mut app,
+            Message::Delta(Delta::Messages {
+                chat_id: 10,
+                messages: Vec::new(),
+                prepend: false,
+            }),
+        );
+        assert_ne!(app.feed_revision, initial);
+    }
 
     #[test]
     fn window_never_starts_maximized_or_below_minimum() {

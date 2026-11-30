@@ -10,6 +10,24 @@ pub type ChatId = i64;
 /// Telegram message identifier, or a negative local id before acknowledgement.
 pub type MsgId = i64;
 
+/// Telegram IDs outside channels are account-wide; channel IDs are peer-local.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeleteScope {
+    Chat(ChatId),
+    NonChannel,
+}
+
+impl DeleteScope {
+    /// Whether a chat belongs to this update's message-ID space.
+    pub fn matches(self, chat: ChatId) -> bool {
+        match self {
+            Self::Chat(id) => chat == id,
+            // Bot API dialog IDs below this boundary are channel-like peers.
+            Self::NonChannel => chat > -1_000_000_000_000,
+        }
+    }
+}
+
 /// Conversation kind, used for avatar shape and title formatting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChatKind {

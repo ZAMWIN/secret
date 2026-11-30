@@ -7,7 +7,7 @@
 use std::future::Future;
 
 use crate::delta::{LoginStep, Profile};
-use crate::model::{Chat, ChatId, Folder, Message, MsgId, SearchHit};
+use crate::model::{Chat, ChatId, DeleteScope, Folder, Message, MsgId, SearchHit};
 
 /// Result of accepting an optimistic send.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -19,11 +19,12 @@ pub struct Acknowledgement {
 /// Live event translated from the Telegram update stream.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LiveEvent {
+    Disconnected(String),
     NewMessage(Message),
     Edited(Message),
     Deleted {
-        chat_id: ChatId,
-        id: MsgId,
+        scope: DeleteScope,
+        ids: Vec<MsgId>,
     },
     Acknowledged {
         random_id: i64,
