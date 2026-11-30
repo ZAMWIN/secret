@@ -287,10 +287,7 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
                 app.menu = None;
                 app.pending_delete = None;
             }
-            if matches!(
-                action,
-                UserAction::Delete { .. } | UserAction::BeginEdit { .. }
-            ) {
+            if app.menu.is_some() || app.pending_delete.is_some() {
                 app.menu = None;
                 app.pending_delete = None;
             }
@@ -382,17 +379,21 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             app.state.apply(Delta::Status(Status::Connecting));
             Task::none()
         }
-        Message::Copy(text) => Task::perform(
-            async move {
-                let _ = tokio::task::spawn_blocking(move || {
-                    if let Ok(mut clipboard) = arboard::Clipboard::new() {
-                        let _ = clipboard.set_text(text);
-                    }
-                })
-                .await;
-            },
-            |_| Message::Action(UserAction::Copy(0)),
-        ),
+        Message::Copy(text) => {
+            app.menu = None;
+            app.pending_delete = None;
+            Task::perform(
+                async move {
+                    let _ = tokio::task::spawn_blocking(move || {
+                        if let Ok(mut clipboard) = arboard::Clipboard::new() {
+                            let _ = clipboard.set_text(text);
+                        }
+                    })
+                    .await;
+                },
+                |_| Message::Action(UserAction::Copy(0)),
+            )
+        }
         Message::KeyEvent(event) => key_event(app, event),
         Message::OpenMenu(target) => {
             app.pending_delete = None;
@@ -534,6 +535,8 @@ pub fn view(app: &App) -> Element<'_, Message> {
             app.feed_revision,
             chat_width,
             app.preferences.font_percent,
+            app.menu,
+            app.pending_delete,
         ),
         None => container(
             text("Select a chat to start messaging")
@@ -553,9 +556,11 @@ pub fn view(app: &App) -> Element<'_, Message> {
     if app.search_open {
         chat = chat.push(search_panel(app, &tokens));
     }
+    if let Some(ContextTarget::Chat(id)) = app.menu {
+        chat = chat.push(chat_menu(id, &tokens));
+    }
     chat = chat
         .push(container(center).width(Fill).height(Fill))
-        .push(menu(app, &tokens))
         .push(composer::view(&app.state));
     container(row![
         rail::view(&app.state, &app.config),
@@ -694,104 +699,26 @@ fn header_presence(app: &App) -> String {
     }
 }
 
-fn menu<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message> {
-    if let Some((chat, id)) = app.pending_delete {
-        return container(
-            row![
-                text("Delete this message for everyone?").color(tokens.text),
-                button("Delete for everyone").on_press(Message::Action(UserAction::Delete {
-                    chat,
-                    id,
-                    revoke: true
-                })),
-                button("Cancel").on_press(Message::CloseMenu),
-            ]
-            .spacing(6),
-        )
-        .padding(6)
-        .style(Tokens::panel(tokens.header_bg))
-        .into();
-    }
-    let Some(target) = app.menu else {
-        return container(text("")).into();
-    };
-    let close = Message::CloseMenu;
-    let mut actions: Vec<Element<'a, Message>> = Vec::new();
-    match target {
-        ContextTarget::Message { chat, id } => {
-            let Some(message) = app
-                .state
-                .open_messages()
-                .iter()
-                .find(|message| message.chat_id == chat && message.id == id)
-            else {
-                return container(text("")).into();
-            };
-            actions.push(
-                button(text("Reply"))
-                    .on_press(Message::Action(UserAction::Reply(id)))
-                    .into(),
-            );
-            actions.push(
-                button(text("Copy"))
-                    .on_press(Message::Copy(message.text.clone()))
-                    .into(),
-            );
-            if id > 0 {
-                if message.outgoing {
-                    actions.push(
-                        button("Edit")
-                            .on_press(Message::Action(UserAction::BeginEdit { chat, id }))
-                            .into(),
-                    );
-                }
-                actions.push(
-                    button("Delete")
-                        .on_press(Message::ConfirmDelete { chat, id })
-                        .into(),
-                );
-            } else if message.state == tg_app::model::SendState::Failed {
-                actions.push(
-                    button("Retry send")
-                        .on_press(Message::Action(UserAction::Retry(id)))
-                        .into(),
-                );
-                actions.push(
-                    button("Dismiss")
-                        .on_press(Message::Action(UserAction::DismissFailed(id)))
-                        .into(),
-                );
-            }
-        }
-        ContextTarget::Chat(id) => {
-            actions.push(
-                button(text("Profile"))
-                    .on_press(Message::Action(UserAction::OpenProfile(id)))
-                    .into(),
-            );
-            actions.push(
-                button(text("Pin"))
-                    .on_press(Message::Action(UserAction::Pin {
-                        chat: id,
-                        pin: true,
-                    }))
-                    .into(),
-            );
-            actions.push(
-                button(text("Archive"))
-                    .on_press(Message::Action(UserAction::Archive {
-                        chat: id,
-                        archive: true,
-                    }))
-                    .into(),
-            );
-        }
-    }
-    actions.push(button(text("Close")).on_press(close).into());
-    container(row(actions).spacing(6).wrap())
-        .padding(6)
-        .style(Tokens::panel(tokens.header_bg))
-        .into()
+fn chat_menu(id: i64, tokens: &ThemeTokens) -> Element<'static, Message> {
+    container(
+        row![
+            button(text("Profile")).on_press(Message::Action(UserAction::OpenProfile(id))),
+            button(text("Pin")).on_press(Message::Action(UserAction::Pin {
+                chat: id,
+                pin: true,
+            })),
+            button(text("Archive")).on_press(Message::Action(UserAction::Archive {
+                chat: id,
+                archive: true,
+            })),
+            button(text("Close")).on_press(Message::CloseMenu),
+        ]
+        .spacing(6)
+        .wrap(),
+    )
+    .padding(6)
+    .style(Tokens::panel(tokens.header_bg))
+    .into()
 }
 
 fn login_view(app: &App) -> Element<'_, Message> {
@@ -1111,6 +1038,22 @@ mod tests {
         assert!(rx.try_recv().is_err());
         let _ = update(&mut app, Message::Action(confirmed.clone()));
         assert_eq!(rx.try_recv().expect("confirmed deletion"), confirmed);
+        assert_eq!(app.menu, None);
+    }
+
+    #[test]
+    fn message_menu_closes_after_reply_and_copy_actions() {
+        let target = ContextTarget::Message { chat: 10, id: 42 };
+        let mut app = App {
+            menu: Some(target),
+            ..App::default()
+        };
+        let _ = update(&mut app, Message::Action(UserAction::Reply(42)));
+        assert_eq!(app.menu, None);
+
+        app.menu = Some(target);
+        let _ = update(&mut app, Message::Copy("message".into()));
+        assert_eq!(app.menu, None);
     }
 
     #[test]

@@ -10,7 +10,7 @@ use tg_app::{Delta, UserAction};
 use tokio::sync::mpsc;
 
 /// Target of an open context menu.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ContextTarget {
     Chat(i64),
     Message { chat: i64, id: i64 },

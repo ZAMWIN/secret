@@ -8,6 +8,7 @@ pub mod feed;
 pub mod icons;
 pub mod mem;
 pub mod message;
+mod message_menu;
 pub mod rail;
 pub mod shell;
 pub mod sidebar;

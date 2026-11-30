@@ -1,7 +1,9 @@
 //! Chat feed with stable, renderer-measured scroll geometry.
 
 use chrono::{Local, NaiveDate, TimeZone as _};
-use iced::widget::{button, container, lazy, operation, row, scrollable, text, Column, Space};
+use iced::widget::{
+    button, column, container, lazy, operation, row, scrollable, text, Column, Space,
+};
 use iced::{Element, Fill, Task};
 use tg_app::model::{Message, SendState};
 use tg_app::state::State;
@@ -11,6 +13,7 @@ use crate::theme::{rgb, ThemeTokens};
 
 const SCROLL_ID: &str = "chat-history";
 const FEED_AVATAR_SIZE: u32 = 34;
+const FEED_AVATAR_GUTTER: f32 = 40.0;
 
 /// Return to the latest message. The offset starts at the bottom edge.
 pub(crate) fn latest() -> Task<UiMessage> {
@@ -39,12 +42,36 @@ fn bubble_text_width(width: u32) -> u32 {
 }
 
 /// Keep the full native layout on wheel events; Iced draws only visible rows.
-pub fn view(state: &State, revision: u64, chat_width: u32, scale: u16) -> Element<'_, UiMessage> {
+pub fn view(
+    state: &State,
+    revision: u64,
+    chat_width: u32,
+    scale: u16,
+    menu_target: Option<ContextTarget>,
+    pending_delete: Option<(i64, i64)>,
+) -> Element<'_, UiMessage> {
     let messages = state.open_messages();
     let today = Local::now().date_naive();
     let rows = lazy(
-        (state.selected, revision, chat_width, scale, today),
-        move |_| build_rows(messages, chat_width, scale, today),
+        (
+            state.selected,
+            revision,
+            chat_width,
+            scale,
+            today,
+            menu_target,
+            pending_delete,
+        ),
+        move |_| {
+            build_rows(
+                messages,
+                chat_width,
+                scale,
+                today,
+                menu_target,
+                pending_delete,
+            )
+        },
     );
     scrollable(rows)
         .id(SCROLL_ID)
@@ -60,6 +87,8 @@ fn build_rows(
     chat_width: u32,
     scale: u16,
     today: NaiveDate,
+    menu_target: Option<ContextTarget>,
+    pending_delete: Option<(i64, i64)>,
 ) -> Element<'static, UiMessage> {
     let tokens = ThemeTokens::default();
     let times: Vec<_> = messages
@@ -82,22 +111,36 @@ fn build_rows(
         let clock = times[index]
             .map(|time| time.format("%H:%M").to_string())
             .unwrap_or_default();
-        feed = feed.push(
-            container(bubble(
-                message,
-                &tokens,
-                grouped,
-                group_last,
-                scale,
-                bubble_width_for(&message.text, chat_width, scale),
-                clock,
-            ))
-            .width(Fill)
-            .padding(iced::Padding {
-                bottom: if grouped { 2.0 } else { 8.0 },
-                ..iced::Padding::ZERO
-            }),
+        let item = bubble(
+            message,
+            &tokens,
+            grouped,
+            group_last,
+            scale,
+            bubble_width_for(&message.text, chat_width, scale),
+            clock,
         );
+        let item: Element<'static, UiMessage> =
+            if crate::message_menu::matches(menu_target, message) {
+                column![
+                    item,
+                    crate::message_menu::view(
+                        message,
+                        &tokens,
+                        pending_delete == Some((message.chat_id, message.id)),
+                        FEED_AVATAR_GUTTER,
+                    )
+                ]
+                .width(Fill)
+                .spacing(2)
+                .into()
+            } else {
+                item
+            };
+        feed = feed.push(container(item).width(Fill).padding(iced::Padding {
+            bottom: if grouped { 2.0 } else { 8.0 },
+            ..iced::Padding::ZERO
+        }));
     }
     feed.into()
 }
