@@ -13,7 +13,10 @@ pub mod wrap;
 
 pub use bubble::bubble_width;
 pub use date::{format_dialog_date, format_dialog_date_at, DateFormatter};
-pub use wrap::{wrap_text, wrap_text_with_stats, WrapStats};
+pub use wrap::{truncate_with_ellipsis, wrap_text, wrap_text_with_stats, WrapStats};
+
+/// Fixed height of a dialog row in the sidebar, in logical pixels.
+pub const DIALOG_ROW_HEIGHT: u32 = 68;
 
 #[cfg(test)]
 mod tests {

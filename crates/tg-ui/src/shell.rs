@@ -1019,8 +1019,10 @@ mod tests {
 
     #[test]
     fn informational_notices_do_not_replace_chat_presence() {
-        let mut app = App::default();
-        app.notice = "Loaded 451 dialogs".into();
+        let app = App {
+            notice: "Loaded 451 dialogs".into(),
+            ..App::default()
+        };
         assert!(header_presence(&app).is_empty());
     }
 

@@ -47,6 +47,91 @@ pub fn wrap_text_with_stats(
     (lines, stats)
 }
 
+/// Replace overflowing text with a single-line ellipsis using the supplied width measure.
+///
+/// Newline characters become spaces. Truncation keeps common combining,
+/// variation-selector, skin-tone, flag, and zero-width-joiner sequences intact.
+pub fn truncate_with_ellipsis(text: &str, max_width: u32, measure: impl Fn(&str) -> u32) -> String {
+    let single_line: String = text
+        .chars()
+        .map(|ch| if matches!(ch, '\n' | '\r') { ' ' } else { ch })
+        .collect();
+    if measure(&single_line) <= max_width {
+        return single_line;
+    }
+
+    let ellipsis = "…";
+    let ellipsis_width = measure(ellipsis);
+    if ellipsis_width > max_width {
+        return String::new();
+    }
+
+    let mut end = 0;
+    for cluster_end in grapheme_ends(&single_line) {
+        let candidate_width = measure(&single_line[..cluster_end]).saturating_add(ellipsis_width);
+        if candidate_width > max_width {
+            break;
+        }
+        end = cluster_end;
+    }
+
+    let mut output = single_line[..end].to_owned();
+    output.push_str(ellipsis);
+    output
+}
+
+fn grapheme_ends(text: &str) -> Vec<usize> {
+    let mut ends = Vec::new();
+    let mut previous = None;
+    let mut regional_indicators = 0u32;
+
+    for (index, ch) in text.char_indices() {
+        let joins_previous = index == 0
+            || is_grapheme_extension(ch)
+            || ch == '\u{200d}'
+            || previous == Some('\u{200d}')
+            || (is_regional_indicator(ch)
+                && previous.is_some_and(is_regional_indicator)
+                && regional_indicators % 2 == 1);
+        if !joins_previous {
+            ends.push(index);
+        }
+
+        if is_regional_indicator(ch) {
+            regional_indicators = if previous.is_some_and(is_regional_indicator) {
+                regional_indicators.saturating_add(1)
+            } else {
+                1
+            };
+        } else {
+            regional_indicators = 0;
+        }
+        previous = Some(ch);
+    }
+    if !text.is_empty() {
+        ends.push(text.len());
+    }
+    ends
+}
+
+fn is_grapheme_extension(ch: char) -> bool {
+    matches!(
+        ch as u32,
+        0x0300..=0x036f
+            | 0x1ab0..=0x1aff
+            | 0x1dc0..=0x1dff
+            | 0x20d0..=0x20ff
+            | 0xfe00..=0xfe0f
+            | 0xfe20..=0xfe2f
+            | 0x1f3fb..=0x1f3ff
+            | 0xe0100..=0xe01ef
+    )
+}
+
+fn is_regional_indicator(ch: char) -> bool {
+    matches!(ch as u32, 0x1f1e6..=0x1f1ff)
+}
+
 fn wrap_inner(
     text: &str,
     max_width: u32,
@@ -173,5 +258,49 @@ mod tests {
     fn no_trailing_spaces() {
         let lines = wrap_text("one two three", 70, |s| s.chars().count() as u32 * 10);
         assert!(lines.iter().all(|line| !line.ends_with(' ')));
+    }
+
+    #[test]
+    fn ellipsis_respects_measured_width_for_long_latin_cjk_and_rtl_text() {
+        let measure = |text: &str| {
+            text.chars()
+                .map(|ch| {
+                    if matches!(ch as u32, 0x2e80..=0x9fff | 0xac00..=0xd7af) {
+                        14
+                    } else {
+                        7
+                    }
+                })
+                .sum()
+        };
+        let latin = truncate_with_ellipsis(&"x".repeat(40), 70, measure);
+        let cjk = truncate_with_ellipsis("漢字かなカナ漢字", 60, measure);
+        let rtl = truncate_with_ellipsis("العربيةالعربية", 56, measure);
+
+        assert!(latin.ends_with('…'));
+        assert!(cjk.ends_with('…'));
+        assert!(rtl.ends_with('…'));
+        assert!(measure(&latin) <= 70);
+        assert!(measure(&cjk) <= 60);
+        assert!(measure(&rtl) <= 56);
+        assert!(latin.len() < 40);
+    }
+
+    #[test]
+    fn ellipsis_keeps_zwj_families_and_replaces_newlines() {
+        let family = "👨‍👩‍👧‍👦";
+        let input = format!("{family}{family}");
+        let measure = |text: &str| {
+            text.chars()
+                .map(|ch| if ch == '\u{200d}' { 0 } else { 14 })
+                .sum()
+        };
+        let output = truncate_with_ellipsis(&input, 80, measure);
+
+        assert_eq!(output, format!("{family}…"));
+        assert_eq!(
+            truncate_with_ellipsis("first\nsecond", 100, |text| text.len() as u32),
+            "first second"
+        );
     }
 }

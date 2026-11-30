@@ -8,6 +8,7 @@
 use std::ops::Range;
 
 use chrono::Offset;
+use iced::widget::text::Wrapping;
 use iced::widget::{button, container, row, scrollable, svg, text, text_input, Column, Space};
 use iced::{Element, Fill};
 use tg_app::layout_config::LayoutConfig;
@@ -20,8 +21,17 @@ use crate::message::{ContextTarget, Message};
 use crate::theme::{rgb, ThemeTokens};
 
 pub(crate) const SCROLL_ID: &str = "dialog-list";
-const ROW_HEIGHT: f32 = 68.0;
+const ROW_HEIGHT: f32 = layout_core::DIALOG_ROW_HEIGHT as f32;
 const OVERSCAN: usize = 4;
+const PANEL_PADDING: u16 = 6;
+const ROW_PADDING: u16 = 8;
+const AVATAR_WIDTH: u32 = 48;
+const CONTENT_GAP: u32 = 10;
+const UNREAD_BADGE_RESERVED_WIDTH: u32 = 26;
+const PIN_WIDTH: u32 = 12;
+const MEDIA_ICON_WIDTH: u32 = 14;
+const MEDIA_ICON_GAP: u32 = 4;
+const SENDER_PREFIX_MAX_WIDTH: u32 = 84;
 
 /// Render the sidebar from state and configured width.
 pub fn view<'a>(
@@ -39,16 +49,17 @@ pub fn view<'a>(
     let chats: Vec<_> = state.visible_chat_rows().collect();
     let count = archived + chats.len();
     let window = row_window(count, offset, viewport);
+    let sidebar_width = u32::from(config.clamp_sidebar(config.sidebar_width));
     let mut list = Column::new().width(Fill);
     list = list.push(Space::new().height(window.start as f32 * ROW_HEIGHT));
     if archived != 0 && window.contains(&0) {
-        list = list.push(archived_row(state, &tokens));
+        list = list.push(archived_row(state, &tokens, sidebar_width));
     }
     let now = chrono::Local::now();
     let utc_offset = now.offset().fix().local_minus_utc();
     for chat in &chats[window.start.saturating_sub(archived)..window.end.saturating_sub(archived)] {
         let date = layout_core::format_dialog_date_at(chat.date, now.timestamp(), utc_offset);
-        list = list.push(dialog_row(chat, date, &tokens));
+        list = list.push(dialog_row(chat, date, &tokens, sidebar_width));
     }
     list = list.push(Space::new().height((count - window.end) as f32 * ROW_HEIGHT));
 
@@ -70,7 +81,7 @@ pub fn view<'a>(
     )
     .width(u32::from(config.clamp_sidebar(config.sidebar_width)))
     .height(Fill)
-    .padding(6)
+    .padding(PANEL_PADDING)
     .style(ThemeTokens::panel(tokens.sidebar_bg))
     .into()
 }
@@ -90,60 +101,132 @@ fn semibold() -> iced::Font {
     }
 }
 
-/// Cut a label to one line; tdesktop ellipsises rather than wrapping.
+/// Cut a label to an approximate character budget for legacy callers.
 pub fn ellipsis(value: &str, max_chars: usize) -> String {
-    if max_chars == 0 {
-        return String::new();
-    }
-    let mut indices = value.char_indices().skip(max_chars - 1);
-    let Some((end, _)) = indices.next() else {
-        return value.to_owned();
-    };
-    if indices.next().is_none() {
-        return value.to_owned();
-    }
-    let mut out = value[..end].to_owned();
-    out.push('…');
-    out
+    let max_width = u32::try_from(max_chars)
+        .unwrap_or(u32::MAX)
+        .saturating_mul(7);
+    ellipsis_width(value, max_width, 14)
+}
+
+fn ellipsis_width(value: &str, max_width: u32, font_size: u16) -> String {
+    layout_core::truncate_with_ellipsis(value, max_width, |text| measure_text(text, font_size))
+}
+
+fn measure_text(value: &str, font_size: u16) -> u32 {
+    value.chars().fold(0u32, |width, ch| {
+        let codepoint = ch as u32;
+        let advance = if matches!(
+            codepoint,
+            0x0300..=0x036f
+                | 0x1ab0..=0x1aff
+                | 0x1dc0..=0x1dff
+                | 0x20d0..=0x20ff
+                | 0xfe00..=0xfe0f
+                | 0xfe20..=0xfe2f
+                | 0x1f3fb..=0x1f3ff
+                | 0xe0100..=0xe01ef
+                | 0x200d
+        ) {
+            0
+        } else if matches!(
+            codepoint,
+            0x1100..=0x11ff
+                | 0x2e80..=0xa4cf
+                | 0xac00..=0xd7af
+                | 0xf900..=0xfaff
+                | 0xfe10..=0xfe6f
+                | 0xff01..=0xff60
+                | 0xffe0..=0xffe6
+                | 0x1f300..=0x1faff
+                | 0x20000..=0x3fffd
+        ) {
+            u32::from(font_size)
+        } else {
+            u32::from(font_size.saturating_add(1)) / 2
+        };
+        width.saturating_add(advance)
+    })
+}
+
+fn row_body_width(sidebar_width: u32, has_unread: bool) -> u32 {
+    let fixed = u32::from(PANEL_PADDING) * 2
+        + u32::from(ROW_PADDING) * 2
+        + AVATAR_WIDTH
+        + CONTENT_GAP
+        + if has_unread {
+            UNREAD_BADGE_RESERVED_WIDTH
+        } else {
+            0
+        };
+    sidebar_width.saturating_sub(fixed)
 }
 
 fn dialog_row(
     chat: &tg_app::model::Chat,
     date: String,
     tokens: &ThemeTokens,
+    sidebar_width: u32,
 ) -> Element<'static, Message> {
+    let body_width = row_body_width(sidebar_width, chat.unread > 0);
+    let date_width = measure_text(&date, 12);
+    let name_width = body_width
+        .saturating_sub(date_width)
+        .saturating_sub(if chat.pinned { PIN_WIDTH } else { 0 });
     let badge = if chat.muted {
         tokens.muted
     } else {
         tokens.unread_badge
     };
-    let name = text(ellipsis(&chat.title, 22))
+    let name = text(ellipsis_width(&chat.title, name_width, 14))
         .font(semibold())
         .size(14)
         .color(tokens.text)
-        .width(Fill);
-    let mut head = row![name, text(date).size(12).color(tokens.muted)];
+        .width(iced::Length::Fixed(name_width as f32))
+        .wrapping(Wrapping::None);
+    let mut head = row![
+        name,
+        text(date)
+            .size(12)
+            .color(tokens.muted)
+            .width(iced::Length::Fixed(date_width as f32))
+            .wrapping(Wrapping::None)
+    ]
+    .width(iced::Length::Fixed(body_width as f32));
     if chat.pinned {
-        head = head.push(svg(icons::handle("map-pin")).width(12).height(12));
+        head = head.push(
+            svg(icons::handle("map-pin"))
+                .width(PIN_WIDTH)
+                .height(PIN_WIDTH),
+        );
     }
     let mut body = Column::new()
+        .width(iced::Length::Fixed(body_width as f32))
         .spacing(3)
         .push(head)
-        .push(preview_row(&chat.preview, tokens));
+        .push(preview_row(&chat.preview, body_width, tokens));
     if !chat.draft.is_empty() {
         body = body.push(
-            text(ellipsis(&format!("Draft: {}", chat.draft), 34))
-                .size(12)
-                .color(tokens.danger),
+            text(ellipsis_width(
+                &format!("Draft: {}", chat.draft),
+                body_width,
+                12,
+            ))
+            .size(12)
+            .color(tokens.danger)
+            .width(Fill)
+            .wrapping(Wrapping::None),
         );
     }
     let avatar = container(text(chat.initials.clone()).size(18).color(tokens.text))
-        .width(48)
-        .height(48)
+        .width(AVATAR_WIDTH)
+        .height(AVATAR_WIDTH)
         .center_x(Fill)
         .center_y(Fill)
         .style(ThemeTokens::panel(rgb(chat.color)));
-    let mut content = row![avatar, body].spacing(10).padding([8, 8]);
+    let mut content = row![avatar, body]
+        .spacing(CONTENT_GAP)
+        .padding([ROW_PADDING, ROW_PADDING]);
     if chat.unread > 0 {
         content = content.push(
             container(
@@ -170,73 +253,119 @@ fn dialog_row(
         .into()
 }
 
-fn preview_row(preview: &Preview, tokens: &ThemeTokens) -> Element<'static, Message> {
+fn preview_row(preview: &Preview, width: u32, tokens: &ThemeTokens) -> Element<'static, Message> {
     match preview {
         Preview::Sender {
             name,
             color,
             text: body,
-        } => row![
-            text(format!("{}:", ellipsis(name, 12)))
-                .size(13)
-                .color(rgb(*color)),
-            text(ellipsis(body, 26)).size(13).color(tokens.muted),
-        ]
-        .spacing(2)
-        .into(),
+        } => {
+            let sender_width = measure_text(&format!("{name}:"), 13)
+                .min(SENDER_PREFIX_MAX_WIDTH)
+                .min(width);
+            let body_width = width.saturating_sub(sender_width).saturating_sub(2);
+            row![
+                text(ellipsis_width(&format!("{name}:"), sender_width, 13))
+                    .size(13)
+                    .color(rgb(*color))
+                    .width(iced::Length::Fixed(sender_width as f32))
+                    .wrapping(Wrapping::None),
+                text(ellipsis_width(body, body_width, 13))
+                    .size(13)
+                    .color(tokens.muted)
+                    .width(iced::Length::Fixed(body_width as f32))
+                    .wrapping(Wrapping::None),
+            ]
+            .width(iced::Length::Fixed(width as f32))
+            .spacing(2)
+            .into()
+        }
         Preview::Media { kind, caption } => {
             let label = if caption.is_empty() {
                 kind.label().to_owned()
             } else {
                 format!("{}: {caption}", kind.label())
             };
+            let label_width = width.saturating_sub(MEDIA_ICON_WIDTH + MEDIA_ICON_GAP);
             row![
-                svg(icons::handle("file-image")).width(14).height(14),
-                text(ellipsis(&label, 32)).size(13).color(tokens.link),
+                svg(icons::handle("file-image"))
+                    .width(MEDIA_ICON_WIDTH)
+                    .height(MEDIA_ICON_WIDTH),
+                text(ellipsis_width(&label, label_width, 13))
+                    .size(13)
+                    .color(tokens.link)
+                    .width(iced::Length::Fixed(label_width as f32))
+                    .wrapping(Wrapping::None),
             ]
+            .width(iced::Length::Fixed(width as f32))
         }
         .spacing(4)
         .into(),
-        Preview::Draft(body) => text(ellipsis(&format!("Draft: {body}"), 32))
+        Preview::Draft(body) => text(ellipsis_width(&format!("Draft: {body}"), width, 13))
             .size(13)
             .color(tokens.danger)
+            .width(Fill)
+            .wrapping(Wrapping::None)
             .into(),
-        other => text(ellipsis(&other.label(), 32))
+        other => text(ellipsis_width(&other.label(), width, 13))
             .size(13)
             .color(tokens.muted)
+            .width(Fill)
+            .wrapping(Wrapping::None)
             .into(),
     }
 }
 
-fn archived_row(state: &State, tokens: &ThemeTokens) -> Element<'static, Message> {
+fn archived_row(
+    state: &State,
+    tokens: &ThemeTokens,
+    sidebar_width: u32,
+) -> Element<'static, Message> {
     let count = state.chats.iter().filter(|chat| chat.archived).count();
+    let body_width = row_body_width(sidebar_width, false);
     let avatar = container(svg(icons::handle("archive-fill")).width(26).height(26))
-        .width(48)
-        .height(48)
+        .width(AVATAR_WIDTH)
+        .height(AVATAR_WIDTH)
         .center_x(Fill)
         .center_y(Fill)
         .style(ThemeTokens::panel(tokens.accent));
     let body = Column::new()
+        .width(iced::Length::Fixed(body_width as f32))
         .spacing(3)
         .push(
             text("Archived")
                 .font(semibold())
                 .size(14)
-                .color(tokens.text),
+                .color(tokens.text)
+                .width(Fill)
+                .wrapping(Wrapping::None),
         )
         .push(
-            text(ellipsis(&format!("...and {count} more chats"), 32))
-                .size(13)
-                .color(tokens.muted),
+            text(ellipsis_width(
+                &format!("...and {count} more chats"),
+                body_width,
+                13,
+            ))
+            .size(13)
+            .color(tokens.muted)
+            .width(Fill)
+            .wrapping(Wrapping::None),
         );
-    button(container(row![avatar, body].spacing(10).padding([8, 8])).height(Fill))
-        .width(Fill)
-        .height(ROW_HEIGHT)
-        .padding(0)
-        .clip(true)
-        .style(ThemeTokens::flat_button(tokens.sidebar_bg, tokens.text))
-        .on_press(Message::OpenMenu(ContextTarget::Chat(1)))
-        .into()
+    button(
+        container(
+            row![avatar, body]
+                .spacing(CONTENT_GAP)
+                .padding([ROW_PADDING, ROW_PADDING]),
+        )
+        .height(Fill),
+    )
+    .width(Fill)
+    .height(ROW_HEIGHT)
+    .padding(0)
+    .clip(true)
+    .style(ThemeTokens::flat_button(tokens.sidebar_bg, tokens.text))
+    .on_press(Message::OpenMenu(ContextTarget::Chat(1)))
+    .into()
 }
 
 #[cfg(test)]
@@ -281,5 +410,29 @@ mod tests {
         let label = ellipsis("Saved Messages", 8);
         assert!(!label.contains('\n'));
         assert!(label.ends_with('…'));
+    }
+
+    #[test]
+    fn sidebar_ellipsis_stays_within_unicode_width_budgets() {
+        let family = "👨‍👩‍👧‍👦";
+        let samples = [
+            "x".repeat(40),
+            "漢字かなカナ漢字".to_owned(),
+            "العربيةالعربية".to_owned(),
+            format!("{family}{family}"),
+        ];
+        for sample in samples {
+            let label = ellipsis_width(&sample, 80, 14);
+            assert!(label.ends_with('…'), "label was not truncated: {label:?}");
+            assert!(
+                !label.contains('\n'),
+                "label contains a line break: {label:?}"
+            );
+            assert!(
+                measure_text(&label, 14) <= 80,
+                "label exceeds the budget: {label:?}"
+            );
+        }
+        assert!(ellipsis_width(&format!("{family}{family}"), 80, 14).starts_with(family));
     }
 }

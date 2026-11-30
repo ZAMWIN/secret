@@ -72,6 +72,7 @@ Record the build hash: `git rev-parse --short HEAD` → `______`.
 | 58 | Verify FP3-1 in a private chat, group and channel | Self-authored bubbles are right/blue; incoming bubbles are left; group authors show full name or `@username`; channel posts identify the channel | Manual-pending | |
 | 59 | Compare custom folders with Telegram Desktop | Include/exclude peers, contact/bot/group/broadcast categories, unread, muted and archived filters match; folder unread counts stay current | Manual-pending | |
 | 60 | Load a large dialog list and switch chats | Dialog count is not shown as presence; short informational notices appear separately and clear after five seconds or an action | Manual-pending | |
+| 61 | Inspect long sidebar labels in Latin, CJK, RTL and emoji-ZWJ | Names and previews remain one line with an ellipsis; every row stays 68 px | Manual-pending | |
 
 ## Baseline supplied by the owner (fill in the morning)
 
