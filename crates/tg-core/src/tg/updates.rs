@@ -7,7 +7,6 @@
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
-use grammers_client::message::Message;
 use grammers_client::sender::UpdatesConfiguration;
 use grammers_client::session::types::{PeerId, PeerKind};
 pub use grammers_client::session::updates::UpdatesLike;
@@ -16,6 +15,7 @@ use grammers_client::{tl, Client};
 use tokio::sync::mpsc;
 
 use super::client::message_info;
+use super::downloader::DownloadableMessage;
 use super::MessageInfo;
 
 /// Wait this long before retrying a failed update stream.
@@ -31,7 +31,7 @@ pub enum LiveEvent {
         /// Plain message snapshot for the UI.
         message: MessageInfo,
         /// Opaque grammers message kept for a background media download.
-        download: Option<Box<Message>>,
+        download: Option<Box<DownloadableMessage>>,
     },
     MessageEdited {
         peer: PeerId,
@@ -86,7 +86,10 @@ pub fn classify(update: Update) -> Option<LiveEvent> {
         Update::NewMessage(message) => {
             let info = message_info(&message, 0);
             let peer = message.peer_id();
-            let download = info.media.is_some().then(|| Box::new(message.into_inner()));
+            let download = info
+                .media
+                .is_some()
+                .then(|| Box::new(DownloadableMessage::from_message(message.into_inner())));
             Some(LiveEvent::NewMessage {
                 peer,
                 message: info,

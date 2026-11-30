@@ -5,6 +5,7 @@
 //! exercised against `MockTg`.
 
 use std::future::Future;
+use std::path::PathBuf;
 
 use crate::delta::{LoginStep, Profile};
 use crate::model::{Chat, ChatId, DeleteScope, Folder, Message, MsgId, SearchHit};
@@ -22,6 +23,11 @@ pub enum LiveEvent {
     Disconnected(String),
     NewMessage(Message),
     Edited(Message),
+    MediaReady {
+        chat_id: ChatId,
+        message_id: MsgId,
+        path: PathBuf,
+    },
     Deleted {
         scope: DeleteScope,
         ids: Vec<MsgId>,
@@ -55,6 +61,11 @@ pub trait TgClient: Send + Sync + 'static {
         offset_id: MsgId,
         limit: usize,
     ) -> impl Future<Output = anyhow::Result<Vec<Message>>> + Send;
+    fn request_media(
+        &self,
+        chat_id: ChatId,
+        message_ids: Vec<MsgId>,
+    ) -> impl Future<Output = anyhow::Result<()>> + Send;
     fn send(
         &self,
         message: Message,

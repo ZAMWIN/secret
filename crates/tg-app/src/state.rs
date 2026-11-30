@@ -249,6 +249,7 @@ mod tests {
             is_bot: false,
             initials: "C".into(),
             color: 0,
+            avatar: None,
             preview: Preview::Empty,
             date,
             unread: 0,
@@ -275,6 +276,8 @@ mod tests {
             state: SendState::Sending,
             reply: None,
             media: None,
+            media_dimensions: None,
+            media_path: None,
             edited: false,
             random_id,
         }

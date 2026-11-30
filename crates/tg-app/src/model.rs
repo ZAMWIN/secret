@@ -4,11 +4,33 @@
 //! clones through deltas. Every type derives `PartialEq` so deltas can be
 //! reduced to actual changes before they cross the channel.
 
+use std::path::PathBuf;
+use std::sync::Arc;
+
 /// Stable conversation identifier (peer id for private chats, `-chat_id` for
 /// basic groups, `-100<channel_id>` for channels).
 pub type ChatId = i64;
 /// Telegram message identifier, or a negative local id before acknowledgement.
 pub type MsgId = i64;
+
+/// Build one- or two-character initials for avatar fallbacks.
+pub fn initials(name: &str) -> String {
+    let words: Vec<_> = name.split_whitespace().collect();
+    let Some(first) = words.first() else {
+        return String::new();
+    };
+    let first = first.chars().next().map(char::to_uppercase);
+    let Some(first) = first else {
+        return String::new();
+    };
+    let mut result: String = first.collect();
+    if let Some(last) = words.last().filter(|_| words.len() > 1) {
+        if let Some(character) = last.chars().next() {
+            result.extend(character.to_uppercase());
+        }
+    }
+    result
+}
 
 /// Telegram IDs outside channels are account-wide; channel IDs are peer-local.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,6 +126,14 @@ impl Preview {
     }
 }
 
+/// Decoded RGBA image data shared by snapshots without copying pixel buffers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RasterImage {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Arc<[u8]>,
+}
+
 /// A conversation row in the sidebar.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Chat {
@@ -114,6 +144,7 @@ pub struct Chat {
     pub is_bot: bool,
     pub initials: String,
     pub color: u32,
+    pub avatar: Option<Arc<RasterImage>>,
     pub preview: Preview,
     pub date: i64,
     pub unread: u32,
@@ -148,6 +179,8 @@ pub struct Message {
     pub state: SendState,
     pub reply: Option<Reply>,
     pub media: Option<MediaKind>,
+    pub media_dimensions: Option<(u32, u32)>,
+    pub media_path: Option<PathBuf>,
     pub edited: bool,
     pub random_id: i64,
 }
@@ -199,5 +232,13 @@ mod tests {
             caption: String::new(),
         };
         assert_eq!(media.label(), "Photo");
+    }
+
+    #[test]
+    fn avatar_initials_use_first_and_last_name_parts() {
+        assert_eq!(initials("Ada Lovelace"), "AL");
+        assert_eq!(initials("Иван Петров"), "ИП");
+        assert_eq!(initials("telegram"), "T");
+        assert_eq!(initials("  "), "");
     }
 }

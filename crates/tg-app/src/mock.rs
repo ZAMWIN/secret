@@ -97,6 +97,8 @@ impl MockTg {
                 state: SendState::Sent,
                 reply: None,
                 media: None,
+                media_dimensions: None,
+                media_path: None,
                 edited: false,
                 random_id: 0,
             });
@@ -131,6 +133,8 @@ impl MockTg {
                 state: SendState::Sent,
                 reply: None,
                 media: None,
+                media_dimensions: None,
+                media_path: None,
                 edited: false,
                 random_id: 0,
             })
@@ -236,6 +240,7 @@ fn chat(
         is_bot: false,
         initials: title.chars().take(1).collect(),
         color: 0x5288c1,
+        avatar: None,
         preview,
         date,
         unread,
@@ -272,6 +277,8 @@ fn fixture_history(chat_id: ChatId) -> Vec<Message> {
             } else {
                 None
             },
+            media_dimensions: None,
+            media_path: None,
             edited: false,
             random_id: 0,
         })
@@ -334,6 +341,14 @@ impl TgClient for MockTg {
                     .collect()
             })
             .unwrap_or_default())
+    }
+
+    async fn request_media(
+        &self,
+        _chat_id: ChatId,
+        _message_ids: Vec<MsgId>,
+    ) -> anyhow::Result<()> {
+        Ok(())
     }
 
     async fn send(&self, message: Message) -> anyhow::Result<Acknowledgement> {
@@ -520,6 +535,8 @@ mod tests {
             state: SendState::Sending,
             reply: None,
             media: None,
+            media_dimensions: None,
+            media_path: None,
             edited: false,
             random_id: 77,
         };

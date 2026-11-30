@@ -190,6 +190,9 @@ impl<C: TgClient> Worker<C> {
                 let _ = self.client.read(chat, id).await;
             }
             UserAction::LoadOlder(chat) => self.load_older(chat).await,
+            UserAction::RequestMedia { chat, message_ids } => {
+                self.request_media(chat, message_ids).await;
+            }
             UserAction::JumpTo(id) => self.apply(Delta::Toast(format!("Jump to {id}"))),
             UserAction::BeginEdit { chat, id } => {
                 if self.state.selected != Some(chat) {
@@ -348,6 +351,24 @@ impl<C: TgClient> Worker<C> {
                     messages,
                     prepend: false,
                 });
+                self.request_media(
+                    id,
+                    self.state
+                        .messages
+                        .get(&id)
+                        .into_iter()
+                        .flatten()
+                        .rev()
+                        .filter(|message| {
+                            message.id > 0
+                                && message.media.is_some()
+                                && message.media_path.is_none()
+                        })
+                        .take(32)
+                        .map(|message| message.id)
+                        .collect(),
+                )
+                .await;
                 if let Some(message_id) = newest {
                     let _ = self.client.read(id, message_id).await;
                 }
@@ -366,11 +387,21 @@ impl<C: TgClient> Worker<C> {
             .unwrap_or(i64::MAX);
         match self.client.history(chat, offset, HISTORY_CAP).await {
             Ok(messages) if !messages.is_empty() => {
+                let media_ids = messages
+                    .iter()
+                    .rev()
+                    .filter(|message| {
+                        message.id > 0 && message.media.is_some() && message.media_path.is_none()
+                    })
+                    .take(32)
+                    .map(|message| message.id)
+                    .collect();
                 self.apply(Delta::Messages {
                     chat_id: chat,
                     messages,
                     prepend: true,
                 });
+                self.request_media(chat, media_ids).await;
             }
             Ok(_) => {}
             Err(error) => self.apply(Delta::Status(Status::Error(error.to_string()))),
@@ -398,6 +429,8 @@ impl<C: TgClient> Worker<C> {
                 snippet: String::new(),
             }),
             media: None,
+            media_dimensions: None,
+            media_path: None,
             edited: false,
             random_id,
         };
@@ -440,6 +473,22 @@ impl<C: TgClient> Worker<C> {
                 }
             }
             LiveEvent::Edited(message) => self.apply(Delta::MessageUpsert(message)),
+            LiveEvent::MediaReady {
+                chat_id,
+                message_id,
+                path,
+            } => {
+                if let Some(mut message) = self
+                    .state
+                    .messages
+                    .get(&chat_id)
+                    .and_then(|feed| feed.iter().find(|row| row.id == message_id))
+                    .cloned()
+                {
+                    message.media_path = Some(path);
+                    self.apply(Delta::MessageUpsert(message));
+                }
+            }
             LiveEvent::Deleted { scope, ids } => self.apply(Delta::MessagesRemoved { scope, ids }),
             LiveEvent::Acknowledged {
                 random_id,
@@ -497,6 +546,16 @@ impl<C: TgClient> Worker<C> {
             }
         }
     }
+
+    async fn request_media(&mut self, chat: i64, message_ids: Vec<i64>) {
+        if message_ids.is_empty() {
+            return;
+        }
+        if let Err(error) = self.client.request_media(chat, message_ids).await {
+            tracing::warn!(chat_id = chat, %error, "could not queue visible media");
+            self.apply(Delta::Toast(format!("Media request failed: {error}")));
+        }
+    }
 }
 
 fn now() -> i64 {
@@ -523,6 +582,7 @@ mod tests {
             is_bot: false,
             initials: "A".into(),
             color: 0x5288c1,
+            avatar: None,
             preview: Preview::Text(String::new()),
             date: 0,
             unread: 0,
@@ -547,6 +607,8 @@ mod tests {
             state: SendState::Sent,
             reply: None,
             media: None,
+            media_dimensions: None,
+            media_path: None,
             edited: false,
             random_id: 0,
         }));

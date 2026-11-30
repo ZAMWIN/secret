@@ -8,14 +8,14 @@
 //! Kept above the 150-line soft limit deliberately: splitting the trait impl
 //! would scatter the peer cache and the update bridge, which must agree.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::{anyhow, Context as _, Result};
 use tg_core::tg::auth_session::{AuthSession, AuthStep};
 use tg_core::tg::client::{self, DialogInfo, DialogKind, FolderInfo, MessageInfo as CoreMessage};
-use tg_core::tg::downloader::MediaKind as CoreMediaKind;
+use tg_core::tg::downloader::{DownloadableMessage, MediaKind as CoreMediaKind};
 use tg_core::tg::updates::{self, DeleteScope as CoreDeleteScope, LiveEvent as CoreLiveEvent};
 use tg_core::tg::{Client, PeerId, PeerRef};
 use tokio::sync::{broadcast, Mutex, OnceCell, RwLock};
@@ -24,15 +24,40 @@ use tokio::task::JoinSet;
 use crate::client::{Acknowledgement, LiveEvent, TgClient};
 use crate::delta::{LoginStep, Profile};
 use crate::model::{
-    Chat, ChatId, ChatKind, DeleteScope, Folder, MediaKind, Message, MsgId, Preview, SearchHit,
-    SendState,
+    initials, Chat, ChatId, ChatKind, DeleteScope, Folder, MediaKind, Message, MsgId, Preview,
+    RasterImage, SearchHit, SendState,
 };
 
 /// How many dialogs to load per page and hold in memory.
 pub const DIALOG_PAGE: usize = 100;
 /// Upper bound for cached conversations.
 pub const DIALOG_CAP: usize = 1_000;
+const MEDIA_MESSAGE_CAP: usize = 1_000;
 static PROXY_BRIDGE: OnceCell<()> = OnceCell::const_new();
+
+#[derive(Default)]
+struct MediaMessageCache {
+    messages: HashMap<(ChatId, MsgId), DownloadableMessage>,
+    insertion_order: VecDeque<(ChatId, MsgId)>,
+}
+
+impl MediaMessageCache {
+    fn insert(&mut self, key: (ChatId, MsgId), message: DownloadableMessage) {
+        if self.messages.insert(key, message).is_none() {
+            self.insertion_order.push_back(key);
+        }
+        while self.messages.len() > MEDIA_MESSAGE_CAP {
+            let Some(oldest) = self.insertion_order.pop_front() else {
+                break;
+            };
+            self.messages.remove(&oldest);
+        }
+    }
+
+    fn get(&self, key: &(ChatId, MsgId)) -> Option<&DownloadableMessage> {
+        self.messages.get(key)
+    }
+}
 
 /// Authorized client, peer cache and live-event bridge.
 pub struct RealTg {
@@ -40,6 +65,8 @@ pub struct RealTg {
     auth: Arc<AuthSession>,
     peers: Arc<Mutex<HashMap<ChatId, PeerRef>>>,
     reads: Arc<Mutex<HashMap<ChatId, i32>>>,
+    media_messages: Arc<Mutex<MediaMessageCache>>,
+    media_inflight: Arc<Mutex<HashSet<(ChatId, MsgId)>>>,
     self_id: RwLock<Option<PeerId>>,
     live: broadcast::Sender<LiveEvent>,
     update_tasks: Mutex<JoinSet<()>>,
@@ -87,6 +114,8 @@ impl RealTg {
             auth,
             peers,
             reads,
+            media_messages: Arc::new(Mutex::new(MediaMessageCache::default())),
+            media_inflight: Arc::new(Mutex::new(HashSet::new())),
             self_id: RwLock::new(self_id),
             live,
             update_tasks: Mutex::new(JoinSet::new()),
@@ -101,11 +130,22 @@ impl RealTg {
         let (core_tx, mut core_rx) = tokio::sync::mpsc::channel(256);
         let client = self.client.clone();
         let live = self.live.clone();
+        let media_messages = Arc::clone(&self.media_messages);
         let self_id = *self.self_id.read().await;
         self.update_tasks.lock().await.spawn(async move {
             let stream = async move { updates::stream_once(client, raw, &core_tx).await };
             let forward = async {
                 while let Some(event) = core_rx.recv().await {
+                    if let CoreLiveEvent::NewMessage {
+                        peer,
+                        download: Some(message),
+                        ..
+                    } = &event
+                    {
+                        let chat = chat_id(*peer);
+                        let key = (chat, i64::from(message.id()));
+                        media_messages.lock().await.insert(key, (**message).clone());
+                    }
                     if let Some(event) = translate(event, self_id) {
                         let _ = live.send(event);
                     }
@@ -209,21 +249,30 @@ fn preview_of(info: &DialogInfo) -> Preview {
 }
 
 fn map_chat(info: DialogInfo) -> Chat {
+    let preview = preview_of(&info);
     let id = chat_id(info.peer.id);
     let title = if info.title.is_empty() {
         format!("Chat {id}")
     } else {
         info.title.clone()
     };
+    let avatar = info.photo.map(|photo| {
+        Arc::new(RasterImage {
+            width: photo.width,
+            height: photo.height,
+            rgba: Arc::from(photo.bytes),
+        })
+    });
     Chat {
         id,
-        initials: title.chars().take(1).collect(),
+        initials: initials(&title),
         color: 0x5288c1,
+        avatar,
         title,
         kind: map_kind(info.kind),
         is_contact: info.kind == DialogKind::Contact,
         is_bot: info.kind == DialogKind::Bot,
-        preview: preview_of(&info),
+        preview,
         date: i64::from(info.date_ts),
         unread: u32::try_from(info.unread_count.max(0)).unwrap_or(u32::MAX),
         pinned: info.is_pinned,
@@ -245,6 +294,7 @@ fn map_message(info: CoreMessage, chat: ChatId, self_id: Option<PeerId>) -> Mess
     } else {
         SendState::Sent
     };
+    let media_dimensions = info.media.as_ref().and_then(|media| media.dimensions);
     Message {
         id: i64::from(info.id),
         chat_id: chat,
@@ -267,6 +317,8 @@ fn map_message(info: CoreMessage, chat: ChatId, self_id: Option<PeerId>) -> Mess
             CoreMediaKind::Photo => MediaKind::Photo,
             CoreMediaKind::Sticker => MediaKind::Sticker,
         }),
+        media_dimensions,
+        media_path: info.media_path,
         edited: false,
         random_id: info.random_id,
     }
@@ -410,12 +462,69 @@ impl TgClient for RealTg {
             Some(i32::try_from(offset_id.max(0)).unwrap_or(i32::MAX))
         };
         let history = client::get_history(&self.client, &peer, read, limit, offset).await?;
+        {
+            let mut cached = self.media_messages.lock().await;
+            for (message_id, message) in &history.downloads {
+                cached.insert((chat_id, i64::from(*message_id)), message.clone());
+            }
+        }
         let self_id = *self.self_id.read().await;
         Ok(history
             .messages
             .into_iter()
             .map(|message| map_message(message, chat_id, self_id))
             .collect())
+    }
+
+    async fn request_media(&self, chat_id: ChatId, message_ids: Vec<MsgId>) -> Result<()> {
+        let cache_dir = tg_core::tg::downloader::media_cache_dir()
+            .context("media cache directory unavailable")?;
+        let downloads: Vec<_> = {
+            let cached = self.media_messages.lock().await;
+            message_ids
+                .into_iter()
+                .take(32)
+                .filter_map(|id| {
+                    cached
+                        .get(&(chat_id, id))
+                        .cloned()
+                        .map(|message| (id, message))
+                })
+                .collect()
+        };
+
+        for (message_id, message) in downloads {
+            let key = (chat_id, message_id);
+            if !self.media_inflight.lock().await.insert(key) {
+                continue;
+            }
+
+            let client = self.client.clone();
+            let cache_dir = cache_dir.clone();
+            let live = self.live.clone();
+            let inflight = Arc::clone(&self.media_inflight);
+            self.update_tasks.lock().await.spawn(async move {
+                match message.download_preview(&client, &cache_dir).await {
+                    Ok(path) => {
+                        if live
+                            .send(LiveEvent::MediaReady {
+                                chat_id,
+                                message_id,
+                                path,
+                            })
+                            .is_err()
+                        {
+                            tracing::debug!(chat_id, message_id, "media update has no listeners");
+                        }
+                    }
+                    Err(error) => {
+                        tracing::warn!(chat_id, message_id, %error, "media preview failed");
+                    }
+                }
+                inflight.lock().await.remove(&key);
+            });
+        }
+        Ok(())
     }
 
     async fn send(&self, message: Message) -> Result<Acknowledgement> {

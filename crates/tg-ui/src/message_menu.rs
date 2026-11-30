@@ -131,6 +131,8 @@ mod tests {
             state: SendState::Sent,
             reply: None,
             media: None,
+            media_dimensions: None,
+            media_path: None,
             edited: false,
             random_id: 0,
         };

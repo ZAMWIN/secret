@@ -421,6 +421,14 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::ScrollBottom => feed::latest(),
+        Message::FeedScrolled {
+            chat: Some(chat),
+            message_ids,
+        } if !message_ids.is_empty() => {
+            send(app, UserAction::RequestMedia { chat, message_ids });
+            Task::none()
+        }
+        Message::FeedScrolled { .. } => Task::none(),
         Message::SidebarScrolled { offset, height } => {
             app.sidebar_offset = offset;
             app.sidebar_height = height;

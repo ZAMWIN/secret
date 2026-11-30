@@ -74,6 +74,7 @@ Record the build hash: `git rev-parse --short HEAD` → `______`.
 | 60 | Load a large dialog list and switch chats | Dialog count is not shown as presence; short informational notices appear separately and clear after five seconds or an action | Manual-pending | |
 | 61 | Inspect long sidebar labels in Latin, CJK, RTL and emoji-ZWJ | Names and previews remain one line with an ellipsis; every row stays 68 px | Manual-pending | |
 | 62 | Open a message action menu | Compact actions stay attached below the selected bubble, aligned to its side; confirmation applies only to that message | Manual-pending | |
+| 63 | Open chats with cached photos, new photos, and static stickers; scroll older history | Circular chat avatars appear in the sidebar and private/channel feed; photo and sticker previews keep their aspect ratio, load when visible, and replace placeholders; fallback avatars use initials | Manual-pending | |
 
 ## Baseline supplied by the owner (fill in the morning)
 

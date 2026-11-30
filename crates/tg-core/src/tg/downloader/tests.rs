@@ -7,7 +7,7 @@ use grammers_client::tl;
 
 use super::{
     cache_path, cached_full_path, cached_media_path, full_path, largest_thumb, media_ref,
-    smallest_thumb, thumb_path, MediaKind,
+    preview_path, smallest_thumb, thumb_path, MediaKind,
 };
 
 fn photo_with_sizes(id: i64, sizes: Vec<tl::enums::PhotoSize>) -> Media {
@@ -65,6 +65,31 @@ fn thumbnail_cache_path_is_separate_from_the_full_file() {
         full_path(Path::new("cache"), 42),
         Path::new("cache/42_full.jpg")
     );
+}
+
+#[test]
+fn preview_cache_path_is_separate_from_downloaded_media() {
+    assert_eq!(
+        preview_path(Path::new("cache"), 42),
+        Path::new("cache/42_preview.png")
+    );
+}
+
+#[test]
+fn photo_reference_keeps_thumbnail_dimensions_for_stable_layout() {
+    let thumb = tl::types::PhotoSize {
+        r#type: "m".into(),
+        w: 640,
+        h: 480,
+        size: 400,
+    };
+    let reference = media_ref(&photo_with_sizes(
+        42,
+        vec![tl::enums::PhotoSize::Size(thumb)],
+    ))
+    .expect("photo media reference");
+
+    assert_eq!(reference.dimensions, Some((640, 480)));
 }
 
 #[test]

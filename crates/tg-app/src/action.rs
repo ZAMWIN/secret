@@ -46,6 +46,10 @@ pub enum UserAction {
         id: MsgId,
     },
     LoadOlder(ChatId),
+    RequestMedia {
+        chat: ChatId,
+        message_ids: Vec<MsgId>,
+    },
     JumpTo(MsgId),
     BeginEdit {
         chat: ChatId,

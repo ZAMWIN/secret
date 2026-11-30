@@ -4,6 +4,7 @@
 //! never fetched twice. Downloads land in a temporary file and are renamed
 //! only after the whole file arrives.
 
+use std::io::Cursor;
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context as _, Result};
@@ -12,6 +13,8 @@ use grammers_client::message::Message;
 use grammers_client::Client;
 use tokio::io::AsyncWriteExt as _;
 use tokio::sync::Semaphore;
+
+use super::pixels::{self, MediaSize, Pixels};
 
 mod cache;
 
@@ -51,6 +54,32 @@ pub struct MediaRef {
     pub file_id: i64,
     /// How the cached file should be rendered.
     pub kind: MediaKind,
+    /// Dimensions reported by Telegram, when available.
+    pub dimensions: Option<(u32, u32)>,
+}
+
+/// Opaque grammers message retained for an asynchronous media download.
+#[derive(Debug, Clone)]
+pub struct DownloadableMessage(Message);
+
+impl DownloadableMessage {
+    pub(crate) fn from_message(message: Message) -> Self {
+        Self(message)
+    }
+
+    /// Return the Telegram message identifier.
+    pub fn id(&self) -> i32 {
+        self.0.id()
+    }
+
+    /// Download and normalize this message's attachment for feed rendering.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the attachment cannot be downloaded or cached.
+    pub async fn download_preview(&self, client: &Client, cache_dir: &Path) -> Result<PathBuf> {
+        download_media_preview(client, &self.0, cache_dir).await
+    }
 }
 
 /// Identify a supported attachment in a media object.
@@ -59,13 +88,35 @@ pub fn media_ref(media: &Media) -> Option<MediaRef> {
         Media::Photo(photo) => Some(MediaRef {
             file_id: photo.id(),
             kind: MediaKind::Photo,
+            dimensions: photo_dimensions(photo),
         }),
         Media::Sticker(sticker) => Some(MediaRef {
             file_id: sticker.document.id(),
             kind: MediaKind::Sticker,
+            dimensions: sticker
+                .document
+                .resolution()
+                .and_then(|(width, height)| dimensions(width, height)),
         }),
         _ => None,
     }
+}
+
+fn dimensions(width: i32, height: i32) -> Option<(u32, u32)> {
+    Some((u32::try_from(width).ok()?, u32::try_from(height).ok()?))
+}
+
+fn photo_dimensions(photo: &Photo) -> Option<(u32, u32)> {
+    photo
+        .thumbs()
+        .into_iter()
+        .filter_map(|size| match size {
+            PhotoSize::Size(size) => dimensions(size.width, size.height),
+            PhotoSize::Cached(size) => dimensions(size.width, size.height),
+            PhotoSize::Progressive(size) => dimensions(size.width, size.height),
+            PhotoSize::Empty(_) | PhotoSize::Stripped(_) | PhotoSize::Path(_) => None,
+        })
+        .min_by_key(|(width, height)| width.saturating_mul(*height))
 }
 
 /// Identify a supported attachment in a grammers message.
@@ -81,6 +132,17 @@ pub fn cache_path(cache_dir: &Path, file_id: i64, kind: MediaKind) -> PathBuf {
 /// Path of the small thumbnail cached for a photo.
 pub fn thumb_path(cache_dir: &Path, file_id: i64) -> PathBuf {
     cache_dir.join(format!("{file_id}_thumb.jpg"))
+}
+
+/// Path of the normalized, size-limited feed preview for a media file.
+pub fn preview_path(cache_dir: &Path, file_id: i64) -> PathBuf {
+    cache_dir.join(format!("{file_id}_preview.png"))
+}
+
+/// Return the normalized feed preview only when it is already cached.
+pub fn cached_preview_path(cache_dir: &Path, file_id: i64) -> Option<PathBuf> {
+    let path = preview_path(cache_dir, file_id);
+    cache::hit(&path).then_some(path)
 }
 
 /// Path of the high-resolution copy cached for the lightbox.
@@ -175,6 +237,48 @@ pub async fn media_cache_size() -> Result<u64> {
 pub async fn download_media(client: &Client, msg: &Message, cache_dir: &Path) -> Result<PathBuf> {
     let media = msg.media().context("message has no media")?;
     download_from_media(client, &media, cache_dir).await
+}
+
+/// Download and normalize a photo or sticker for safe, bounded feed rendering.
+///
+/// The returned PNG is decoded off-thread and capped to the preview size before
+/// the renderer reads it.
+///
+/// # Errors
+///
+/// Returns an error when the media cannot be downloaded, decoded, or cached.
+pub async fn download_media_preview(
+    client: &Client,
+    msg: &Message,
+    cache_dir: &Path,
+) -> Result<PathBuf> {
+    let media = msg.media().context("message has no media")?;
+    let reference = media_ref(&media).context("unsupported media kind")?;
+    let target = preview_path(cache_dir, reference.file_id);
+    if cache::hit(&target) {
+        return Ok(target);
+    }
+
+    let source = download_from_media(client, &media, cache_dir).await?;
+    let decoded = pixels::load_media(source, MediaSize::Preview).await?;
+    let encoded = tokio::task::spawn_blocking(move || encode_preview(decoded.into_pixels()))
+        .await
+        .context("join media preview encoder")??;
+    cache::populate(&target, |temporary| async move {
+        tokio::fs::write(temporary, encoded)
+            .await
+            .context("write normalized media preview")
+    })
+    .await?;
+    Ok(target)
+}
+
+fn encode_preview(pixels: Pixels) -> Result<Vec<u8>> {
+    let image = image::RgbaImage::from_raw(pixels.width, pixels.height, pixels.bytes)
+        .context("invalid decoded preview dimensions")?;
+    let mut encoded = Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgba8(image).write_to(&mut encoded, image::ImageFormat::Png)?;
+    Ok(encoded.into_inner())
 }
 
 async fn download_from_media(client: &Client, media: &Media, cache_dir: &Path) -> Result<PathBuf> {

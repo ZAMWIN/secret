@@ -47,6 +47,7 @@ fn fixture_chat(id: i64) -> Chat {
         is_bot: false,
         initials: "F".into(),
         color: 0x5288c1,
+        avatar: None,
         preview: Preview::Text("fixture".into()),
         date: chrono::Utc::now().timestamp() - id * 60,
         unread: 0,
@@ -73,6 +74,8 @@ fn fixture_message(id: i64, chat_id: i64) -> Message {
         state: SendState::Sent,
         reply: None,
         media: None,
+        media_dimensions: None,
+        media_path: None,
         edited: false,
         random_id: 0,
     }

@@ -10,7 +10,7 @@ use anyhow::{Context as _, Result};
 use tokio::sync::{Semaphore, SemaphorePermit};
 
 pub const AVATAR_EDGE: u32 = 40;
-const PREVIEW_EDGE: u32 = 128;
+const PREVIEW_EDGE: u32 = 320;
 const LIGHTBOX_EDGE: u32 = 1440;
 const INPUT_LIMIT: u64 = 16 * 1024 * 1024;
 static DECODERS: Semaphore = Semaphore::const_new(1);
@@ -55,6 +55,13 @@ impl MediaSize {
 pub struct MediaPixels {
     pub pixels: Pixels,
     _slot: SemaphorePermit<'static>,
+}
+
+impl MediaPixels {
+    /// Return the decoded pixels and release the preview queue slot.
+    pub fn into_pixels(self) -> Pixels {
+        self.pixels
+    }
 }
 
 /// Load a media file with a bounded queue slot.

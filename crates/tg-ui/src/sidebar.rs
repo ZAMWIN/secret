@@ -9,8 +9,10 @@ use std::ops::Range;
 
 use chrono::Offset;
 use iced::widget::text::Wrapping;
-use iced::widget::{button, container, row, scrollable, svg, text, text_input, Column, Space};
-use iced::{Element, Fill};
+use iced::widget::{
+    button, container, image, row, scrollable, svg, text, text_input, Column, Space,
+};
+use iced::{ContentFit, Element, Fill};
 use tg_app::layout_config::LayoutConfig;
 use tg_app::model::Preview;
 use tg_app::state::State;
@@ -218,9 +220,23 @@ fn dialog_row(
             .wrapping(Wrapping::None),
         );
     }
-    let avatar = container(text(chat.initials.clone()).size(18).color(tokens.text))
-        .center(AVATAR_WIDTH)
-        .style(ThemeTokens::avatar(rgb(chat.color)));
+    let avatar: Element<'static, Message> = if let Some(avatar) = &chat.avatar {
+        image(image::Handle::from_rgba(
+            avatar.width,
+            avatar.height,
+            avatar.rgba.as_ref().to_vec(),
+        ))
+        .width(AVATAR_WIDTH)
+        .height(AVATAR_WIDTH)
+        .content_fit(ContentFit::Cover)
+        .border_radius(AVATAR_WIDTH as f32 / 2.0)
+        .into()
+    } else {
+        container(text(chat.initials.clone()).size(18).color(tokens.text))
+            .center(AVATAR_WIDTH)
+            .style(ThemeTokens::avatar(rgb(chat.color)))
+            .into()
+    };
     let mut content = row![avatar, body]
         .spacing(CONTENT_GAP)
         .padding([ROW_PADDING, ROW_PADDING])

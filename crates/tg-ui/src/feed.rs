@@ -2,10 +2,10 @@
 
 use chrono::{Local, NaiveDate, TimeZone as _};
 use iced::widget::{
-    button, column, container, lazy, operation, row, scrollable, text, Column, Space,
+    button, column, container, image, lazy, operation, row, scrollable, text, Column, Space,
 };
-use iced::{Element, Fill, Task};
-use tg_app::model::{Message, SendState};
+use iced::{ContentFit, Element, Fill, Task};
+use tg_app::model::{MediaKind, Message, RasterImage, SendState};
 use tg_app::state::State;
 
 use crate::message::{ContextTarget, Message as UiMessage};
@@ -14,6 +14,28 @@ use crate::theme::{rgb, ThemeTokens};
 const SCROLL_ID: &str = "chat-history";
 const FEED_AVATAR_SIZE: u32 = 34;
 const FEED_AVATAR_GUTTER: f32 = 40.0;
+const MEDIA_ROW_HEIGHT: f32 = 80.0;
+const MEDIA_OVERSCAN_ROWS: usize = 8;
+const MAX_MEDIA_HEIGHT: u32 = 420;
+
+struct FeedOptions {
+    chat_width: u32,
+    scale: u16,
+    today: NaiveDate,
+    chat_avatar: Option<std::sync::Arc<RasterImage>>,
+    chat_kind: Option<tg_app::model::ChatKind>,
+    menu_target: Option<ContextTarget>,
+    pending_delete: Option<(i64, i64)>,
+}
+
+struct BubbleOptions<'a> {
+    grouped: bool,
+    group_last: bool,
+    scale: u16,
+    width: u32,
+    clock: String,
+    avatar: Option<&'a RasterImage>,
+}
 
 /// Return to the latest message. The offset starts at the bottom edge.
 pub(crate) fn latest() -> Task<UiMessage> {
@@ -41,6 +63,10 @@ fn bubble_text_width(width: u32) -> u32 {
     width.saturating_sub(24)
 }
 
+fn is_media_placeholder(kind: Option<MediaKind>, text: &str) -> bool {
+    kind.is_some() && matches!(text, "[Media]" | "[Sticker]")
+}
+
 /// Keep the full native layout on wheel events; Iced draws only visible rows.
 pub fn view(
     state: &State,
@@ -51,6 +77,20 @@ pub fn view(
     pending_delete: Option<(i64, i64)>,
 ) -> Element<'_, UiMessage> {
     let messages = state.open_messages();
+    let selected_chat = state
+        .chats
+        .iter()
+        .find(|chat| Some(chat.id) == state.selected);
+    let chat_avatar = selected_chat.and_then(|chat| chat.avatar.clone());
+    let chat_kind = selected_chat.map(|chat| chat.kind);
+    let media_candidates: Vec<_> = messages
+        .iter()
+        .map(|message| {
+            (message.id > 0 && message.media.is_some() && message.media_path.is_none())
+                .then_some(message.id)
+        })
+        .collect();
+    let selected = state.selected;
     let today = Local::now().date_naive();
     let rows = lazy(
         (
@@ -65,11 +105,15 @@ pub fn view(
         move |_| {
             build_rows(
                 messages,
-                chat_width,
-                scale,
-                today,
-                menu_target,
-                pending_delete,
+                FeedOptions {
+                    chat_width,
+                    scale,
+                    today,
+                    chat_avatar: chat_avatar.clone(),
+                    chat_kind,
+                    menu_target,
+                    pending_delete,
+                },
             )
         },
     );
@@ -77,19 +121,29 @@ pub fn view(
         .id(SCROLL_ID)
         .width(Fill)
         .height(Fill)
+        .on_scroll(move |viewport| UiMessage::FeedScrolled {
+            chat: selected,
+            message_ids: visible_media_requests(
+                &media_candidates,
+                1.0 - viewport.relative_offset().y,
+                viewport.bounds().height,
+            ),
+        })
         .anchor_bottom()
         .style(ThemeTokens::themed_scrollbar)
         .into()
 }
 
-fn build_rows(
-    messages: &[Message],
-    chat_width: u32,
-    scale: u16,
-    today: NaiveDate,
-    menu_target: Option<ContextTarget>,
-    pending_delete: Option<(i64, i64)>,
-) -> Element<'static, UiMessage> {
+fn build_rows(messages: &[Message], options: FeedOptions) -> Element<'static, UiMessage> {
+    let FeedOptions {
+        chat_width,
+        scale,
+        today,
+        chat_avatar,
+        chat_kind,
+        menu_target,
+        pending_delete,
+    } = options;
     let tokens = ThemeTokens::default();
     let times: Vec<_> = messages
         .iter()
@@ -111,14 +165,32 @@ fn build_rows(
         let clock = times[index]
             .map(|time| time.format("%H:%M").to_string())
             .unwrap_or_default();
+        let text_width = bubble_width_for(&message.text, chat_width, scale);
+        let media_width = message
+            .media
+            .map(|kind| {
+                media_size(
+                    kind,
+                    message.media_dimensions,
+                    chat_width.saturating_sub(60).max(120),
+                )
+                .0 + 24
+            })
+            .unwrap_or_default();
         let item = bubble(
             message,
             &tokens,
-            grouped,
-            group_last,
-            scale,
-            bubble_width_for(&message.text, chat_width, scale),
-            clock,
+            BubbleOptions {
+                grouped,
+                group_last,
+                scale,
+                width: text_width.max(media_width),
+                clock,
+                avatar: (chat_kind != Some(tg_app::model::ChatKind::Group)
+                    && message.sender_id == message.chat_id)
+                    .then_some(chat_avatar.as_deref())
+                    .flatten(),
+            },
         );
         let item: Element<'static, UiMessage> =
             if crate::message_menu::matches(menu_target, message) {
@@ -180,12 +252,16 @@ fn day_pill(
 fn bubble(
     message: &Message,
     tokens: &ThemeTokens,
-    grouped: bool,
-    group_last: bool,
-    scale: u16,
-    width: u32,
-    clock: String,
+    options: BubbleOptions<'_>,
 ) -> Element<'static, UiMessage> {
+    let BubbleOptions {
+        grouped,
+        group_last,
+        scale,
+        width,
+        clock,
+        avatar,
+    } = options;
     let background = if message.outgoing {
         tokens.out_bubble
     } else {
@@ -214,12 +290,38 @@ fn bubble(
             .style(ThemeTokens::flat_button(tokens.header_bg, tokens.link)),
         );
     }
-    body = body.push(
-        text(message.text.clone())
-            .size(size)
-            .color(tokens.text)
-            .width(iced::Length::Fixed(text_width as f32)),
-    );
+    if let Some(kind) = message.media {
+        let (media_width, media_height) = media_size(kind, message.media_dimensions, text_width);
+        let media: Element<'static, UiMessage> = if let Some(path) = &message.media_path {
+            image(image::Handle::from_path(path.clone()))
+                .width(media_width)
+                .height(media_height)
+                .content_fit(ContentFit::Contain)
+                .border_radius(8.0)
+                .into()
+        } else {
+            container(
+                text(format!("{} loading…", kind.label()))
+                    .size(12)
+                    .color(tokens.muted),
+            )
+            .width(media_width)
+            .height(media_height)
+            .center_x(Fill)
+            .center_y(Fill)
+            .style(ThemeTokens::panel(tokens.header_bg))
+            .into()
+        };
+        body = body.push(media);
+    }
+    if !message.text.is_empty() && !is_media_placeholder(message.media, &message.text) {
+        body = body.push(
+            text(message.text.clone())
+                .size(size)
+                .color(tokens.text)
+                .width(iced::Length::Fixed(text_width as f32)),
+        );
+    }
     let mut footer = row![text(clock).size(11).color(tokens.muted)];
     if message.outgoing {
         let mark = match message.state {
@@ -246,14 +348,13 @@ fn bubble(
         row![spacer, bubble].width(Fill)
     } else {
         let leading: Element<'static, UiMessage> = if group_last {
-            container(
-                text(message.sender_name.chars().take(1).collect::<String>())
-                    .size(14)
-                    .color(tokens.text),
+            avatar_widget(
+                avatar,
+                &tg_app::model::initials(&message.sender_name),
+                message.sender_color,
+                FEED_AVATAR_SIZE,
+                tokens,
             )
-            .center(FEED_AVATAR_SIZE)
-            .style(ThemeTokens::avatar(rgb(message.sender_color)))
-            .into()
         } else {
             Space::new().width(FEED_AVATAR_SIZE).into()
         };
@@ -263,6 +364,73 @@ fn bubble(
             .align_y(iced::alignment::Vertical::Bottom)
     };
     container(line).width(Fill).into()
+}
+
+fn avatar_widget(
+    avatar: Option<&RasterImage>,
+    initials: &str,
+    color: u32,
+    size: u32,
+    tokens: &ThemeTokens,
+) -> Element<'static, UiMessage> {
+    if let Some(avatar) = avatar {
+        return image(image::Handle::from_rgba(
+            avatar.width,
+            avatar.height,
+            avatar.rgba.as_ref().to_vec(),
+        ))
+        .width(size)
+        .height(size)
+        .content_fit(ContentFit::Cover)
+        .border_radius(size as f32 / 2.0)
+        .into();
+    }
+
+    container(text(initials.to_owned()).size(14).color(tokens.text))
+        .center(size)
+        .style(ThemeTokens::avatar(rgb(color)))
+        .into()
+}
+
+fn media_size(kind: MediaKind, dimensions: Option<(u32, u32)>, available_width: u32) -> (u32, u32) {
+    let max_width = match kind {
+        MediaKind::Sticker => 220,
+        _ => 360,
+    }
+    .min(available_width.max(120));
+    let (source_width, source_height) = dimensions
+        .filter(|(width, height)| *width > 0 && *height > 0)
+        .unwrap_or(match kind {
+            MediaKind::Sticker => (220, 220),
+            _ => (320, 200),
+        });
+    let scale = (f64::from(max_width) / f64::from(source_width))
+        .min(f64::from(MAX_MEDIA_HEIGHT) / f64::from(source_height));
+    (
+        (f64::from(source_width) * scale).round().max(1.0) as u32,
+        (f64::from(source_height) * scale).round().max(1.0) as u32,
+    )
+}
+
+fn visible_media_requests(
+    candidates: &[Option<i64>],
+    relative_offset: f32,
+    viewport_height: f32,
+) -> Vec<i64> {
+    if candidates.is_empty() {
+        return Vec::new();
+    }
+    let visible_rows = (viewport_height.max(1.0) / MEDIA_ROW_HEIGHT).ceil() as usize;
+    let max_start = candidates.len().saturating_sub(visible_rows);
+    let start = (relative_offset.clamp(0.0, 1.0) * max_start as f32).round() as usize;
+    let start = start.saturating_sub(MEDIA_OVERSCAN_ROWS);
+    let end = (start + visible_rows + MEDIA_OVERSCAN_ROWS * 2).min(candidates.len());
+    candidates[start..end]
+        .iter()
+        .flatten()
+        .copied()
+        .take(32)
+        .collect()
 }
 
 #[cfg(test)]
@@ -282,6 +450,47 @@ mod tests {
         assert!(short < long);
         assert!(long <= 480);
         assert!(short >= 120);
+    }
+
+    #[test]
+    fn media_preview_fits_the_feed_without_changing_aspect_ratio() {
+        assert_eq!(
+            media_size(MediaKind::Photo, Some((1_600, 900)), 700),
+            (360, 203)
+        );
+        assert_eq!(
+            media_size(MediaKind::Sticker, Some((512, 512)), 700),
+            (220, 220)
+        );
+        assert_eq!(
+            media_size(MediaKind::Photo, Some((1_200, 800)), 240),
+            (240, 160)
+        );
+    }
+
+    #[test]
+    fn media_placeholders_are_not_rendered_as_captions() {
+        assert!(is_media_placeholder(Some(MediaKind::Photo), "[Media]"));
+        assert!(is_media_placeholder(Some(MediaKind::Sticker), "[Sticker]"));
+        assert!(!is_media_placeholder(
+            Some(MediaKind::Photo),
+            "photo caption"
+        ));
+        assert!(!is_media_placeholder(None, "[Media]"));
+    }
+
+    #[test]
+    fn visible_media_window_tracks_the_scrolled_message_region() {
+        let candidates: Vec<_> = (0..100)
+            .map(|index| (index % 10 == 0).then_some(index))
+            .collect();
+        let top = visible_media_requests(&candidates, 0.0, 160.0);
+        let bottom = visible_media_requests(&candidates, 1.0, 160.0);
+
+        assert!(top.contains(&0));
+        assert!(!top.contains(&90));
+        assert!(bottom.contains(&90));
+        assert!(!bottom.contains(&0));
     }
 
     #[test]

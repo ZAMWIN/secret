@@ -13,7 +13,7 @@ use grammers_client::peer::{Dialog as PeerDialog, Peer};
 use grammers_client::session::types::{PeerId, PeerKind, PeerRef};
 use grammers_client::{tl, Client};
 
-use crate::tg::downloader::{self, MediaRef};
+use crate::tg::downloader::{self, DownloadableMessage, MediaRef};
 use crate::utils::{date_format, text_parser};
 
 /// Stable UI key that preserves Telegram's full-width id and peer kind.
@@ -411,9 +411,9 @@ pub async fn get_profile(client: &Client) -> Result<ProfileInfo> {
     Ok(profile)
 }
 
-/// Path of the small cached avatar for `id`, under the app data directory.
-fn avatar_file(id: PeerId) -> Option<PathBuf> {
-    let name = format!("avatar-{}.jpg", id.bot_api_dialog_id()?);
+/// Path of the cached avatar version for a peer and profile-photo id.
+fn avatar_file(id: PeerId, photo_id: i64) -> Option<PathBuf> {
+    let name = format!("avatar-{}-{photo_id}.jpg", id.bot_api_dialog_id()?);
     Some(downloader::media_cache_dir()?.join(name))
 }
 
@@ -426,12 +426,16 @@ pub(crate) async fn load_avatar(
     peer: &Peer,
     id: PeerId,
 ) -> Option<super::pixels::Pixels> {
-    let path = avatar_file(id)?;
+    let photo = peer.photo(false).await.ok()??;
+    let photo_id = match &photo.raw {
+        tl::enums::InputFileLocation::InputPeerPhotoFileLocation(location) => location.photo_id,
+        _ => return None,
+    };
+    let path = avatar_file(id, photo_id)?;
     if !tokio::fs::metadata(&path)
         .await
         .is_ok_and(|meta| meta.len() > 0)
     {
-        let photo = peer.photo(false).await.ok()??;
         downloader::fetch_to_cache(client, &photo, &path)
             .await
             .ok()?;
@@ -445,8 +449,8 @@ pub(crate) async fn load_avatar(
 pub struct History {
     /// Messages in chronological order.
     pub messages: Vec<MessageInfo>,
-    /// Opaque grammers messages with a supported photo or sticker.
-    pub downloads: Vec<Message>,
+    /// Opaque download handles for messages with a supported photo or sticker.
+    pub downloads: Vec<(i32, DownloadableMessage)>,
 }
 
 /// Fetch up to `limit` messages from `peer`, oldest first.
@@ -470,7 +474,7 @@ pub async fn get_history(
     while let Some(message) = messages.next().await.context("fetch history")? {
         let info = message_info(&message, read_outbox_max_id);
         if info.media.is_some() {
-            downloads.push(message);
+            downloads.push((message.id(), DownloadableMessage::from_message(message)));
         }
         result.push(info);
     }
@@ -571,7 +575,7 @@ fn message_snapshot(parts: SnapshotParts<'_>) -> MessageInfo {
     } = parts;
     let media_path = media.as_ref().and_then(|reference| {
         downloader::media_cache_dir()
-            .and_then(|dir| downloader::cached_media_path(&dir, reference.file_id, reference.kind))
+            .and_then(|dir| downloader::cached_preview_path(&dir, reference.file_id))
     });
     MessageInfo {
         rich_text: text_parser::format_markdown(caption, entities),
@@ -803,9 +807,9 @@ mod tests {
     }
 
     #[test]
-    fn avatar_cache_uses_a_peer_named_jpeg_in_the_managed_media_directory() {
-        let path = avatar_file(PeerId::user(1).expect("valid user id")).expect("avatar path");
-        assert_eq!(path.file_name(), Some(OsStr::new("avatar-1.jpg")));
+    fn avatar_cache_is_versioned_by_peer_and_profile_photo() {
+        let path = avatar_file(PeerId::user(1).expect("valid user id"), 42).expect("avatar path");
+        assert_eq!(path.file_name(), Some(OsStr::new("avatar-1-42.jpg")));
         assert_eq!(
             path.parent(),
             super::downloader::media_cache_dir().as_deref()

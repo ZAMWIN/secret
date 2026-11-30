@@ -57,6 +57,11 @@ pub enum Message {
     ToggleSearch,
     /// Scroll the feed to the newest message.
     ScrollBottom,
+    /// Feed viewport moved; request media in its visible window.
+    FeedScrolled {
+        chat: Option<i64>,
+        message_ids: Vec<i64>,
+    },
     /// Sidebar viewport moved; the dialog rows have a fixed height.
     SidebarScrolled { offset: f32, height: f32 },
     /// Use actual window dimensions for layout after resizing.
