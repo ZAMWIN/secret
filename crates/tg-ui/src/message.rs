@@ -64,6 +64,12 @@ pub enum Message {
     Reconnect,
     /// Copy text to the system clipboard.
     Copy(String),
+    /// The clipboard write finished; show a short confirmation.
+    Copied,
+    /// Pick a destination chat for this message.
+    StartForward { chat: i64, id: i64 },
+    /// Leave forward mode without sending.
+    CancelForward,
     /// Open a validated web link in the system browser.
     OpenUrl(String),
     /// The background link launch finished; `Some` carries the error text.

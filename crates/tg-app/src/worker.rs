@@ -177,7 +177,6 @@ impl<C: TgClient> Worker<C> {
                     self.send_to(to, message.text.clone(), None).await;
                 }
             }
-            UserAction::Copy(_) => self.apply(Delta::Toast("Copied".into())),
             UserAction::Pin { chat, pin } => {
                 if self.client.pin(chat, pin).await.is_ok() {
                     if let Some(mut found) = self.state.chats.iter().find(|c| c.id == chat).cloned()
@@ -195,9 +194,6 @@ impl<C: TgClient> Worker<C> {
                         self.apply(Delta::ChatUpsert(found));
                     }
                 }
-            }
-            UserAction::MarkRead { chat, id } => {
-                let _ = self.client.read(chat, id).await;
             }
             UserAction::LoadOlder(chat) => self.load_older(chat).await,
             UserAction::RequestMedia { chat, message_ids } => {
@@ -254,7 +250,6 @@ impl<C: TgClient> Worker<C> {
                 draft.push_str(&emoji);
                 self.apply(Delta::Draft(draft));
             }
-            UserAction::SetDraft(draft) => self.apply(Delta::Draft(draft)),
             UserAction::SetTyping => {
                 if let Some(chat) = self.state.selected {
                     let _ = self.client.typing(chat).await;

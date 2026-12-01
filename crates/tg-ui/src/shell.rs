@@ -76,6 +76,8 @@ pub struct App {
     older_request: Option<(i64, i64)>,
     /// Whether the in-chat search panel is open.
     pub search_open: bool,
+    /// Message waiting for a destination chat: `(source chat, message id)`.
+    forwarding: Option<(i64, i64)>,
     photo_viewer: Option<PhotoViewer>,
 }
 
@@ -117,6 +119,7 @@ impl Default for App {
             last_typing: None,
             older_request: None,
             search_open: false,
+            forwarding: None,
             settings_open: false,
             photo_viewer: None,
             state,
@@ -360,6 +363,26 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
                     return Task::none();
                 }
             }
+            if let UserAction::SelectChat(to) = &action {
+                if let Some((chat, id)) = app.forwarding.take() {
+                    let to = *to;
+                    if to != chat {
+                        app.emoji_close();
+                        app.search_open = false;
+                        app.photo_viewer = None;
+                        app.menu = None;
+                        app.pending_delete = None;
+                        let sent = send(app, UserAction::Forward { ids: vec![id], to });
+                        app.notice = if sent {
+                            "Forwarded".into()
+                        } else {
+                            "Not connected — forward cancelled".into()
+                        };
+                        app.notice_since = Some(Instant::now());
+                        return Task::none();
+                    }
+                }
+            }
             if matches!(action, UserAction::SelectChat(_)) {
                 app.emoji_close();
                 app.search_open = false;
@@ -497,8 +520,27 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
                     })
                     .await;
                 },
-                |_| Message::Action(UserAction::Copy(0)),
+                |_| Message::Copied,
             )
+        }
+        Message::Copied => {
+            app.notice = "Copied".into();
+            app.notice_since = Some(Instant::now());
+            Task::none()
+        }
+        Message::StartForward { chat, id } => {
+            app.menu = None;
+            app.pending_delete = None;
+            app.forwarding = Some((chat, id));
+            app.notice = "Pick a chat to forward to".into();
+            app.notice_since = Some(Instant::now());
+            Task::none()
+        }
+        Message::CancelForward => {
+            app.forwarding = None;
+            app.notice.clear();
+            app.notice_since = None;
+            Task::none()
         }
         Message::OpenUrl(url) => Task::perform(open_link(url), Message::LinkOpened),
         Message::PickFile => match app.state.selected {
@@ -790,6 +832,7 @@ fn key_event(app: &mut App, event: keyboard::Event) -> Task<Message> {
         app.emoji_close();
         app.search_open = false;
         app.settings_open = false;
+        app.forwarding = None;
         if app.state.editing.is_some() {
             send(app, UserAction::CancelEdit);
         } else {
@@ -851,6 +894,9 @@ pub fn view(app: &App) -> Element<'_, Message> {
     }
     if app.search_open {
         chat = chat.push(search_panel(app, &tokens));
+    }
+    if let Some((_, id)) = app.forwarding {
+        chat = chat.push(forward_banner(id, &tokens));
     }
     if app.settings_open {
         chat = chat.push(settings_panel(app, &tokens));
@@ -991,6 +1037,27 @@ fn notice_banner<'a>(notice: &'a str, tokens: &ThemeTokens) -> Element<'a, Messa
         .padding([4, 10])
         .style(Tokens::panel(tokens.header_bg))
         .into()
+}
+
+/// Forward mode reminder with a way out; the next chat click is the target.
+fn forward_banner<'a>(id: i64, tokens: &ThemeTokens) -> Element<'a, Message> {
+    container(
+        row![
+            text(format!("Forward message #{id} — choose a chat"))
+                .size(12)
+                .color(tokens.text),
+            button(text("Cancel").size(12).color(tokens.text))
+                .padding([2, 8])
+                .on_press(Message::CancelForward)
+                .style(Tokens::flat_button(tokens.chat_bg, tokens.text)),
+        ]
+        .spacing(8)
+        .align_y(iced::alignment::Vertical::Center),
+    )
+    .width(Fill)
+    .padding([4, 10])
+    .style(Tokens::panel(tokens.header_bg))
+    .into()
 }
 
 /// Stable id so Ctrl+F and the header button can focus the search field.
@@ -1580,6 +1647,32 @@ mod tests {
         );
         let _ = update(&mut app, scroll);
         assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn forward_mode_turns_the_next_chat_click_into_a_forward() {
+        let mut app = App::default();
+        let (actions, mut rx) = mpsc::unbounded_channel();
+        app.actions = Some(Arc::new(actions));
+        app.state.selected = Some(10);
+
+        let _ = update(&mut app, Message::StartForward { chat: 10, id: 7 });
+        assert_eq!(app.forwarding, Some((10, 7)));
+
+        let _ = update(&mut app, Message::Action(UserAction::SelectChat(20)));
+        assert_eq!(
+            rx.try_recv().expect("forward"),
+            UserAction::Forward {
+                ids: vec![7],
+                to: 20
+            }
+        );
+        assert_eq!(app.state.selected, Some(10));
+        assert_eq!(app.forwarding, None);
+
+        let _ = update(&mut app, Message::StartForward { chat: 10, id: 7 });
+        let _ = update(&mut app, Message::CancelForward);
+        assert_eq!(app.forwarding, None);
     }
 
     #[test]

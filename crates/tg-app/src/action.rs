@@ -38,7 +38,6 @@ pub enum UserAction {
         ids: Vec<MsgId>,
         to: ChatId,
     },
-    Copy(MsgId),
     Pin {
         chat: ChatId,
         pin: bool,
@@ -46,10 +45,6 @@ pub enum UserAction {
     Archive {
         chat: ChatId,
         archive: bool,
-    },
-    MarkRead {
-        chat: ChatId,
-        id: MsgId,
     },
     LoadOlder(ChatId),
     RequestMedia {
@@ -75,7 +70,6 @@ pub enum UserAction {
     CancelEdit,
     ToggleEmoji,
     InsertEmoji(String),
-    SetDraft(String),
     SetTyping,
     OpenProfile(ChatId),
     CloseProfile,

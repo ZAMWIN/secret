@@ -55,6 +55,14 @@ pub(crate) fn view(
             action_button("Copy", UiMessage::Copy(message.text.clone()), tokens),
         ];
         if message.id > 0 {
+            actions.push(action_button(
+                "Forward",
+                UiMessage::StartForward {
+                    chat: message.chat_id,
+                    id: message.id,
+                },
+                tokens,
+            ));
             if message.outgoing {
                 actions.push(action_button(
                     "Edit",
