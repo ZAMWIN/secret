@@ -865,10 +865,10 @@ impl TgClient for RealTg {
         tg_core::tg::actions::delete_messages(&self.client, &peer, &ids?, revoke).await
     }
 
-    async fn read(&self, chat_id: ChatId, _id: MsgId) -> Result<()> {
+    async fn read(&self, chat_id: ChatId, id: MsgId) -> Result<()> {
         self.guard_write()?;
         let peer = self.peer(chat_id).await?;
-        tg_core::tg::actions::mark_as_read(&self.client, &peer).await
+        tg_core::tg::actions::mark_as_read_up_to(&self.client, &peer, id).await
     }
 
     async fn pin(&self, chat_id: ChatId, pin: bool) -> Result<()> {

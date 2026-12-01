@@ -122,9 +122,35 @@ pub async fn delete_messages(
 /// # Errors
 ///
 /// Returns an error when Telegram refuses the read update.
-pub async fn mark_as_read(client: &Client, peer: &PeerRef) -> Result<()> {
-    client.mark_as_read(*peer).await.context("mark as read")?;
+/// Mark a dialog read up to `max_id` only.
+///
+/// Opening a chat should not clear messages that arrived after the visible
+/// page, so the UI passes the newest id it actually loaded. `0` means all.
+pub async fn mark_as_read_up_to(client: &Client, peer: &PeerRef, max_id: i64) -> Result<()> {
+    let max_id = read_max_id(max_id);
+    if peer.id.kind() == PeerKind::Channel {
+        client
+            .invoke(&tl::functions::channels::ReadHistory {
+                channel: (*peer).into(),
+                max_id,
+            })
+            .await
+            .context("mark channel as read")?;
+    } else {
+        client
+            .invoke(&tl::functions::messages::ReadHistory {
+                peer: (*peer).into(),
+                max_id,
+            })
+            .await
+            .context("mark chat as read")?;
+    }
     Ok(())
+}
+
+/// Clamp a UI message id into the protocol's `i32` range.
+fn read_max_id(id: i64) -> i32 {
+    id.clamp(0, i64::from(i32::MAX)) as i32
 }
 
 /// Forward one accepted message, preserving its attribution and media.
@@ -187,7 +213,14 @@ pub async fn send_typing(client: &Client, peer: PeerRef) {
 mod tests {
     use std::path::Path;
 
-    use super::is_photo;
+    use super::{is_photo, read_max_id};
+
+    #[test]
+    fn read_ids_are_clamped_to_the_protocol_range() {
+        assert_eq!(read_max_id(-5), 0);
+        assert_eq!(read_max_id(42), 42);
+        assert_eq!(read_max_id(i64::MAX), i32::MAX);
+    }
 
     #[test]
     fn photos_and_documents_are_distinguished_by_extension() {
