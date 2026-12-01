@@ -20,6 +20,8 @@ pub struct State {
     /// Bounded, shared sender photos used by visible group messages.
     pub sender_avatars: HashMap<i64, Arc<RasterImage>>,
     sender_avatar_order: VecDeque<i64>,
+    /// Lowercase titles, rebuilt on list changes so filtering allocates nothing.
+    title_keys: HashMap<ChatId, String>,
     pub selected: Option<ChatId>,
     pub folders: Vec<Folder>,
     pub active_folder: i64,
@@ -50,6 +52,7 @@ impl Default for State {
             messages: BTreeMap::new(),
             sender_avatars: HashMap::new(),
             sender_avatar_order: VecDeque::new(),
+            title_keys: HashMap::new(),
             selected: None,
             folders: Vec::new(),
             search: Vec::new(),
@@ -79,20 +82,26 @@ impl State {
             Delta::Chats(chats) => {
                 self.chats = chats;
                 Self::sort(&mut self.chats);
+                self.rebuild_title_keys();
                 self.refresh_folders();
             }
             Delta::ChatUpsert(chat) => {
-                if let Some(old) = self.chats.iter_mut().find(|c| c.id == chat.id) {
-                    *old = chat;
+                let updated = chat.clone();
+                if let Some(old) = self.chats.iter_mut().find(|c| c.id == updated.id) {
+                    *old = updated.clone();
                 } else {
-                    self.chats.push(chat);
+                    self.chats.push(updated.clone());
                 }
                 Self::sort(&mut self.chats);
-                self.refresh_folders();
+                self.title_keys
+                    .insert(updated.id, updated.title.to_lowercase());
+                self.refresh_chat_folders(updated.id);
+                self.refresh_unread();
             }
             Delta::ChatRemoved(id) => {
                 self.chats.retain(|chat| chat.id != id);
-                self.refresh_folders();
+                self.title_keys.remove(&id);
+                self.refresh_unread();
             }
             Delta::AvatarReady { target, image } => match target {
                 AvatarTarget::Chat(id) => {
@@ -158,7 +167,8 @@ impl State {
                     found.unread = 0;
                     found.unread_mark = false;
                 }
-                self.refresh_folders();
+                self.refresh_chat_folders(chat);
+                self.refresh_unread();
             }
             Delta::CacheCleared => {
                 for feed in self.messages.values_mut() {
@@ -208,21 +218,33 @@ impl State {
                 0 => !chat.archived,
                 folder => chat.folders.contains(&folder),
             })
-            .filter(move |chat| query.is_empty() || chat.title.to_lowercase().contains(&query))
+            .filter(move |chat| {
+                query.is_empty()
+                    || self
+                        .title_keys
+                        .get(&chat.id)
+                        .is_some_and(|title| title.contains(&query))
+            })
     }
 
+    /// Rebuild every chat's folder membership and every counter.
     fn refresh_folders(&mut self) {
         for chat in &mut self.chats {
-            chat.folders.clear();
-            if !chat.archived {
-                chat.folders.push(0);
-            }
-            for folder in self.folders.iter().filter(|folder| folder.id > 1) {
-                if matches_folder(chat, folder) {
-                    chat.folders.push(folder.id);
-                }
-            }
+            assign_folders(chat, &self.folders);
         }
+        self.refresh_unread();
+    }
+
+    /// Recompute one chat after its unread, archive or mute flag changed.
+    fn refresh_chat_folders(&mut self, chat: ChatId) {
+        let folders = &self.folders;
+        if let Some(row) = self.chats.iter_mut().find(|row| row.id == chat) {
+            assign_folders(row, folders);
+        }
+    }
+
+    /// Sum unread counters per folder; cheap enough for every upsert.
+    fn refresh_unread(&mut self) {
         for folder in &mut self.folders {
             folder.unread = match folder.id {
                 0 => self
@@ -247,6 +269,14 @@ impl State {
         }
     }
 
+    /// Keep the lowercase title cache in step with the chat list.
+    fn rebuild_title_keys(&mut self) {
+        self.title_keys.clear();
+        for chat in &self.chats {
+            self.title_keys.insert(chat.id, chat.title.to_lowercase());
+        }
+    }
+
     /// Open messages for the selected chat.
     pub fn open_messages(&self) -> &[Message] {
         self.selected
@@ -257,6 +287,19 @@ impl State {
 
     fn sort(chats: &mut [Chat]) {
         chats.sort_by(|a, b| b.pinned.cmp(&a.pinned).then_with(|| b.date.cmp(&a.date)));
+    }
+}
+
+/// Rebuild one chat's folder membership from the current folder rules.
+fn assign_folders(chat: &mut Chat, folders: &[Folder]) {
+    chat.folders.clear();
+    if !chat.archived {
+        chat.folders.push(0);
+    }
+    for folder in folders.iter().filter(|folder| folder.id > 1) {
+        if matches_folder(chat, folder) {
+            chat.folders.push(folder.id);
+        }
     }
 }
 
@@ -341,6 +384,45 @@ mod tests {
             edited: false,
             random_id,
         }
+    }
+
+    #[test]
+    fn a_rename_updates_the_search_key_and_removal_drops_it() {
+        let mut state = State::new();
+        state.apply(Delta::Chats(vec![chat(1, 1, false), chat(2, 2, false)]));
+        state.apply(Delta::Query("chat 1".into()));
+        assert_eq!(state.visible_chats().len(), 1);
+
+        let mut renamed = chat(1, 1, false);
+        renamed.title = "Team Standup".into();
+        state.apply(Delta::ChatUpsert(renamed));
+        state.apply(Delta::Query("standup".into()));
+        assert_eq!(state.visible_chats().len(), 1);
+        state.apply(Delta::Query("chat 1".into()));
+        assert!(state.visible_chats().is_empty());
+
+        state.apply(Delta::ChatRemoved(1));
+        state.apply(Delta::Query("standup".into()));
+        assert!(state.visible_chats().is_empty());
+    }
+
+    #[test]
+    fn a_read_chat_leaves_an_unread_only_folder() {
+        let mut state = State::new();
+        let mut row = chat(1, 1, false);
+        row.unread = 3;
+        state.apply(Delta::Chats(vec![row]));
+        state.apply(Delta::Folders(vec![Folder {
+            id: 2,
+            exclude_read: true,
+            ..Folder::default()
+        }]));
+        assert_eq!(state.chats[0].folders, vec![0, 2]);
+        assert_eq!(state.folders[0].unread, 3);
+
+        state.apply(Delta::ChatRead(1));
+        assert_eq!(state.chats[0].folders, vec![0]);
+        assert_eq!(state.folders[0].unread, 0);
     }
 
     #[test]

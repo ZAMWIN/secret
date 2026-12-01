@@ -46,7 +46,7 @@ struct BubbleOptions<'a> {
     scale: u16,
     width: u32,
     clock: String,
-    avatar: Option<&'a RasterImage>,
+    avatar: Option<&'a Arc<RasterImage>>,
 }
 
 /// Return to the latest message. The offset starts at the bottom edge.
@@ -243,9 +243,9 @@ fn build_rows(messages: &[Message], options: FeedOptions) -> Element<'static, Ui
                     .max(reply_width),
                 clock,
                 avatar: if chat_kind == Some(ChatKind::Group) {
-                    sender_avatars.get(&message.sender_id).map(Arc::as_ref)
+                    sender_avatars.get(&message.sender_id)
                 } else if message.sender_id == message.chat_id {
-                    chat_avatar.as_deref()
+                    chat_avatar.as_ref()
                 } else {
                     None
                 },
@@ -518,23 +518,19 @@ fn bubble(
 }
 
 fn avatar_widget(
-    avatar: Option<&RasterImage>,
+    avatar: Option<&Arc<RasterImage>>,
     initials: &str,
     color: u32,
     size: u32,
     tokens: &ThemeTokens,
 ) -> Element<'static, UiMessage> {
     if let Some(avatar) = avatar {
-        return image(image::Handle::from_rgba(
-            avatar.width,
-            avatar.height,
-            avatar.rgba.as_ref().to_vec(),
-        ))
-        .width(size)
-        .height(size)
-        .content_fit(ContentFit::Cover)
-        .border_radius(size as f32 / 2.0)
-        .into();
+        return image(crate::avatar::handle(avatar))
+            .width(size)
+            .height(size)
+            .content_fit(ContentFit::Cover)
+            .border_radius(size as f32 / 2.0)
+            .into();
     }
 
     container(text(initials.to_owned()).size(14).color(tokens.text))

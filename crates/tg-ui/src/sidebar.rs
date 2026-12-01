@@ -247,16 +247,12 @@ fn dialog_row(
         );
     }
     let avatar: Element<'static, Message> = if let Some(avatar) = &chat.avatar {
-        image(image::Handle::from_rgba(
-            avatar.width,
-            avatar.height,
-            avatar.rgba.as_ref().to_vec(),
-        ))
-        .width(AVATAR_WIDTH)
-        .height(AVATAR_WIDTH)
-        .content_fit(ContentFit::Cover)
-        .border_radius(AVATAR_WIDTH as f32 / 2.0)
-        .into()
+        image(crate::avatar::handle(avatar))
+            .width(AVATAR_WIDTH)
+            .height(AVATAR_WIDTH)
+            .content_fit(ContentFit::Cover)
+            .border_radius(AVATAR_WIDTH as f32 / 2.0)
+            .into()
     } else {
         container(text(chat.initials.clone()).size(18).color(tokens.text))
             .center(AVATAR_WIDTH)

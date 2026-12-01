@@ -3,6 +3,7 @@
 //! This crate renders immutable snapshots from `tg-app` and emits user
 //! intents. It never calls grammers, performs network I/O or decodes files.
 
+mod avatar;
 pub mod composer;
 pub mod feed;
 pub mod icons;
