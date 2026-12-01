@@ -27,7 +27,7 @@ use crate::client::{Acknowledgement, LiveEvent, TgClient};
 use crate::delta::{LoginStep, Profile};
 use crate::model::{
     initials, Chat, ChatId, ChatKind, DeleteScope, Folder, MediaKind, Message, MsgId, Preview,
-    RasterImage, SearchHit, SendState,
+    RasterImage, Reply, SearchHit, SendState,
 };
 
 /// How many dialogs to load per page and hold in memory.
@@ -48,6 +48,20 @@ type MediaKey = (ChatId, MsgId);
 struct SenderPeerCache {
     peers: HashMap<i64, PeerRef>,
     insertion_order: VecDeque<i64>,
+}
+
+fn resolve_replies(messages: &mut [Message]) {
+    let previews: HashMap<_, _> = messages
+        .iter()
+        .map(|message| (message.id, reply_preview(message)))
+        .collect();
+    for message in messages {
+        if let Some(reply) = &mut message.reply {
+            if let Some(preview) = previews.get(&reply.id) {
+                *reply = preview.clone();
+            }
+        }
+    }
 }
 
 impl SenderPeerCache {
@@ -134,6 +148,7 @@ pub struct RealTg {
     reads: Arc<Mutex<HashMap<ChatId, i32>>>,
     media_messages: Arc<Mutex<MediaMessageCache>>,
     media_inflight: Arc<Mutex<HashSet<(ChatId, MsgId)>>>,
+    full_photo_inflight: Arc<Mutex<HashSet<(ChatId, MsgId)>>>,
     media_retries: Arc<Mutex<MediaRetryCache>>,
     avatar_inflight: Arc<Mutex<HashSet<crate::model::AvatarTarget>>>,
     avatar_retry_after: Arc<Mutex<HashMap<crate::model::AvatarTarget, Instant>>>,
@@ -188,6 +203,7 @@ impl RealTg {
             reads,
             media_messages: Arc::new(Mutex::new(MediaMessageCache::default())),
             media_inflight: Arc::new(Mutex::new(HashSet::new())),
+            full_photo_inflight: Arc::new(Mutex::new(HashSet::new())),
             media_retries: Arc::new(Mutex::new(MediaRetryCache::default())),
             avatar_inflight: Arc::new(Mutex::new(HashSet::new())),
             avatar_retry_after: Arc::new(Mutex::new(HashMap::new())),
@@ -411,7 +427,11 @@ fn map_message(info: CoreMessage, chat: ChatId, self_id: Option<PeerId>) -> Mess
         date: i64::from(info.date),
         outgoing,
         state,
-        reply: None,
+        reply: info.reply_to.map(|id| Reply {
+            id: i64::from(id),
+            sender: "Message".into(),
+            snippet: "Original message".into(),
+        }),
         media: info.media.map(|media| match media.kind {
             CoreMediaKind::Photo => MediaKind::Photo,
             CoreMediaKind::Sticker => MediaKind::Sticker,
@@ -421,6 +441,10 @@ fn map_message(info: CoreMessage, chat: ChatId, self_id: Option<PeerId>) -> Mess
         edited: false,
         random_id: info.random_id,
     }
+}
+
+fn reply_preview(message: &Message) -> Reply {
+    Reply::from_message(message)
 }
 
 fn map_folder(info: FolderInfo) -> Folder {
@@ -574,11 +598,14 @@ impl TgClient for RealTg {
             }
         }
         let self_id = *self.self_id.read().await;
-        Ok(history
+        let mut messages: Vec<_> = history
             .messages
-            .into_iter()
+            .iter()
+            .cloned()
             .map(|message| map_message(message, chat_id, self_id))
-            .collect())
+            .collect();
+        resolve_replies(&mut messages);
+        Ok(messages)
     }
 
     async fn request_media(&self, chat_id: ChatId, message_ids: Vec<MsgId>) -> Result<()> {
@@ -644,6 +671,67 @@ impl TgClient for RealTg {
             })
             .await;
         }
+        Ok(())
+    }
+
+    async fn request_full_photo(&self, chat_id: ChatId, message_id: MsgId) -> Result<()> {
+        let Some(message) = self
+            .media_messages
+            .lock()
+            .await
+            .get(&(chat_id, message_id))
+            .cloned()
+        else {
+            anyhow::bail!("photo is no longer available for download");
+        };
+        let key = (chat_id, message_id);
+        if !self.full_photo_inflight.lock().await.insert(key) {
+            return Ok(());
+        }
+
+        let client = self.client.clone();
+        let live = self.live.clone();
+        let inflight = Arc::clone(&self.full_photo_inflight);
+        self.spawn_update_task(async move {
+            let result = match tg_core::tg::downloader::media_cache_dir() {
+                Some(cache_dir) => message.download_lightbox(&client, &cache_dir).await,
+                None => Err(anyhow!("media cache directory unavailable")),
+            };
+            match result {
+                Ok(pixels) => {
+                    let image = Arc::new(RasterImage {
+                        width: pixels.width,
+                        height: pixels.height,
+                        rgba: Arc::from(pixels.bytes),
+                    });
+                    if live
+                        .send(LiveEvent::FullPhotoReady {
+                            chat_id,
+                            message_id,
+                            image,
+                        })
+                        .is_err()
+                    {
+                        tracing::debug!(chat_id, message_id, "lightbox update has no listeners");
+                    }
+                }
+                Err(error) => {
+                    tracing::warn!(chat_id, message_id, %error, "full photo request failed");
+                    if live
+                        .send(LiveEvent::FullPhotoFailed {
+                            chat_id,
+                            message_id,
+                            error: error.to_string(),
+                        })
+                        .is_err()
+                    {
+                        tracing::debug!(chat_id, message_id, "lightbox error has no listeners");
+                    }
+                }
+            }
+            inflight.lock().await.remove(&key);
+        })
+        .await;
         Ok(())
     }
 
@@ -855,6 +943,26 @@ impl TgClient for RealTg {
 mod tests {
     use super::*;
 
+    fn message(id: i64, text: &str, reply: Option<Reply>) -> Message {
+        Message {
+            id,
+            chat_id: 10,
+            sender_id: 20,
+            sender_name: format!("Sender {id}"),
+            sender_color: 0,
+            text: text.into(),
+            date: 0,
+            outgoing: false,
+            state: SendState::Sent,
+            reply,
+            media: None,
+            media_dimensions: None,
+            media_path: None,
+            edited: false,
+            random_id: 0,
+        }
+    }
+
     #[test]
     fn failed_media_requests_wait_for_the_retry_cooldown() {
         let key = (10, 20);
@@ -865,6 +973,32 @@ mod tests {
         retries.failed(key, now + MEDIA_RETRY_COOLDOWN);
         assert!(retries.is_suppressed(key, now + Duration::from_secs(1)));
         assert!(!retries.is_suppressed(key, now + MEDIA_RETRY_COOLDOWN));
+    }
+
+    #[test]
+    fn history_replies_resolve_to_the_original_sender_and_text() {
+        let target = message(7, "quoted words", None);
+        let reply = message(
+            8,
+            "response",
+            Some(Reply {
+                id: 7,
+                sender: "Message".into(),
+                snippet: "Original message".into(),
+            }),
+        );
+        let mut messages = vec![target, reply];
+
+        resolve_replies(&mut messages);
+
+        assert_eq!(
+            messages[1].reply,
+            Some(Reply {
+                id: 7,
+                sender: "Sender 7".into(),
+                snippet: "quoted words".into(),
+            })
+        );
     }
 
     #[test]

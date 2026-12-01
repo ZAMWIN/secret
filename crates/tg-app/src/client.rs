@@ -31,6 +31,18 @@ pub enum LiveEvent {
         message_id: MsgId,
         path: PathBuf,
     },
+    /// A bounded high-resolution photo finished loading for the lightbox.
+    FullPhotoReady {
+        chat_id: ChatId,
+        message_id: MsgId,
+        image: Arc<RasterImage>,
+    },
+    /// A requested lightbox photo failed to download or decode.
+    FullPhotoFailed {
+        chat_id: ChatId,
+        message_id: MsgId,
+        error: String,
+    },
     /// A requested peer avatar finished loading.
     AvatarReady {
         target: AvatarTarget,
@@ -73,6 +85,11 @@ pub trait TgClient: Send + Sync + 'static {
         &self,
         chat_id: ChatId,
         message_ids: Vec<MsgId>,
+    ) -> impl Future<Output = anyhow::Result<()>> + Send;
+    fn request_full_photo(
+        &self,
+        chat_id: ChatId,
+        message_id: MsgId,
     ) -> impl Future<Output = anyhow::Result<()>> + Send;
     fn request_avatars(
         &self,

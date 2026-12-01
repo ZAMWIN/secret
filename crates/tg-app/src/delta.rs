@@ -71,6 +71,18 @@ pub enum Delta {
         target: AvatarTarget,
         image: Arc<RasterImage>,
     },
+    /// A high-resolution photo is ready for the open lightbox, if still selected.
+    FullPhotoReady {
+        chat_id: ChatId,
+        message_id: MsgId,
+        image: Arc<RasterImage>,
+    },
+    /// A high-resolution photo request failed.
+    FullPhotoFailed {
+        chat_id: ChatId,
+        message_id: MsgId,
+        error: String,
+    },
     Messages {
         chat_id: ChatId,
         messages: Vec<Message>,

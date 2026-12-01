@@ -351,6 +351,10 @@ impl TgClient for MockTg {
         Ok(())
     }
 
+    async fn request_full_photo(&self, _chat_id: ChatId, _message_id: MsgId) -> anyhow::Result<()> {
+        Ok(())
+    }
+
     async fn request_avatars(
         &self,
         _targets: Vec<crate::model::AvatarTarget>,

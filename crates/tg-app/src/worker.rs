@@ -196,6 +196,15 @@ impl<C: TgClient> Worker<C> {
             UserAction::RequestMedia { chat, message_ids } => {
                 self.request_media(chat, message_ids).await;
             }
+            UserAction::RequestFullPhoto { chat, message_id } => {
+                if let Err(error) = self.client.request_full_photo(chat, message_id).await {
+                    self.apply(Delta::FullPhotoFailed {
+                        chat_id: chat,
+                        message_id,
+                        error: error.to_string(),
+                    });
+                }
+            }
             UserAction::RequestAvatars(targets) => self.request_avatars(targets).await,
             UserAction::JumpTo(id) => self.apply(Delta::Toast(format!("Jump to {id}"))),
             UserAction::BeginEdit { chat, id } => {
@@ -445,10 +454,17 @@ impl<C: TgClient> Worker<C> {
             date: now(),
             outgoing: true,
             state: SendState::Sending,
-            reply: reply_to.map(|id| crate::model::Reply {
-                id,
-                sender: "Ada".into(),
-                snippet: String::new(),
+            reply: reply_to.map(|id| {
+                self.state
+                    .messages
+                    .get(&chat_id)
+                    .and_then(|feed| feed.iter().find(|row| row.id == id))
+                    .map(crate::model::Reply::from_message)
+                    .unwrap_or_else(|| crate::model::Reply {
+                        id,
+                        sender: "Message".into(),
+                        snippet: "Original message".into(),
+                    })
             }),
             media: None,
             media_dimensions: None,
@@ -482,6 +498,8 @@ impl<C: TgClient> Worker<C> {
         match event {
             LiveEvent::Disconnected(error) => self.apply(Delta::Status(Status::Error(error))),
             LiveEvent::NewMessage(message) => {
+                let mut message = message;
+                resolve_reply(&self.state, &mut message);
                 let chat = message.chat_id;
                 let avatar_target = self
                     .state
@@ -508,7 +526,10 @@ impl<C: TgClient> Worker<C> {
                     self.request_avatars(vec![target]).await;
                 }
             }
-            LiveEvent::Edited(message) => self.apply(Delta::MessageUpsert(message)),
+            LiveEvent::Edited(mut message) => {
+                resolve_reply(&self.state, &mut message);
+                self.apply(Delta::MessageUpsert(message));
+            }
             LiveEvent::MediaReady {
                 chat_id,
                 message_id,
@@ -525,6 +546,24 @@ impl<C: TgClient> Worker<C> {
                     self.apply(Delta::MessageUpsert(message));
                 }
             }
+            LiveEvent::FullPhotoReady {
+                chat_id,
+                message_id,
+                image,
+            } => self.apply(Delta::FullPhotoReady {
+                chat_id,
+                message_id,
+                image,
+            }),
+            LiveEvent::FullPhotoFailed {
+                chat_id,
+                message_id,
+                error,
+            } => self.apply(Delta::FullPhotoFailed {
+                chat_id,
+                message_id,
+                error,
+            }),
             LiveEvent::AvatarReady { target, image } => {
                 self.apply(Delta::AvatarReady { target, image });
             }
@@ -603,6 +642,19 @@ impl<C: TgClient> Worker<C> {
         if let Err(error) = self.client.request_avatars(targets).await {
             tracing::warn!(%error, "could not queue visible avatars");
         }
+    }
+}
+
+fn resolve_reply(state: &State, message: &mut Message) {
+    let Some(reply) = &mut message.reply else {
+        return;
+    };
+    if let Some(target) = state
+        .messages
+        .get(&message.chat_id)
+        .and_then(|feed| feed.iter().find(|row| row.id == reply.id))
+    {
+        *reply = crate::model::Reply::from_message(target);
     }
 }
 

@@ -4,8 +4,10 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use chrono::{Local, NaiveDate, TimeZone as _};
+use iced::widget::text::Wrapping;
 use iced::widget::{
-    button, column, container, image, lazy, operation, row, scrollable, text, Column, Space,
+    button, column, container, image, lazy, mouse_area, operation, row, scrollable, text, Column,
+    Space,
 };
 use iced::{ContentFit, Element, Fill, Task};
 use tg_app::model::{AvatarTarget, ChatKind, MediaKind, Message, RasterImage, SendState};
@@ -20,6 +22,11 @@ const FEED_AVATAR_GUTTER: f32 = 40.0;
 const MEDIA_ROW_HEIGHT: f32 = 80.0;
 const MEDIA_OVERSCAN_ROWS: usize = 8;
 const MAX_MEDIA_HEIGHT: u32 = 420;
+const SENDER_LABEL_CHARS: usize = 16;
+
+fn sender_label(name: &str) -> String {
+    crate::sidebar::ellipsis(name, SENDER_LABEL_CHARS)
+}
 
 struct FeedOptions {
     chat_width: u32,
@@ -191,6 +198,21 @@ fn build_rows(messages: &[Message], options: FeedOptions) -> Element<'static, Ui
             .map(|time| time.format("%H:%M").to_string())
             .unwrap_or_default();
         let text_width = bubble_width_for(&message.text, chat_width, scale);
+        let sender_width = if !grouped && !message.outgoing {
+            let name = sender_label(&message.sender_name);
+            measure_text(&name, scale).saturating_add(24)
+        } else {
+            0
+        };
+        let reply_width = message
+            .reply
+            .as_ref()
+            .map(|reply| {
+                let sender = sender_label(&reply.sender);
+                let snippet = crate::sidebar::ellipsis(&reply.snippet, 48);
+                bubble_width_for(&format!("↩ {sender}: {snippet}"), chat_width, scale)
+            })
+            .unwrap_or_default();
         let media_width = message
             .media
             .map(|kind| {
@@ -209,7 +231,10 @@ fn build_rows(messages: &[Message], options: FeedOptions) -> Element<'static, Ui
                 grouped,
                 group_last,
                 scale,
-                width: text_width.max(media_width),
+                width: text_width
+                    .max(media_width)
+                    .max(sender_width)
+                    .max(reply_width),
                 clock,
                 avatar: if chat_kind == Some(ChatKind::Group) {
                     sender_avatars.get(&message.sender_id).map(Arc::as_ref)
@@ -238,6 +263,8 @@ fn build_rows(messages: &[Message], options: FeedOptions) -> Element<'static, Ui
                 item
             };
         feed = feed.push(container(item).width(Fill).padding(iced::Padding {
+            left: 12.0,
+            right: 12.0,
             bottom: if grouped { 2.0 } else { 8.0 },
             ..iced::Padding::ZERO
         }));
@@ -299,20 +326,25 @@ fn bubble(
     let text_width = bubble_text_width(width);
     let mut body = Column::new().width(iced::Length::Fixed(text_width as f32));
     if !grouped && !message.outgoing {
+        let sender = sender_label(&message.sender_name);
         body = body.push(
-            text(message.sender_name.clone())
+            text(sender)
                 .size(11)
                 .color(rgb(message.sender_color))
-                .width(iced::Length::Fixed(text_width as f32)),
+                .width(iced::Length::Fixed(text_width as f32))
+                .wrapping(Wrapping::None),
         );
     }
     if let Some(reply) = &message.reply {
+        let sender = sender_label(&reply.sender);
+        let snippet = crate::sidebar::ellipsis(&reply.snippet, 48);
         body = body.push(
             button(
-                text(format!("↩ {}: {}", reply.sender, reply.snippet))
+                text(format!("↩ {sender}: {snippet}"))
                     .size(11)
                     .color(tokens.link)
-                    .width(iced::Length::Fixed(text_width as f32)),
+                    .width(iced::Length::Fixed(text_width as f32))
+                    .wrapping(Wrapping::None),
             )
             .on_press(UiMessage::Action(tg_app::UserAction::JumpTo(reply.id)))
             .style(ThemeTokens::flat_button(tokens.header_bg, tokens.link)),
@@ -321,14 +353,24 @@ fn bubble(
     if let Some(kind) = message.media {
         let (media_width, media_height) = media_size(kind, message.media_dimensions, text_width);
         let media: Element<'static, UiMessage> = if let Some(path) = &message.media_path {
-            image(image::Handle::from_path(path.clone()))
+            let preview = image(image::Handle::from_path(path.clone()))
                 .width(media_width)
                 .height(media_height)
                 .content_fit(ContentFit::Contain)
-                .border_radius(8.0)
-                .into()
+                .border_radius(8.0);
+            if kind == MediaKind::Photo {
+                button(preview)
+                    .on_press(UiMessage::OpenPhoto {
+                        chat: message.chat_id,
+                        id: message.id,
+                    })
+                    .style(ThemeTokens::flat_button(tokens.chat_bg, tokens.text))
+                    .into()
+            } else {
+                preview.into()
+            }
         } else {
-            container(
+            let placeholder = container(
                 text(format!("{} loading…", kind.label()))
                     .size(12)
                     .color(tokens.muted),
@@ -337,8 +379,18 @@ fn bubble(
             .height(media_height)
             .center_x(Fill)
             .center_y(Fill)
-            .style(ThemeTokens::panel(tokens.header_bg))
-            .into()
+            .style(ThemeTokens::panel(tokens.header_bg));
+            if kind == MediaKind::Photo {
+                button(placeholder)
+                    .on_press(UiMessage::OpenPhoto {
+                        chat: message.chat_id,
+                        id: message.id,
+                    })
+                    .style(ThemeTokens::flat_button(tokens.chat_bg, tokens.text))
+                    .into()
+            } else {
+                placeholder.into()
+            }
         };
         body = body.push(media);
     }
@@ -364,13 +416,13 @@ fn bubble(
     let content = container(body)
         .padding([8, 12])
         .style(ThemeTokens::bubble(background, group_last));
-    let bubble = button(content)
-        .width(iced::Length::Fixed(width as f32))
-        .style(ThemeTokens::flat_button(tokens.chat_bg, tokens.text))
-        .on_press(UiMessage::OpenMenu(ContextTarget::Message {
+    let bubble = container(mouse_area(content).on_press(UiMessage::OpenMenu(
+        ContextTarget::Message {
             chat: message.chat_id,
             id: message.id,
-        }));
+        },
+    )))
+    .width(iced::Length::Fixed(width as f32));
     let spacer = Space::new().width(Fill);
     let line = if message.outgoing {
         row![spacer, bubble].width(Fill)
@@ -478,6 +530,14 @@ mod tests {
         assert!(short < long);
         assert!(long <= 480);
         assert!(short >= 120);
+    }
+
+    #[test]
+    fn sender_names_are_capped_to_a_single_line_label() {
+        let label = sender_label("Ku$Tarnik_FI #PEAK with a very long username");
+
+        assert!(label.chars().count() <= SENDER_LABEL_CHARS);
+        assert!(label.ends_with('…'));
     }
 
     #[test]

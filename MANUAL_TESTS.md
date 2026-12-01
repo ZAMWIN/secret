@@ -32,7 +32,7 @@ Record the build hash: `git rev-parse --short HEAD` → `______`.
 | 23 | Press Enter / Shift+Enter | Enter sends, Shift+Enter inserts newline; composer grows to ~160 px | Manual-pending | |
 | 24 | Press Up on an empty composer | Edits the last outgoing message; Esc cancels | Manual-pending | |
 | 25 | Reply, forward, edit, delete, copy | Reply banner jumps to target; forward picker, confirm delete, clipboard text | Manual-pending | |
-| 26 | Receive a photo, open lightbox, send one with caption | Thumb → full, fit + Esc/click close, upload progress | Manual-pending | |
+| 26 | Click a photo preview, close with ✕ / outside click / Esc, then send a photo with caption | Full-screen viewer opens immediately on preview, upgrades to a bounded 1440 px image, preserves aspect ratio, closes by all three routes; upload progress works | Manual-pending | |
 | 27 | Receive and view a static sticker | WebP transparency preserved; animated sticker shows placeholder | Manual-pending | |
 | 28 | Open the emoji picker | Categories insert glyphs; colour glyphs render via system font fallback | Manual-pending | |
 | 29 | Search in chat and globally | 300 ms debounce, Chats/Messages sections, jump+highlight | Manual-pending | |
@@ -75,6 +75,7 @@ Record the build hash: `git rev-parse --short HEAD` → `______`.
 | 61 | Inspect long sidebar labels in Latin, CJK, RTL and emoji-ZWJ | Names and previews remain one line with an ellipsis; every row stays 68 px | Manual-pending | |
 | 62 | Open a message action menu | Compact actions stay attached below the selected bubble, aligned to its side; confirmation applies only to that message | Manual-pending | |
 | 63 | Open chats with cached photos and new photos; scroll the sidebar and group history; revisit a message whose media preview previously failed | Only visible sidebar rows and visible group-message authors trigger avatar loads; avatars appear without restarting, no more than three avatar downloads run concurrently, and failed preview retries are throttled; photo/sticker previews retain aspect ratio and initials remain as fallback | Manual-pending | |
+| 64 | Open replies to recent and older messages in private chats and groups | Each reply bubble shows the original sender and a compact, one-line excerpt; sender labels stop at 16 characters, and missing older targets show an explicit placeholder instead of a blank quote | Manual-pending | |
 
 ## Baseline supplied by the owner (fill in the morning)
 

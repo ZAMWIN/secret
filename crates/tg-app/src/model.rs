@@ -194,6 +194,32 @@ pub struct Message {
     pub random_id: i64,
 }
 
+impl Reply {
+    /// Build a compact quote for replying to a message.
+    pub(crate) fn from_message(message: &Message) -> Self {
+        let text = message
+            .text
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        let mut snippet: String = text.chars().take(80).collect();
+        if text.chars().count() > 80 {
+            snippet.push('…');
+        } else if snippet.is_empty() {
+            snippet = message
+                .media
+                .map(MediaKind::label)
+                .unwrap_or("Message")
+                .to_owned();
+        }
+        Self {
+            id: message.id,
+            sender: message.sender_name.clone(),
+            snippet,
+        }
+    }
+}
+
 /// A folder in the navigation rail. Id `0` is All, `1` is Archived.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Folder {
@@ -249,5 +275,32 @@ mod tests {
         assert_eq!(initials("Иван Петров"), "ИП");
         assert_eq!(initials("telegram"), "T");
         assert_eq!(initials("  "), "");
+    }
+
+    #[test]
+    fn reply_quote_compacts_lines_and_caps_long_text() {
+        let target = Message {
+            id: 7,
+            chat_id: 1,
+            sender_id: 2,
+            sender_name: "Ada".into(),
+            sender_color: 0,
+            text: format!("{}\nsecond line", "x".repeat(90)),
+            date: 0,
+            outgoing: false,
+            state: SendState::Sent,
+            reply: None,
+            media: None,
+            media_dimensions: None,
+            media_path: None,
+            edited: false,
+            random_id: 0,
+        };
+        let quote = Reply::from_message(&target);
+
+        assert_eq!(quote.id, 7);
+        assert_eq!(quote.sender, "Ada");
+        assert_eq!(quote.snippet.chars().count(), 81);
+        assert!(quote.snippet.ends_with('…'));
     }
 }

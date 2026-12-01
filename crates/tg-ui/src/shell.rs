@@ -9,11 +9,15 @@ use std::time::{Duration, Instant};
 
 use iced::futures::channel::mpsc as future_mpsc;
 use iced::futures::{SinkExt, Stream};
-use iced::widget::{button, column, container, operation, row, text, text_input, Space};
-use iced::{keyboard, time, Element, Fill, Subscription, Task};
+use iced::widget::{
+    button, center as center_widget, column, container, image, mouse_area, opaque, operation, row,
+    stack, text, text_input, Space,
+};
+use iced::{keyboard, time, Color, ContentFit, Element, Fill, Subscription, Task};
 use tg_app::delta::{Delta, LoginStep, Status};
 use tg_app::layout_config::LayoutConfig;
 use tg_app::mock::MockTg;
+use tg_app::model::MediaKind;
 use tg_app::persist::{self, Preferences};
 use tg_app::real::RealTg;
 use tg_app::startup::{self, Mode};
@@ -40,6 +44,7 @@ pub struct App {
     pub preferences: Preferences,
     feed_revision: u64,
     window_width: u32,
+    window_height: u32,
     sidebar_offset: f32,
     sidebar_height: f32,
     /// Shared login input.
@@ -64,6 +69,16 @@ pub struct App {
     last_typing: Option<Instant>,
     /// Whether the in-chat search panel is open.
     pub search_open: bool,
+    photo_viewer: Option<PhotoViewer>,
+}
+
+#[derive(Debug, Clone)]
+struct PhotoViewer {
+    chat_id: i64,
+    message_id: i64,
+    preview_path: Option<std::path::PathBuf>,
+    image: Option<image::Handle>,
+    error: Option<String>,
 }
 
 impl Default for App {
@@ -88,11 +103,13 @@ impl Default for App {
             search_timer: None,
             last_typing: None,
             search_open: false,
+            photo_viewer: None,
             state: State::new(),
             actions: None,
             config: LayoutConfig::load(&config_path),
             feed_revision: 0,
             window_width: preferences.window.width,
+            window_height: preferences.window.height,
             sidebar_offset: 0.0,
             sidebar_height: preferences.window.height as f32,
             preferences,
@@ -183,6 +200,39 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
         Message::Delta(delta) => {
             let selected = app.state.selected;
             let reset_feed = matches!(&delta, Delta::Selected(id) if *id != selected);
+            if matches!(&delta, Delta::Selected(id) if *id != selected) {
+                app.photo_viewer = None;
+            }
+            match &delta {
+                Delta::FullPhotoReady {
+                    chat_id,
+                    message_id,
+                    image,
+                } => {
+                    if let Some(viewer) = app.photo_viewer.as_mut().filter(|viewer| {
+                        viewer.chat_id == *chat_id && viewer.message_id == *message_id
+                    }) {
+                        viewer.image = Some(image::Handle::from_rgba(
+                            image.width,
+                            image.height,
+                            image.rgba.as_ref().to_vec(),
+                        ));
+                        viewer.error = None;
+                    }
+                }
+                Delta::FullPhotoFailed {
+                    chat_id,
+                    message_id,
+                    error,
+                } => {
+                    if let Some(viewer) = app.photo_viewer.as_mut().filter(|viewer| {
+                        viewer.chat_id == *chat_id && viewer.message_id == *message_id
+                    }) {
+                        viewer.error = Some(error.clone());
+                    }
+                }
+                _ => {}
+            }
             let reset_sidebar = matches!(&delta, Delta::ActiveFolder(id) if *id != app.state.active_folder)
                 || matches!(&delta, Delta::Query(query) if *query != app.state.query);
             let request_sidebar_avatars = matches!(
@@ -297,6 +347,7 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             if matches!(action, UserAction::SelectChat(_)) {
                 app.emoji_close();
                 app.search_open = false;
+                app.photo_viewer = None;
                 app.menu = None;
                 app.pending_delete = None;
             }
@@ -424,8 +475,39 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
         Message::CloseMenu => {
             app.menu = None;
             app.pending_delete = None;
+            app.photo_viewer = None;
             app.emoji_close();
             app.search_open = false;
+            Task::none()
+        }
+        Message::OpenPhoto { chat, id } => {
+            let Some(message) = app
+                .state
+                .messages
+                .get(&chat)
+                .and_then(|feed| feed.iter().find(|message| message.id == id))
+                .filter(|message| message.media == Some(MediaKind::Photo))
+            else {
+                return Task::none();
+            };
+            app.photo_viewer = Some(PhotoViewer {
+                chat_id: chat,
+                message_id: id,
+                preview_path: message.media_path.clone(),
+                image: None,
+                error: None,
+            });
+            send(
+                app,
+                UserAction::RequestFullPhoto {
+                    chat,
+                    message_id: id,
+                },
+            );
+            Task::none()
+        }
+        Message::ClosePhoto => {
+            app.photo_viewer = None;
             Task::none()
         }
         Message::ToggleSearch => {
@@ -456,6 +538,7 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
         }
         Message::Resized(size) => {
             app.window_width = size.width as u32;
+            app.window_height = size.height as u32;
             app.sidebar_height = size.height;
             Task::none()
         }
@@ -493,6 +576,7 @@ fn reset_account(app: &mut App) {
     app.notice.clear();
     app.notice_since = None;
     app.search_open = false;
+    app.photo_viewer = None;
     app.sidebar_offset = 0.0;
 }
 
@@ -526,6 +610,9 @@ fn key_event(app: &mut App, event: keyboard::Event) -> Task<Message> {
         return Task::none();
     };
     if matches!(key, keyboard::Key::Named(keyboard::key::Named::Escape)) {
+        if app.photo_viewer.take().is_some() {
+            return Task::none();
+        }
         app.menu = None;
         app.pending_delete = None;
         app.emoji_close();
@@ -598,7 +685,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
     chat = chat
         .push(container(center).width(Fill).height(Fill))
         .push(composer::view(&app.state));
-    container(row![
+    let shell: Element<'_, Message> = container(row![
         rail::view(&app.state, &app.config),
         sidebar::view(
             &app.state,
@@ -614,7 +701,90 @@ pub fn view(app: &App) -> Element<'_, Message> {
     .width(Fill)
     .height(Fill)
     .style(Tokens::panel(tokens.window_bg))
-    .into()
+    .into();
+    if let Some(viewer) = &app.photo_viewer {
+        let backdrop = mouse_area(container(Space::new()).width(Fill).height(Fill).style(|_| {
+            container::Style {
+                background: Some(Color::from_rgba(0.0, 0.0, 0.0, 0.88).into()),
+                ..container::Style::default()
+            }
+        }))
+        .on_press(Message::ClosePhoto);
+        let viewer = center_widget(opaque(photo_viewer(
+            viewer,
+            app.window_width,
+            app.window_height,
+            &tokens,
+        )));
+        stack![shell, backdrop, viewer].into()
+    } else {
+        shell
+    }
+}
+
+fn photo_viewer(
+    viewer: &PhotoViewer,
+    window_width: u32,
+    window_height: u32,
+    tokens: &ThemeTokens,
+) -> Element<'static, Message> {
+    let photo: Element<'_, Message> = if let Some(handle) = &viewer.image {
+        image(handle.clone())
+            .width(Fill)
+            .height(Fill)
+            .content_fit(ContentFit::Contain)
+            .into()
+    } else if let Some(path) = &viewer.preview_path {
+        image(image::Handle::from_path(path.clone()))
+            .width(Fill)
+            .height(Fill)
+            .content_fit(ContentFit::Contain)
+            .into()
+    } else {
+        container(text("Loading photo…").size(14).color(tokens.text))
+            .center_x(Fill)
+            .center_y(Fill)
+            .into()
+    };
+    let max_width = (window_width as f32 * 0.92).max(400.0);
+    let max_height = (window_height as f32 * 0.92).max(320.0);
+    let mut content = column![
+        row![
+            text("Photo").size(14).color(tokens.text),
+            Space::new().width(Fill),
+            button(text("✕").size(16).color(tokens.text))
+                .on_press(Message::ClosePhoto)
+                .style(Tokens::flat_button(tokens.header_bg, tokens.text)),
+        ]
+        .align_y(iced::alignment::Vertical::Center),
+        container(photo)
+            .width(Fill)
+            .height(Fill)
+            .center_x(Fill)
+            .center_y(Fill),
+    ]
+    .width(Fill)
+    .height(Fill)
+    .spacing(8);
+    if let Some(error) = &viewer.error {
+        content = content.push(
+            text(format!("Could not load original photo: {error}"))
+                .size(12)
+                .color(tokens.danger),
+        );
+    } else if viewer.image.is_none() {
+        content = content.push(
+            text("Loading original resolution…")
+                .size(12)
+                .color(tokens.muted),
+        );
+    }
+    container(content)
+        .width(iced::Length::Fixed(max_width))
+        .height(iced::Length::Fixed(max_height))
+        .padding(12)
+        .style(Tokens::panel(tokens.chat_bg))
+        .into()
 }
 
 fn status_banner<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message> {
@@ -1090,6 +1260,58 @@ mod tests {
         app.menu = Some(target);
         let _ = update(&mut app, Message::Copy("message".into()));
         assert_eq!(app.menu, None);
+    }
+
+    #[test]
+    fn opening_a_photo_requests_full_resolution_and_ignores_stale_completion() {
+        let mut app = App::default();
+        let (actions, mut rx) = mpsc::unbounded_channel();
+        app.actions = Some(Arc::new(actions));
+        app.state.messages.insert(
+            10,
+            vec![tg_app::model::Message {
+                id: 42,
+                chat_id: 10,
+                sender_id: 2,
+                sender_name: "Ada".into(),
+                sender_color: 0,
+                text: String::new(),
+                date: 0,
+                outgoing: false,
+                state: tg_app::model::SendState::Sent,
+                reply: None,
+                media: Some(MediaKind::Photo),
+                media_dimensions: Some((800, 600)),
+                media_path: Some("preview.png".into()),
+                edited: false,
+                random_id: 0,
+            }],
+        );
+
+        let _ = update(&mut app, Message::OpenPhoto { chat: 10, id: 42 });
+        assert!(app.photo_viewer.is_some());
+        assert_eq!(
+            rx.try_recv().expect("full photo request"),
+            UserAction::RequestFullPhoto {
+                chat: 10,
+                message_id: 42,
+            }
+        );
+
+        let _ = update(&mut app, Message::ClosePhoto);
+        let _ = update(
+            &mut app,
+            Message::Delta(Delta::FullPhotoReady {
+                chat_id: 10,
+                message_id: 42,
+                image: Arc::new(tg_app::model::RasterImage {
+                    width: 1,
+                    height: 1,
+                    rgba: Arc::<[u8]>::from([0, 0, 0, 0]),
+                }),
+            }),
+        );
+        assert!(app.photo_viewer.is_none());
     }
 
     #[test]

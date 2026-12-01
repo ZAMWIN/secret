@@ -50,6 +50,11 @@ pub enum UserAction {
         chat: ChatId,
         message_ids: Vec<MsgId>,
     },
+    /// Download a full-resolution photo for the lightbox.
+    RequestFullPhoto {
+        chat: ChatId,
+        message_id: MsgId,
+    },
     /// Download profile photos requested by visible UI rows.
     RequestAvatars(Vec<AvatarTarget>),
     JumpTo(MsgId),

@@ -80,6 +80,17 @@ impl DownloadableMessage {
     pub async fn download_preview(&self, client: &Client, cache_dir: &Path) -> Result<PathBuf> {
         download_media_preview(client, &self.0, cache_dir).await
     }
+
+    /// Download and decode a bounded high-resolution photo for the lightbox.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the message is not a photo or download/decode fails.
+    pub async fn download_lightbox(&self, client: &Client, cache_dir: &Path) -> Result<Pixels> {
+        let path = download_full_photo(client, &self.0, cache_dir).await?;
+        let pixels = pixels::load_media(path, MediaSize::Lightbox).await?;
+        Ok(pixels.into_pixels())
+    }
 }
 
 /// Identify a supported attachment in a media object.

@@ -50,6 +50,10 @@ pub enum Message {
     KeyEvent(keyboard::Event),
     /// Open a context menu for a row or bubble.
     OpenMenu(ContextTarget),
+    /// Open an image in the full-screen photo viewer.
+    OpenPhoto { chat: i64, id: i64 },
+    /// Close the photo viewer.
+    ClosePhoto,
     /// Ask for confirmation before contacting Telegram.
     ConfirmDelete { chat: i64, id: i64 },
     /// Dismiss any open menu or overlay.

@@ -113,6 +113,7 @@ impl State {
                     }
                 }
             },
+            Delta::FullPhotoReady { .. } | Delta::FullPhotoFailed { .. } => {}
             Delta::Messages {
                 chat_id,
                 messages,
