@@ -1,5 +1,9 @@
 # Roadmap
 
+The product MVP scope and its release gates are defined in [MVP.md](MVP.md).
+Phase A is not MVP-accepted until the owner's live acceptance and release
+handoff gates pass.
+
 ## Phase A — native Iced client (current)
 
 | Stage | Slice | Exit criterion |

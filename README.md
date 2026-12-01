@@ -7,7 +7,8 @@ Lightweight native Telegram client in Rust. Keyboard-first, low memory.
 Phase A replaces the Slint UI and app layer with **Iced 0.14**. The proven
 grammers protocol adapter, SQLite session and SOCKS5→MTProto proxy bridge are
 preserved. See [FEATURES.md](docs/FEATURES.md) for Auto / Manual-pending
-verification and [ROADMAP.md](docs/ROADMAP.md) for phases A/B/C.
+verification, [MVP.md](docs/MVP.md) for the release acceptance criteria, and
+[ROADMAP.md](docs/ROADMAP.md) for phases A/B/C.
 
 ## Setup
 
