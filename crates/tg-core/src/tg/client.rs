@@ -133,6 +133,8 @@ pub struct MessageInfo {
     pub sent_at_ms: i64,
     /// Whether a read receipt exists (meaningful for outgoing messages only).
     pub is_read: bool,
+    /// `true` when the message was edited after it was sent.
+    pub edited: bool,
     /// Downloadable photo or sticker attached to this message, if any.
     pub media: Option<MediaRef>,
     /// Cached copy of the attachment, or `None` until it is downloaded.
@@ -551,6 +553,7 @@ pub fn message_info(message: &Message, read_outbox_max_id: i32) -> MessageInfo {
             .or_else(|| message.peer().and_then(display_peer_name)),
         reply_to: message.reply_to_message_id(),
         is_read: message_is_read(message, read_outbox_max_id),
+        edited: message.edit_date().is_some(),
     })
 }
 
@@ -601,6 +604,7 @@ struct SnapshotParts<'a> {
     sender_name: Option<String>,
     reply_to: Option<i32>,
     is_read: bool,
+    edited: bool,
 }
 
 /// Build the display snapshot, applying both ports at the protocol boundary.
@@ -617,6 +621,7 @@ fn message_snapshot(parts: SnapshotParts<'_>) -> MessageInfo {
         sender_name,
         reply_to,
         is_read,
+        edited,
     } = parts;
     let media_path = media.as_ref().and_then(|reference| {
         downloader::media_cache_dir()
@@ -636,6 +641,7 @@ fn message_snapshot(parts: SnapshotParts<'_>) -> MessageInfo {
         failed: false,
         sent_at_ms: chrono::Utc::now().timestamp_millis(),
         is_read,
+        edited,
         media,
         media_path,
     }
@@ -662,6 +668,7 @@ pub fn optimistic_message(text: &str, random_id: i64) -> MessageInfo {
         failed: false,
         sent_at_ms: now.timestamp_millis(),
         is_read: false,
+        edited: false,
         media: None,
         media_path: None,
     }
@@ -895,11 +902,31 @@ mod tests {
             sender_name: Some("Ada Lovelace".into()),
             reply_to: None,
             is_read: true,
+            edited: false,
         });
         assert_eq!(snapshot.text, "bold text");
         assert_eq!(snapshot.rich_text, "**bold** text");
         assert_eq!(snapshot.id, 7);
         assert!(!snapshot.date_label.is_empty());
+    }
+
+    #[test]
+    fn an_edited_message_keeps_the_flag_in_its_snapshot() {
+        let snapshot = message_snapshot(SnapshotParts {
+            text: "fixed typo".into(),
+            caption: "fixed typo",
+            entities: &[],
+            media: None,
+            id: 8,
+            date: 1,
+            is_outgoing: false,
+            sender: None,
+            sender_name: None,
+            reply_to: None,
+            is_read: true,
+            edited: true,
+        });
+        assert!(snapshot.edited);
     }
 
     #[test]

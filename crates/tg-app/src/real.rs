@@ -439,7 +439,7 @@ fn map_message(info: CoreMessage, chat: ChatId, self_id: Option<PeerId>) -> Mess
         }),
         media_dimensions,
         media_path: info.media_path,
-        edited: false,
+        edited: info.edited,
         random_id: info.random_id,
     }
 }
@@ -1045,6 +1045,7 @@ mod tests {
             failed: false,
             sent_at_ms: 0,
             is_read: true,
+            edited: false,
             media: None,
             media_path: None,
         };
@@ -1084,6 +1085,7 @@ mod tests {
             failed: false,
             sent_at_ms: 0,
             is_read: true,
+            edited: false,
             media: None,
             media_path: None,
         }

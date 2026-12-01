@@ -470,7 +470,10 @@ fn bubble(
     if !message.text.is_empty() && !is_media_placeholder(message.media, &message.text) {
         body = body.push(message_body(message, size, text_width, tokens));
     }
-    let mut footer = row![text(clock).size(11).color(tokens.muted)];
+    let mut footer = row![text(clock).size(11).color(tokens.muted)].spacing(4);
+    if message.edited {
+        footer = footer.push(text("edited").size(10).color(tokens.muted));
+    }
     if message.outgoing {
         let mark = match message.state {
             SendState::Sending => "…",
