@@ -145,21 +145,26 @@ pub fn view(
         .id(SCROLL_ID)
         .width(Fill)
         .height(Fill)
-        .on_scroll(move |viewport| UiMessage::FeedScrolled {
-            chat: selected,
-            message_ids: visible_media_requests(
-                &media_candidates,
-                1.0 - viewport.relative_offset().y,
-                viewport.bounds().height,
-            ),
-            avatar_targets: visible_media_requests(
-                &avatar_candidates,
-                1.0 - viewport.relative_offset().y,
-                viewport.bounds().height,
-            )
-            .into_iter()
-            .map(AvatarTarget::Sender)
-            .collect(),
+        .on_scroll(move |viewport| {
+            let progress = viewport.relative_offset().y;
+            let at_top = !progress.is_finite() || progress <= 0.02;
+            UiMessage::FeedScrolled {
+                chat: selected,
+                message_ids: visible_media_requests(
+                    &media_candidates,
+                    progress,
+                    viewport.bounds().height,
+                ),
+                avatar_targets: visible_media_requests(
+                    &avatar_candidates,
+                    progress,
+                    viewport.bounds().height,
+                )
+                .into_iter()
+                .map(AvatarTarget::Sender)
+                .collect(),
+                at_top,
+            }
         })
         .anchor_bottom()
         .style(ThemeTokens::themed_scrollbar)
@@ -554,7 +559,7 @@ fn media_size(kind: MediaKind, dimensions: Option<(u32, u32)>, available_width: 
 
 fn visible_media_requests(
     candidates: &[Option<i64>],
-    relative_offset: f32,
+    progress_from_top: f32,
     viewport_height: f32,
 ) -> Vec<i64> {
     if candidates.is_empty() {
@@ -562,7 +567,12 @@ fn visible_media_requests(
     }
     let visible_rows = (viewport_height.max(1.0) / MEDIA_ROW_HEIGHT).ceil() as usize;
     let max_start = candidates.len().saturating_sub(visible_rows);
-    let start = (relative_offset.clamp(0.0, 1.0) * max_start as f32).round() as usize;
+    let progress = if progress_from_top.is_finite() {
+        progress_from_top.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let start = (progress * max_start as f32).round() as usize;
     let start = start.saturating_sub(MEDIA_OVERSCAN_ROWS);
     let end = (start + visible_rows + MEDIA_OVERSCAN_ROWS * 2).min(candidates.len());
     candidates[start..end]
@@ -576,6 +586,18 @@ fn visible_media_requests(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn visible_requests_follow_the_scroll_from_the_top() {
+        let candidates: Vec<Option<i64>> = (0..100).map(Some).collect();
+        let top = visible_media_requests(&candidates, 0.0, 100.0);
+        let bottom = visible_media_requests(&candidates, 1.0, 100.0);
+        assert!(top.iter().all(|id| *id < 20));
+        assert!(bottom.iter().all(|id| *id > 80));
+        assert!(visible_media_requests(&candidates, f32::NAN, 100.0)
+            .iter()
+            .all(|id| *id < 20));
+    }
 
     #[test]
     fn entity_markup_wins_over_plain_text() {

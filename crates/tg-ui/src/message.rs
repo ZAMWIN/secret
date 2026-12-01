@@ -75,6 +75,8 @@ pub enum Message {
         chat: Option<i64>,
         message_ids: Vec<i64>,
         avatar_targets: Vec<AvatarTarget>,
+        /// The viewport sits at the oldest loaded message.
+        at_top: bool,
     },
     /// Sidebar viewport moved; the dialog rows have a fixed height.
     SidebarScrolled { offset: f32, height: f32 },

@@ -69,6 +69,8 @@ pub struct App {
     closing_window: Option<iced::window::Id>,
     search_timer: Option<iced::task::Handle>,
     last_typing: Option<Instant>,
+    /// Oldest message id already requested for the open chat.
+    older_request: Option<(i64, i64)>,
     /// Whether the in-chat search panel is open.
     pub search_open: bool,
     photo_viewer: Option<PhotoViewer>,
@@ -106,6 +108,7 @@ impl Default for App {
             closing_window: None,
             search_timer: None,
             last_typing: None,
+            older_request: None,
             search_open: false,
             photo_viewer: None,
             state: State::new(),
@@ -305,6 +308,7 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
                 app.menu = None;
                 app.pending_delete = None;
                 app.last_typing = None;
+                app.older_request = None;
                 feed::latest()
             } else if reset_sidebar {
                 let task = sidebar_top(app);
@@ -559,12 +563,16 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             chat: Some(chat),
             message_ids,
             avatar_targets,
-        } if !message_ids.is_empty() || !avatar_targets.is_empty() => {
+            at_top,
+        } => {
             if !message_ids.is_empty() {
                 send(app, UserAction::RequestMedia { chat, message_ids });
             }
             if !avatar_targets.is_empty() {
                 send(app, UserAction::RequestAvatars(avatar_targets));
+            }
+            if at_top {
+                request_older(app, chat);
             }
             Task::none()
         }
@@ -659,6 +667,24 @@ fn reset_account(app: &mut App) {
     app.search_open = false;
     app.photo_viewer = None;
     app.sidebar_offset = 0.0;
+}
+
+/// Ask for the previous page once per oldest message so scrolling cannot spam.
+fn request_older(app: &mut App, chat: i64) {
+    let Some(oldest) = app
+        .state
+        .messages
+        .get(&chat)
+        .and_then(|feed| feed.first())
+        .map(|message| message.id)
+    else {
+        return;
+    };
+    if oldest <= 0 || app.older_request == Some((chat, oldest)) {
+        return;
+    }
+    app.older_request = Some((chat, oldest));
+    send(app, UserAction::LoadOlder(chat));
 }
 
 fn send(app: &App, action: UserAction) -> bool {
@@ -1296,6 +1322,47 @@ mod tests {
         assert!(app.closing_window.is_some());
         let _ = update(&mut app, Message::DraftSaved(None));
         assert!(app.closing_window.is_none());
+    }
+
+    #[test]
+    fn reaching_the_top_requests_older_history_once() {
+        let mut app = App::default();
+        let (actions, mut rx) = mpsc::unbounded_channel();
+        app.actions = Some(Arc::new(actions));
+        app.state.messages.insert(
+            10,
+            vec![tg_app::model::Message {
+                id: 7,
+                chat_id: 10,
+                sender_id: 2,
+                sender_name: "Ada".into(),
+                sender_color: 0,
+                text: "old".into(),
+                rich_text: None,
+                date: 1,
+                outgoing: false,
+                state: tg_app::model::SendState::Sent,
+                reply: None,
+                media: None,
+                media_dimensions: None,
+                media_path: None,
+                edited: false,
+                random_id: 0,
+            }],
+        );
+        let scroll = Message::FeedScrolled {
+            chat: Some(10),
+            message_ids: Vec::new(),
+            avatar_targets: Vec::new(),
+            at_top: true,
+        };
+        let _ = update(&mut app, scroll.clone());
+        assert_eq!(
+            rx.try_recv().expect("older request"),
+            UserAction::LoadOlder(10)
+        );
+        let _ = update(&mut app, scroll);
+        assert!(rx.try_recv().is_err());
     }
 
     #[test]
