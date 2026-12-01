@@ -64,6 +64,8 @@ pub struct App {
     pub drafts: BTreeMap<i64, String>,
     writing_drafts: bool,
     dirty_drafts: bool,
+    writing_preferences: bool,
+    dirty_preferences: bool,
     closing_window: Option<iced::window::Id>,
     search_timer: Option<iced::task::Handle>,
     last_typing: Option<Instant>,
@@ -99,6 +101,8 @@ impl Default for App {
             },
             writing_drafts: false,
             dirty_drafts: false,
+            writing_preferences: false,
+            dirty_preferences: false,
             closing_window: None,
             search_timer: None,
             last_typing: None,
@@ -389,6 +393,32 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
         }
         Message::CloseRequested(id) => {
             app.closing_window = Some(id);
+            app.dirty_preferences = true;
+            Task::batch([
+                iced::window::position(id).map(Message::WindowPosition),
+                finish_drafts(app),
+            ])
+        }
+        Message::WindowPosition(position) => {
+            if let Some(point) = position {
+                let x = point.x.round() as i32;
+                let y = point.y.round() as i32;
+                if app.preferences.window.x != x || app.preferences.window.y != y {
+                    app.preferences.window.x = x;
+                    app.preferences.window.y = y;
+                    app.dirty_preferences = true;
+                }
+            }
+            finish_drafts(app)
+        }
+        Message::PreferencesSaved(error) => {
+            app.writing_preferences = false;
+            if let Some(error) = error {
+                app.notice = format!("Preferences could not be saved: {error}");
+                app.notice_since = Some(Instant::now());
+                eprintln!("tg-rs: {}", app.notice);
+                app.dirty_preferences = false;
+            }
             finish_drafts(app)
         }
         Message::SearchInput(query) => {
@@ -537,9 +567,16 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::Resized(size) => {
-            app.window_width = size.width as u32;
-            app.window_height = size.height as u32;
+            let width = size.width.max(1.0) as u32;
+            let height = size.height.max(1.0) as u32;
+            app.window_width = width;
+            app.window_height = height;
             app.sidebar_height = size.height;
+            if app.preferences.window.width != width || app.preferences.window.height != height {
+                app.preferences.window.width = width;
+                app.preferences.window.height = height;
+                app.dirty_preferences = true;
+            }
             Task::none()
         }
         Message::Tick => {
@@ -550,18 +587,45 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
                 app.notice.clear();
                 app.notice_since = None;
             }
-            Task::none()
+            write_preferences(app)
         }
     }
 }
 
 fn finish_drafts(app: &mut App) -> Task<Message> {
-    if !app.writing_drafts && !app.dirty_drafts {
+    if !app.writing_drafts
+        && !app.dirty_drafts
+        && !app.writing_preferences
+        && !app.dirty_preferences
+    {
         if let Some(id) = app.closing_window.take() {
             return iced::window::close(id);
         }
     }
-    write_drafts(app)
+    Task::batch([write_drafts(app), write_preferences(app)])
+}
+
+fn write_preferences(app: &mut App) -> Task<Message> {
+    if app.writing_preferences || !app.dirty_preferences {
+        return Task::none();
+    }
+    app.writing_preferences = true;
+    app.dirty_preferences = false;
+    if app.mode == Mode::Mock || cfg!(test) {
+        app.writing_preferences = false;
+        return Task::none();
+    }
+    let preferences = app.preferences.clone();
+    Task::perform(
+        async move {
+            match tokio::task::spawn_blocking(move || persist::save_preferences(&preferences)).await
+            {
+                Ok(result) => result.err().map(|error| error.to_string()),
+                Err(error) => Some(error.to_string()),
+            }
+        },
+        Message::PreferencesSaved,
+    )
 }
 
 fn reset_account(app: &mut App) {
@@ -1213,6 +1277,24 @@ mod tests {
         let _ = update(&mut app, Message::CloseRequested(id));
         assert!(app.writing_drafts);
         assert!(app.closing_window.is_some());
+        let _ = update(&mut app, Message::DraftSaved(None));
+        assert!(app.closing_window.is_none());
+    }
+
+    #[test]
+    fn a_resize_is_persisted_before_the_window_closes() {
+        let mut app = App {
+            writing_drafts: true,
+            ..App::default()
+        };
+        let id = iced::window::Id::unique();
+        let _ = update(&mut app, Message::Resized(iced::Size::new(1280.0, 800.0)));
+        assert_eq!(app.preferences.window.width, 1280);
+        assert_eq!(app.preferences.window.height, 800);
+        assert!(app.dirty_preferences);
+        let _ = update(&mut app, Message::CloseRequested(id));
+        assert_eq!(app.closing_window, Some(id));
+        assert!(!app.dirty_preferences);
         let _ = update(&mut app, Message::DraftSaved(None));
         assert!(app.closing_window.is_none());
     }

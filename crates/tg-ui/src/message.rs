@@ -36,6 +36,10 @@ pub enum Message {
     CommitSearch(String),
     /// The single in-flight background draft write has completed.
     DraftSaved(Option<String>),
+    /// The single in-flight background preferences write has completed.
+    PreferencesSaved(Option<String>),
+    /// Window position reported before the close is committed.
+    WindowPosition(Option<iced::Point>),
     /// Flush the draft queue before letting the window close.
     CloseRequested(iced::window::Id),
     /// Shared login field changed.
