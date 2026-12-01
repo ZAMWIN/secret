@@ -31,7 +31,7 @@ Record the build hash: `git rev-parse --short HEAD` → `______`.
 | 22 | Jump to bottom while unread | Jump button with new-message badge; scroll to end marks read | Manual-pending | |
 | 23 | Press Enter / Shift+Enter | Enter sends, Shift+Enter inserts newline; composer grows to ~160 px | Manual-pending | |
 | 24 | Press Up on an empty composer | Edits the last outgoing message; Esc cancels | Manual-pending | |
-| 25 | Reply, forward, edit, delete, copy | Reply banner jumps to target; forward picker, confirm delete, clipboard text | Manual-pending | |
+| 25 | Reply, forward, edit, delete, copy | Reply banner jumps to target; Forward turns the next chat click into a forward with a cancel banner (Esc cancels); confirm delete applies to that message; clipboard copy shows `Copied` | Manual-pending | |
 | 26 | Click a photo preview, close with ✕ / outside click / Esc, then send a photo with caption | Full-screen viewer opens immediately on preview, upgrades to a bounded 1440 px image, preserves aspect ratio, closes by all three routes; upload progress works | Manual-pending | |
 | 27 | Receive and view a static sticker | WebP transparency preserved; animated sticker shows placeholder | Manual-pending | |
 | 28 | Open the emoji picker | Categories insert glyphs; colour glyphs render via system font fallback | Manual-pending | |
@@ -41,10 +41,10 @@ Record the build hash: `git rev-parse --short HEAD` → `______`.
 | 32 | Compare read state with the original client | Marking read here marks read there and vice versa | Manual-pending | |
 | 33 | Observe typing and online | Throttled ~5 s sending, `typing...` in header, online/last seen match | Manual-pending | |
 | 34 | Open a profile panel | Avatar, name, @username, phone if available, Copy ID | Manual-pending | |
-| 35 | Change settings and scale | My Account/Chat Settings/Advanced/Help persist; font 80–150% live | Manual-pending | |
+| 35 | Change settings and scale | Header gear opens the local panel; font 80–150% applies live; Send with Enter and unread counters toggle and survive restart | Manual-pending | |
 | 36 | Clear Cache | Disk cache drops to ≤200 MiB without losing messages | Manual-pending | |
 | 37 | Resize/move window and restart | Geometry persists; minimum 940×600; never starts maximized | Manual-pending | |
-| 38 | Edit `config.toml` rail side/widths | Panel arrangement follows data without a rebuild | Manual-pending | |
+| 38 | Edit `config.toml` rail side/widths/panel order | Panels follow `panel_order` and `rail_side`, `archive_in_rail` hides the archived folder, and `composer_min_height` sets the empty composer height without a rebuild | Manual-pending | |
 | 39 | Log Out (last!) | Confirm → session cleared → login screens | Manual-pending | |
 | 40 | Run `cargo run -- --mem-report` | Record RSS/startup/scroll numbers in the baseline columns below | Manual-pending | |
 
@@ -76,6 +76,9 @@ Record the build hash: `git rev-parse --short HEAD` → `______`.
 | 62 | Open a message action menu | Compact actions stay attached below the selected bubble, aligned to its side; confirmation applies only to that message | Manual-pending | |
 | 63 | Open chats with cached photos and new photos; scroll the sidebar and group history; revisit a message whose media preview previously failed | Only visible sidebar rows and visible group-message authors trigger avatar loads; avatars appear without restarting, no more than three avatar downloads run concurrently, and failed preview retries are throttled; photo/sticker previews retain aspect ratio and initials remain as fallback | Manual-pending | |
 | 64 | Open replies to recent and older messages in private chats and groups | Each reply bubble shows the original sender and a compact, one-line excerpt; sender labels stop at 16 characters, and missing older targets show an explicit placeholder instead of a blank quote | Manual-pending | |
+| 65 | Edit a message from another client and receive it here | The bubble text updates and the footer shows an `edited` marker; unedited messages keep the plain clock | Manual-pending | |
+| 66 | Open a group and compare senders | Every author keeps one stable palette colour across chats instead of a shared blue | Manual-pending | |
+| 67 | Turn unread counters off in the settings panel | Sidebar badges and the title `(N)` disappear while chats stay reachable; turning them back on restores the counts | Manual-pending | |
 
 ## Baseline supplied by the owner (fill in the morning)
 
