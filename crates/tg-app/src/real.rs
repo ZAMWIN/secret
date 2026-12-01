@@ -429,10 +429,13 @@ fn map_message(info: CoreMessage, chat: ChatId, self_id: Option<PeerId>) -> Mess
         date: i64::from(info.date),
         outgoing,
         state,
-        reply: info.reply_to.map(|id| Reply {
-            id: i64::from(id),
-            sender: "Message".into(),
-            snippet: "Original message".into(),
+        reply: info.reply_to.map(|id| match info.reply_preview {
+            Some(preview) => Reply::from_text(i64::from(id), preview.sender, &preview.text),
+            None => Reply {
+                id: i64::from(id),
+                sender: "Message".into(),
+                snippet: "Original message".into(),
+            },
         }),
         media: info.media.map(|media| match media.kind {
             CoreMediaKind::Photo => MediaKind::Photo,
@@ -970,6 +973,7 @@ impl TgClient for RealTg {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tg_core::tg::client::ReplyPreview as CoreReplyPreview;
 
     fn message(id: i64, text: &str, reply: Option<Reply>) -> Message {
         Message {
@@ -1043,6 +1047,7 @@ mod tests {
             id: 7,
             random_id: 0,
             reply_to: None,
+            reply_preview: None,
             failed: false,
             sent_at_ms: 0,
             is_read: true,
@@ -1072,6 +1077,20 @@ mod tests {
     }
 
     #[test]
+    fn a_reply_outside_the_page_uses_the_fetched_preview() {
+        let mut info = message_info(false, PeerId::user(42).expect("valid user id"));
+        info.reply_to = Some(5);
+        info.reply_preview = Some(CoreReplyPreview {
+            sender: "Ada".into(),
+            text: "the original".into(),
+        });
+        let message = map_message(info, 42, None);
+        let reply = message.reply.expect("reply");
+        assert_eq!(reply.sender, "Ada");
+        assert_eq!(reply.snippet, "the original");
+    }
+
+    #[test]
     fn incoming_senders_keep_a_stable_distinct_colour() {
         let ada = PeerId::user(42).expect("valid user id");
         let bob = PeerId::user(43).expect("valid user id");
@@ -1094,6 +1113,7 @@ mod tests {
             id: 7,
             random_id: 0,
             reply_to: None,
+            reply_preview: None,
             failed: false,
             sent_at_ms: 0,
             is_read: true,

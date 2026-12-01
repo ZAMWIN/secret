@@ -3,7 +3,7 @@
 //! The UI never calls grammers directly: it works with the plain [`DialogInfo`]
 //! and [`MessageInfo`] snapshots produced here.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use anyhow::{Context as _, Result};
@@ -16,6 +16,9 @@ use grammers_client::{tl, Client};
 
 use crate::tg::downloader::{self, DownloadableMessage, MediaRef};
 use crate::utils::{date_format, text_parser};
+
+/// Reply targets fetched alongside one history page, at most.
+const MAX_REPLY_PREVIEWS: usize = 32;
 
 /// Stable UI key that preserves Telegram's full-width id and peer kind.
 pub fn chat_key(peer: PeerId) -> String {
@@ -127,6 +130,8 @@ pub struct MessageInfo {
     pub random_id: i64,
     /// Target of a reply in this conversation.
     pub reply_to: Option<i32>,
+    /// Sender and text of the replied-to message when it was fetched separately.
+    pub reply_preview: Option<ReplyPreview>,
     /// A pending send can be retried with its original nonce after failure.
     pub failed: bool,
     /// Unix time in milliseconds when this snapshot was created.
@@ -141,8 +146,16 @@ pub struct MessageInfo {
     pub media_path: Option<PathBuf>,
 }
 
-/// One page of dialogs and whether the server has no more to deliver.
+/// Sender and text of a replied-to message fetched outside the current page.
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReplyPreview {
+    /// Display name of the original sender.
+    pub sender: String,
+    /// Original text, or the media placeholder.
+    pub text: String,
+}
+
+/// One page of dialogs and whether the server has no more to deliver.#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DialogPage {
     /// Conversations in this page, pinned first.
     pub dialogs: Vec<DialogInfo>,
@@ -527,6 +540,46 @@ pub async fn get_history(
 
     // grammers yields newest-first; the chat pane renders top-to-bottom.
     result.reverse();
+
+    // Reply targets often sit just outside the page; fetch their text so the
+    // quote is not a generic placeholder.
+    let present: HashSet<i32> = result.iter().map(|info| info.id).collect();
+    let mut missing: Vec<i32> = result
+        .iter()
+        .filter_map(|info| info.reply_to)
+        .filter(|id| !present.contains(id))
+        .collect();
+    missing.sort_unstable();
+    missing.dedup();
+    missing.truncate(MAX_REPLY_PREVIEWS);
+    if !missing.is_empty() {
+        if let Ok(found) = client.get_messages_by_id(*peer, &missing).await {
+            let previews: HashMap<i32, ReplyPreview> = found
+                .into_iter()
+                .flatten()
+                .map(|message| {
+                    let sender = message
+                        .sender()
+                        .and_then(display_peer_name)
+                        .or_else(|| message.peer().and_then(display_peer_name))
+                        .unwrap_or_else(|| "Message".into());
+                    (
+                        message.id(),
+                        ReplyPreview {
+                            sender,
+                            text: message_text(&message),
+                        },
+                    )
+                })
+                .collect();
+            for info in &mut result {
+                if let Some(id) = info.reply_to {
+                    info.reply_preview = previews.get(&id).cloned();
+                }
+            }
+        }
+    }
+
     Ok(History {
         messages: result,
         downloads,
@@ -638,6 +691,7 @@ fn message_snapshot(parts: SnapshotParts<'_>) -> MessageInfo {
         id,
         random_id: 0,
         reply_to,
+        reply_preview: None,
         failed: false,
         sent_at_ms: chrono::Utc::now().timestamp_millis(),
         is_read,
@@ -665,6 +719,7 @@ pub fn optimistic_message(text: &str, random_id: i64) -> MessageInfo {
         id: -(magnitude as i32),
         random_id,
         reply_to: None,
+        reply_preview: None,
         failed: false,
         sent_at_ms: now.timestamp_millis(),
         is_read: false,

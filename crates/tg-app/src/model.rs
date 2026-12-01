@@ -200,24 +200,27 @@ pub struct Message {
 impl Reply {
     /// Build a compact quote for replying to a message.
     pub(crate) fn from_message(message: &Message) -> Self {
-        let text = message
-            .text
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
-        let mut snippet: String = text.chars().take(80).collect();
-        if text.chars().count() > 80 {
-            snippet.push('…');
-        } else if snippet.is_empty() {
-            snippet = message
+        let mut reply = Self::from_text(message.id, message.sender_name.clone(), &message.text);
+        if reply.snippet.is_empty() {
+            reply.snippet = message
                 .media
                 .map(MediaKind::label)
                 .unwrap_or("Message")
                 .to_owned();
         }
+        reply
+    }
+
+    /// Build a quote from a sender name and text fetched from the server.
+    pub(crate) fn from_text(id: MsgId, sender: String, text: &str) -> Self {
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let mut snippet: String = text.chars().take(80).collect();
+        if text.chars().count() > 80 {
+            snippet.push('…');
+        }
         Self {
-            id: message.id,
-            sender: message.sender_name.clone(),
+            id,
+            sender,
             snippet,
         }
     }
