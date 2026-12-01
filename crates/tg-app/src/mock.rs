@@ -391,6 +391,54 @@ impl TgClient for MockTg {
         })
     }
 
+    async fn send_file(
+        &self,
+        chat_id: ChatId,
+        path: std::path::PathBuf,
+    ) -> anyhow::Result<Message> {
+        let name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "attachment".into());
+        let media = match path
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .map(str::to_ascii_lowercase)
+            .as_deref()
+        {
+            Some("jpg" | "jpeg" | "png" | "webp") => MediaKind::Photo,
+            Some("gif") => MediaKind::Gif,
+            Some("mp4" | "mov" | "webm") => MediaKind::Video,
+            _ => MediaKind::File,
+        };
+        let mut sent = Message {
+            id: 0,
+            chat_id,
+            sender_id: 1,
+            sender_name: "Me".into(),
+            sender_color: 0x5288c1,
+            text: name,
+            rich_text: None,
+            date: chrono::Utc::now().timestamp(),
+            outgoing: true,
+            state: SendState::Sent,
+            reply: None,
+            media: Some(media),
+            media_dimensions: None,
+            media_path: Some(path),
+            edited: false,
+            random_id: 0,
+        };
+        {
+            let mut data = self.lock();
+            sent.id = data.next_id;
+            data.next_id = data.next_id.saturating_add(1);
+            data.messages.entry(chat_id).or_default().push(sent.clone());
+        }
+        self.emit(LiveEvent::NewMessage(sent.clone()));
+        Ok(sent)
+    }
+
     async fn edit(&self, chat_id: ChatId, id: MsgId, text: String) -> anyhow::Result<()> {
         let mut edited = self.find(chat_id, id);
         edited.text = text;
@@ -525,6 +573,10 @@ impl TgClient for MockTg {
 
     async fn sign_out(&self) -> anyhow::Result<()> {
         Ok(())
+    }
+
+    async fn clear_cache(&self) -> anyhow::Result<usize> {
+        Ok(0)
     }
 }
 

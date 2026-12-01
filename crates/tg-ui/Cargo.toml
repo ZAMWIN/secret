@@ -13,6 +13,7 @@ tg-app = { path = "../tg-app" }
 layout-core = { path = "../layout-core" }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 arboard = "3"
+rfd = "0.15"
 anyhow = "1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 

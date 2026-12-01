@@ -493,6 +493,14 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             )
         }
         Message::OpenUrl(url) => Task::perform(open_link(url), Message::LinkOpened),
+        Message::PickFile => match app.state.selected {
+            Some(chat) => Task::perform(pick_file(), move |path| match path {
+                Some(path) => Message::Action(UserAction::Attach { chat, path }),
+                None => Message::FilePicked(None),
+            }),
+            None => Task::none(),
+        },
+        Message::FilePicked(_) => Task::none(),
         Message::LinkOpened(error) => {
             if let Some(error) = error {
                 app.notice = format!("Could not open the link: {error}");
@@ -620,6 +628,17 @@ fn finish_drafts(app: &mut App) -> Task<Message> {
         }
     }
     Task::batch([write_drafts(app), write_preferences(app)])
+}
+
+async fn pick_file() -> Option<std::path::PathBuf> {
+    tokio::task::spawn_blocking(|| {
+        rfd::FileDialog::new()
+            .set_title("Attach a file")
+            .pick_file()
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 async fn open_link(url: String) -> Option<String> {

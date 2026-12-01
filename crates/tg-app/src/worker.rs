@@ -131,6 +131,13 @@ impl<C: TgClient> Worker<C> {
                     Err(error) => self.apply(Delta::Toast(format!("Edit failed: {error}"))),
                 }
             }
+            UserAction::Attach { chat, path } => match self.client.send_file(chat, path).await {
+                Ok(message) => {
+                    self.apply(Delta::MessageUpsert(message));
+                    self.apply(Delta::Toast("Attachment sent".into()));
+                }
+                Err(error) => self.apply(Delta::Toast(format!("Attachment failed: {error}"))),
+            },
             UserAction::Delete { chat, id, revoke } => {
                 if id <= 0
                     || !self
@@ -266,7 +273,13 @@ impl<C: TgClient> Worker<C> {
                 settings.font_percent = percent.clamp(80, 150);
                 self.apply(Delta::Settings(settings));
             }
-            UserAction::ClearCache => self.apply(Delta::Toast("Cache cleared".into())),
+            UserAction::ClearCache => match self.client.clear_cache().await {
+                Ok(count) => {
+                    self.apply(Delta::CacheCleared);
+                    self.apply(Delta::Toast(format!("Cache cleared: {count} files")));
+                }
+                Err(error) => self.apply(Delta::Toast(format!("Could not clear cache: {error}"))),
+            },
             UserAction::Logout => match self.client.sign_out().await {
                 Ok(()) => self.apply(Delta::SignedOut),
                 Err(error) => self.apply(Delta::Toast(format!("Sign out failed: {error}"))),
@@ -802,6 +815,55 @@ mod tests {
         assert_eq!(worker.state.chats[0].unread, 0);
         assert!(!worker.state.chats[0].unread_mark);
         assert_eq!(worker.state.unread_total, 0);
+    }
+
+    #[tokio::test]
+    async fn clearing_the_cache_emits_a_delta_and_forgets_media_paths() {
+        let mock = MockTg::new();
+        let live = mock.subscribe();
+        let (_action_tx, action_rx) = mpsc::unbounded_channel();
+        let (delta_tx, mut delta_rx) = mpsc::unbounded_channel();
+        let mut worker = Worker::new(mock, live, action_rx, delta_tx);
+        let mut row = message(1, 10, 2, false);
+        row.media = Some(crate::model::MediaKind::Photo);
+        row.media_path = Some(std::path::PathBuf::from("media/1.jpg"));
+        worker.state.apply(Delta::Messages {
+            chat_id: 10,
+            messages: vec![row],
+            prepend: false,
+        });
+
+        worker.handle(UserAction::ClearCache).await;
+
+        assert!(worker.state.messages[&10][0].media_path.is_none());
+        let mut saw_cleared = false;
+        while let Ok(delta) = delta_rx.try_recv() {
+            saw_cleared |= delta == Delta::CacheCleared;
+        }
+        assert!(saw_cleared);
+    }
+
+    #[tokio::test]
+    async fn attaching_a_file_publishes_the_sent_message() {
+        let mock = MockTg::new();
+        let live = mock.subscribe();
+        let (_action_tx, action_rx) = mpsc::unbounded_channel();
+        let (delta_tx, _delta_rx) = mpsc::unbounded_channel();
+        let mut worker = Worker::new(mock, live, action_rx, delta_tx);
+        worker.state.apply(Delta::Selected(Some(10)));
+
+        worker
+            .handle(UserAction::Attach {
+                chat: 10,
+                path: std::path::PathBuf::from("photo.jpg"),
+            })
+            .await;
+
+        let feed = worker.state.messages.get(&10).expect("sent attachment");
+        assert_eq!(feed.len(), 1);
+        assert_eq!(feed[0].media, Some(crate::model::MediaKind::Photo));
+        assert_eq!(feed[0].text, "photo.jpg");
+        assert!(feed[0].outgoing);
     }
 
     #[test]

@@ -834,6 +834,26 @@ impl TgClient for RealTg {
         tg_core::tg::actions::edit_message(&self.client, &peer, i32::try_from(id)?, &text).await
     }
 
+    async fn send_file(&self, chat_id: ChatId, path: std::path::PathBuf) -> Result<Message> {
+        self.guard_write()?;
+        let peer = self.peer(chat_id).await?;
+        // Cancellation belongs to a future upload UI; a dropped sender never fires.
+        let (_cancel_tx, cancel_rx) = tokio::sync::oneshot::channel();
+        let sent = tg_core::tg::actions::send_file(
+            &self.client,
+            peer,
+            &path,
+            String::new(),
+            cancel_rx,
+            |_| {},
+        )
+        .await?
+        .ok_or_else(|| anyhow!("the upload was cancelled"))?;
+        let info = client::message_info(&sent, i32::MAX);
+        let self_id = *self.self_id.read().await;
+        Ok(map_message(info, chat_id, self_id))
+    }
+
     async fn delete(&self, chat_id: ChatId, ids: Vec<MsgId>, revoke: bool) -> Result<()> {
         self.guard_write()?;
         let peer = self.peer(chat_id).await?;
@@ -937,6 +957,12 @@ impl TgClient for RealTg {
             .await
             .map(|_| ())
             .context("sign out of Telegram")
+    }
+
+    async fn clear_cache(&self) -> Result<usize> {
+        tg_core::tg::downloader::clear_media_cache()
+            .await
+            .context("clear media cache")
     }
 }
 

@@ -96,6 +96,8 @@ pub enum Delta {
     Selected(Option<ChatId>),
     /// Every message in this chat was seen, so its badge is cleared.
     ChatRead(ChatId),
+    /// Cached attachments were deleted, so decoded paths are no longer valid.
+    CacheCleared,
     Folders(Vec<Folder>),
     ActiveFolder(i64),
     Search(Vec<SearchHit>),

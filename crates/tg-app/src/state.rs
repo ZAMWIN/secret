@@ -160,6 +160,15 @@ impl State {
                 }
                 self.refresh_folders();
             }
+            Delta::CacheCleared => {
+                for feed in self.messages.values_mut() {
+                    for message in feed.iter_mut() {
+                        message.media_path = None;
+                    }
+                }
+                self.sender_avatars.clear();
+                self.sender_avatar_order.clear();
+            }
             Delta::Folders(folders) => {
                 self.folders = folders;
                 self.refresh_folders();
@@ -399,6 +408,34 @@ mod tests {
 
         assert_eq!(state.chats[0].avatar.as_deref(), Some(avatar.as_ref()));
         assert_eq!(state.sender_avatars.get(&1), Some(&avatar));
+    }
+
+    #[test]
+    fn clearing_the_cache_drops_every_decoded_path_and_sender_photo() {
+        let mut state = State::new();
+        let mut row = message(7, 1, 0);
+        row.media = Some(crate::model::MediaKind::Photo);
+        row.media_path = Some(std::path::PathBuf::from("media/7.jpg"));
+        state.apply(Delta::Messages {
+            chat_id: 1,
+            messages: vec![row],
+            prepend: false,
+        });
+        let avatar = Arc::new(RasterImage {
+            width: 1,
+            height: 1,
+            rgba: Arc::from([1, 2, 3, 4]),
+        });
+        state.apply(Delta::AvatarReady {
+            target: AvatarTarget::Sender(2),
+            image: avatar,
+        });
+
+        state.apply(Delta::CacheCleared);
+
+        assert!(state.messages[&1][0].media_path.is_none());
+        assert!(state.messages[&1][0].media.is_some());
+        assert!(state.sender_avatars.is_empty());
     }
 
     #[test]

@@ -60,7 +60,7 @@ pub fn view<'a>(state: &'a State) -> Element<'a, Message> {
 
     let controls = row![
         button(svg(icons::handle("paperclip")).width(20).height(20))
-            .on_press(Message::Action(UserAction::ToggleEmoji))
+            .on_press(Message::PickFile)
             .style(ThemeTokens::flat_button(tokens.header_bg, tokens.muted)),
         input,
         button(text("☺").size(20).color(tokens.text))

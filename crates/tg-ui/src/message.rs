@@ -38,6 +38,10 @@ pub enum Message {
     DraftSaved(Option<String>),
     /// The single in-flight background preferences write has completed.
     PreferencesSaved(Option<String>),
+    /// Open the system file picker for an attachment.
+    PickFile,
+    /// The picker closed; `Some` is the chosen path.
+    FilePicked(Option<std::path::PathBuf>),
     /// Window position reported before the close is committed.
     WindowPosition(Option<iced::Point>),
     /// Flush the draft queue before letting the window close.

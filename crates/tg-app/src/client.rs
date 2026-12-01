@@ -105,6 +105,12 @@ pub trait TgClient: Send + Sync + 'static {
         id: MsgId,
         text: String,
     ) -> impl Future<Output = anyhow::Result<()>> + Send;
+    /// Upload `path` and send it to `chat_id`, returning the sent message.
+    fn send_file(
+        &self,
+        chat_id: ChatId,
+        path: PathBuf,
+    ) -> impl Future<Output = anyhow::Result<Message>> + Send;
     fn delete(
         &self,
         chat_id: ChatId,
@@ -120,6 +126,8 @@ pub trait TgClient: Send + Sync + 'static {
     ) -> impl Future<Output = anyhow::Result<()>> + Send;
     fn search(&self, query: String) -> impl Future<Output = anyhow::Result<Vec<SearchHit>>> + Send;
     fn profile(&self, chat_id: ChatId) -> impl Future<Output = anyhow::Result<Profile>> + Send;
+    /// Delete cached attachments and avatars, returning the number of files.
+    fn clear_cache(&self) -> impl Future<Output = anyhow::Result<usize>> + Send;
     fn typing(&self, chat_id: ChatId) -> impl Future<Output = anyhow::Result<()>> + Send;
     fn login_phone(&self, phone: String) -> impl Future<Output = anyhow::Result<LoginStep>> + Send;
     fn login_code(&self, code: String) -> impl Future<Output = anyhow::Result<LoginStep>> + Send;

@@ -2,6 +2,7 @@
 //! live protocol events, so a click is never starved by an update burst.
 
 use crate::model::{AvatarTarget, ChatId, Message, MsgId};
+use std::path::PathBuf;
 
 /// Everything the UI can ask the single writer to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -20,6 +21,11 @@ pub enum UserAction {
         chat: ChatId,
         id: MsgId,
         text: String,
+    },
+    /// Upload a local file picked by the user and send it to `chat`.
+    Attach {
+        chat: ChatId,
+        path: PathBuf,
     },
     Delete {
         chat: ChatId,
