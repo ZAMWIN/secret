@@ -265,14 +265,6 @@ impl<C: TgClient> Worker<C> {
                 Err(error) => self.apply(Delta::Toast(format!("Profile failed: {error}"))),
             },
             UserAction::CloseProfile => self.apply(Delta::Profile(None)),
-            UserAction::OpenSettings | UserAction::CloseSettings => {
-                self.apply(Delta::Toast("Settings".into()));
-            }
-            UserAction::SetFontPercent(percent) => {
-                let mut settings = self.state.settings.clone();
-                settings.font_percent = percent.clamp(80, 150);
-                self.apply(Delta::Settings(settings));
-            }
             UserAction::ClearCache => match self.client.clear_cache().await {
                 Ok(count) => {
                     self.apply(Delta::CacheCleared);

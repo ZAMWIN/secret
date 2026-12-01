@@ -61,7 +61,13 @@ pub fn view<'a>(
     let utc_offset = now.offset().fix().local_minus_utc();
     for chat in &chats[window.start.saturating_sub(archived)..window.end.saturating_sub(archived)] {
         let date = layout_core::format_dialog_date_at(chat.date, now.timestamp(), utc_offset);
-        list = list.push(dialog_row(chat, date, &tokens, sidebar_width));
+        list = list.push(dialog_row(
+            chat,
+            date,
+            &tokens,
+            sidebar_width,
+            state.settings.show_unread_count,
+        ));
     }
     list = list.push(Space::new().height((count - window.end) as f32 * ROW_HEIGHT));
 
@@ -187,8 +193,10 @@ fn dialog_row(
     date: String,
     tokens: &ThemeTokens,
     sidebar_width: u32,
+    show_unread: bool,
 ) -> Element<'static, Message> {
-    let body_width = row_body_width(sidebar_width, chat.unread > 0);
+    let has_unread = show_unread && chat.unread > 0;
+    let body_width = row_body_width(sidebar_width, has_unread);
     let date_width = measure_text(&date, 12);
     let name_width = body_width
         .saturating_sub(date_width)
@@ -259,7 +267,7 @@ fn dialog_row(
         .spacing(CONTENT_GAP)
         .padding([ROW_PADDING, ROW_PADDING])
         .align_y(iced::alignment::Vertical::Center);
-    if chat.unread > 0 {
+    if has_unread {
         content = content.push(
             container(
                 text(if chat.unread > 9 {

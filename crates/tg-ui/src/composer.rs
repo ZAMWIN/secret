@@ -1,7 +1,8 @@
 //! Auto-growing composer with tdesktop controls and an anchored emoji panel.
 //!
 //! The emoji button toggles a panel just above the composer; Esc or a second
-//! click closes it. Enter sends, Shift+Enter inserts a newline, and reply/edit
+//! click closes it. Enter sends while `send_by_enter` is on; the send button
+//! always sends, so Enter can be reserved for the field. Reply and edit
 //! banners carry the target name and a snippet.
 
 use iced::widget::{button, container, row, svg, text, text_input, Column};
@@ -18,10 +19,11 @@ use crate::theme::ThemeTokens;
 pub fn view<'a>(state: &'a State) -> Element<'a, Message> {
     let tokens = ThemeTokens::default();
     let height = composer_height(&state.draft);
-    let submit = submit_action(state).map(Message::Action);
+    let submit = send_action(state).map(Message::Action);
+    let enter_submit = submit_action(state).map(Message::Action);
     let input = text_input("Message", &state.draft)
         .on_input(Message::ComposerInput)
-        .on_submit_maybe(submit.clone())
+        .on_submit_maybe(enter_submit)
         .padding(10)
         .width(iced::Fill);
 
@@ -83,6 +85,13 @@ pub fn view<'a>(state: &'a State) -> Element<'a, Message> {
 }
 
 fn submit_action(state: &State) -> Option<UserAction> {
+    if !state.settings.send_by_enter {
+        return None;
+    }
+    send_action(state)
+}
+
+fn send_action(state: &State) -> Option<UserAction> {
     let chat = state.selected.filter(|_| !state.draft.trim().is_empty())?;
     let text = state.draft.clone();
     Some(match state.editing {
@@ -166,6 +175,25 @@ mod tests {
                 chat: 10,
                 id: 42,
                 text: "updated".into()
+            })
+        );
+    }
+
+    #[test]
+    fn enter_only_sends_when_the_preference_is_on() {
+        let mut state = State::new();
+        state.selected = Some(10);
+        state.draft = "hello".into();
+        assert!(submit_action(&state).is_some());
+
+        state.settings.send_by_enter = false;
+        assert_eq!(submit_action(&state), None);
+        assert_eq!(
+            send_action(&state),
+            Some(UserAction::Send {
+                chat: 10,
+                text: "hello".into(),
+                reply_to: None
             })
         );
     }

@@ -49,7 +49,14 @@ impl WindowGeometry {
 pub struct Preferences {
     pub font_percent: u16,
     pub send_by_enter: bool,
+    /// Older preference files predate this switch and keep counters on.
+    #[serde(default = "counters_on")]
+    pub show_unread_count: bool,
     pub window: WindowGeometry,
+}
+
+fn counters_on() -> bool {
+    true
 }
 
 impl Default for Preferences {
@@ -57,6 +64,7 @@ impl Default for Preferences {
         Self {
             font_percent: 100,
             send_by_enter: true,
+            show_unread_count: true,
             window: WindowGeometry::default(),
         }
     }
@@ -173,6 +181,22 @@ mod tests {
         assert_eq!(loaded.font_percent, 150);
         assert_eq!(loaded.window.width, 940);
         assert!(!loaded.window.maximized);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_legacy_preferences_file_keeps_unread_counters_on() {
+        let dir = temp_dir("prefs-legacy");
+        std::fs::create_dir_all(&dir).expect("dir");
+        std::fs::write(
+            dir.join("preferences.json"),
+            r#"{"font_percent":120,"send_by_enter":false,"window":{"width":1000,"height":700,"x":0,"y":0,"maximized":false}}"#,
+        )
+        .expect("legacy file");
+        let loaded = load_preferences_from(&dir);
+        assert_eq!(loaded.font_percent, 120);
+        assert!(!loaded.send_by_enter);
+        assert!(loaded.show_unread_count);
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -70,6 +70,8 @@ pub struct App {
     closing_window: Option<iced::window::Id>,
     search_timer: Option<iced::task::Handle>,
     last_typing: Option<Instant>,
+    /// Local settings panel visibility.
+    settings_open: bool,
     /// Oldest message id already requested for the open chat.
     older_request: Option<(i64, i64)>,
     /// Whether the in-chat search panel is open.
@@ -90,6 +92,10 @@ impl Default for App {
     fn default() -> Self {
         let config_path = persist::data_dir().join("config.toml");
         let preferences = persist::load_preferences();
+        let mut state = State::new();
+        state.settings.font_percent = preferences.font_percent;
+        state.settings.send_by_enter = preferences.send_by_enter;
+        state.settings.show_unread_count = preferences.show_unread_count;
         let mode = if std::env::args().any(|arg| arg == "--mock") {
             Mode::Mock
         } else {
@@ -111,8 +117,9 @@ impl Default for App {
             last_typing: None,
             older_request: None,
             search_open: false,
+            settings_open: false,
             photo_viewer: None,
-            state: State::new(),
+            state,
             actions: None,
             config: LayoutConfig::load(&config_path),
             feed_revision: 0,
@@ -571,6 +578,32 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
                 Task::none()
             }
         }
+        Message::ToggleSettings => {
+            app.settings_open = !app.settings_open;
+            app.emoji_close();
+            Task::none()
+        }
+        Message::SetFontPercent(percent) => {
+            let percent = percent.clamp(80, 150);
+            app.preferences.font_percent = percent;
+            app.state.settings.font_percent = percent;
+            app.dirty_preferences = true;
+            write_preferences(app)
+        }
+        Message::ToggleSendByEnter => {
+            let enabled = !app.preferences.send_by_enter;
+            app.preferences.send_by_enter = enabled;
+            app.state.settings.send_by_enter = enabled;
+            app.dirty_preferences = true;
+            write_preferences(app)
+        }
+        Message::ToggleUnreadCount => {
+            let enabled = !app.preferences.show_unread_count;
+            app.preferences.show_unread_count = enabled;
+            app.state.settings.show_unread_count = enabled;
+            app.dirty_preferences = true;
+            write_preferences(app)
+        }
         Message::OpenSearchHit { chat, id } => {
             app.search_open = false;
             send(app, UserAction::SelectChat(chat));
@@ -756,6 +789,7 @@ fn key_event(app: &mut App, event: keyboard::Event) -> Task<Message> {
         app.pending_delete = None;
         app.emoji_close();
         app.search_open = false;
+        app.settings_open = false;
         if app.state.editing.is_some() {
             send(app, UserAction::CancelEdit);
         } else {
@@ -817,6 +851,9 @@ pub fn view(app: &App) -> Element<'_, Message> {
     }
     if app.search_open {
         chat = chat.push(search_panel(app, &tokens));
+    }
+    if app.settings_open {
+        chat = chat.push(settings_panel(app, &tokens));
     }
     if let Some(ContextTarget::Chat(id)) = app.menu {
         chat = chat.push(chat_menu(id, &tokens));
@@ -1019,6 +1056,75 @@ fn search_hit_row<'a>(
     .into()
 }
 
+fn settings_panel<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message> {
+    let percent = app.preferences.font_percent;
+    let font = row![
+        text("Font size").size(12).color(tokens.text),
+        action_button(
+            "−",
+            Message::SetFontPercent(percent.saturating_sub(10)),
+            tokens
+        ),
+        text(format!("{percent}%")).size(12).color(tokens.muted),
+        action_button(
+            "+",
+            Message::SetFontPercent(percent.saturating_add(10)),
+            tokens
+        ),
+    ]
+    .spacing(6)
+    .align_y(iced::alignment::Vertical::Center);
+    let enter = action_button(
+        if app.preferences.send_by_enter {
+            "Send with Enter: on"
+        } else {
+            "Send with Enter: off"
+        },
+        Message::ToggleSendByEnter,
+        tokens,
+    );
+    let counters = action_button(
+        if app.preferences.show_unread_count {
+            "Unread counters: on"
+        } else {
+            "Unread counters: off"
+        },
+        Message::ToggleUnreadCount,
+        tokens,
+    );
+    let maintenance = row![
+        action_button(
+            "Clear cache",
+            Message::Action(UserAction::ClearCache),
+            tokens
+        ),
+        action_button("Log out", Message::Action(UserAction::Logout), tokens),
+        action_button("Close", Message::ToggleSettings, tokens),
+    ]
+    .spacing(6);
+    container(
+        column![font, row![enter, counters].spacing(6), maintenance]
+            .spacing(6)
+            .padding(4),
+    )
+    .width(Fill)
+    .padding([4, 10])
+    .style(Tokens::panel(tokens.header_bg))
+    .into()
+}
+
+fn action_button(
+    label: &'static str,
+    message: Message,
+    tokens: &ThemeTokens,
+) -> Element<'static, Message> {
+    button(text(label).size(12).color(tokens.text))
+        .padding([4, 8])
+        .on_press(message)
+        .style(Tokens::flat_button(tokens.chat_bg, tokens.text))
+        .into()
+}
+
 fn header<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message> {
     let title = app
         .state
@@ -1027,7 +1133,7 @@ fn header<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message> {
         .map(|chat| chat.title.clone())
         .unwrap_or_else(|| "tg-rs".to_owned());
     let presence = header_presence(app);
-    let badge = if app.state.unread_total == 0 {
+    let badge = if app.state.unread_total == 0 || !app.state.settings.show_unread_count {
         String::new()
     } else {
         format!("({}) tg-rs", app.state.unread_total)
@@ -1056,6 +1162,11 @@ fn header<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message> {
                 .style(Tokens::flat_button(tokens.header_bg, tokens.muted)),
         );
     }
+    actions = actions.push(
+        button(crate::icons::icon("settings", 20))
+            .on_press(Message::ToggleSettings)
+            .style(Tokens::flat_button(tokens.header_bg, tokens.muted)),
+    );
     actions = actions.push(
         button(text("⋮").size(16).color(tokens.text))
             .on_press(Message::OpenMenu(ContextTarget::Chat(
@@ -1469,6 +1580,24 @@ mod tests {
         );
         let _ = update(&mut app, scroll);
         assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn settings_changes_update_state_and_are_persisted() {
+        let mut app = App::default();
+        let _ = update(&mut app, Message::SetFontPercent(500));
+        assert_eq!(app.preferences.font_percent, 150);
+        assert_eq!(app.state.settings.font_percent, 150);
+
+        let before = app.preferences.send_by_enter;
+        let _ = update(&mut app, Message::ToggleSendByEnter);
+        assert_eq!(app.preferences.send_by_enter, !before);
+        assert_eq!(app.state.settings.send_by_enter, !before);
+
+        let counters = app.preferences.show_unread_count;
+        let _ = update(&mut app, Message::ToggleUnreadCount);
+        assert_eq!(app.preferences.show_unread_count, !counters);
+        assert_eq!(app.state.settings.show_unread_count, !counters);
     }
 
     #[test]

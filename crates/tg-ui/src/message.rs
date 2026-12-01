@@ -38,6 +38,14 @@ pub enum Message {
     DraftSaved(Option<String>),
     /// The single in-flight background preferences write has completed.
     PreferencesSaved(Option<String>),
+    /// Open or close the local settings panel.
+    ToggleSettings,
+    /// Apply a font scale and persist it.
+    SetFontPercent(u16),
+    /// Flip whether Enter sends or only the button does.
+    ToggleSendByEnter,
+    /// Flip unread counters in the sidebar and title.
+    ToggleUnreadCount,
     /// Open a search hit: select its chat and jump to the message.
     OpenSearchHit { chat: i64, id: Option<i64> },
     /// Open the system file picker for an attachment.
