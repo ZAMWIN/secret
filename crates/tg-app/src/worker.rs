@@ -7,13 +7,16 @@
 //! Kept above the 150-line soft limit deliberately: splitting the action
 //! match across modules would hide the priority guarantee this file proves.
 
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
 use rand::Rng;
 use tokio::sync::{broadcast, mpsc};
 
 use crate::action::UserAction;
 use crate::client::{Acknowledgement, LiveEvent, TgClient};
 use crate::delta::{Delta, LoginStep, Status};
-use crate::model::{DeleteScope, Message, Preview, SendState};
+use crate::model::{AvatarTarget, ChatKind, DeleteScope, Message, Preview, RasterImage, SendState};
 use crate::state::State;
 
 /// Maximum history rows held in memory for one chat.
@@ -57,7 +60,7 @@ impl<C: TgClient> Worker<C> {
                     None => break,
                 },
                 event = self.live.recv() => match event {
-                    Ok(event) => self.live_event(event),
+                    Ok(event) => self.live_event(event).await,
                     Err(broadcast::error::RecvError::Lagged(_)) => continue,
                     Err(broadcast::error::RecvError::Closed) => break,
                 },
@@ -193,6 +196,7 @@ impl<C: TgClient> Worker<C> {
             UserAction::RequestMedia { chat, message_ids } => {
                 self.request_media(chat, message_ids).await;
             }
+            UserAction::RequestAvatars(targets) => self.request_avatars(targets).await,
             UserAction::JumpTo(id) => self.apply(Delta::Toast(format!("Jump to {id}"))),
             UserAction::BeginEdit { chat, id } => {
                 if self.state.selected != Some(chat) {
@@ -346,6 +350,14 @@ impl<C: TgClient> Worker<C> {
         match self.client.history(id, i64::MAX, HISTORY_CAP).await {
             Ok(messages) => {
                 let newest = messages.last().map(|message| message.id);
+                let kind = self
+                    .state
+                    .chats
+                    .iter()
+                    .find(|chat| chat.id == id)
+                    .map(|chat| chat.kind);
+                let avatar_targets =
+                    group_sender_avatar_targets(&messages, id, kind, &self.state.sender_avatars);
                 self.apply(Delta::Messages {
                     chat_id: id,
                     messages,
@@ -369,6 +381,7 @@ impl<C: TgClient> Worker<C> {
                         .collect(),
                 )
                 .await;
+                self.request_avatars(avatar_targets).await;
                 if let Some(message_id) = newest {
                     let _ = self.client.read(id, message_id).await;
                 }
@@ -396,12 +409,21 @@ impl<C: TgClient> Worker<C> {
                     .take(32)
                     .map(|message| message.id)
                     .collect();
+                let kind = self
+                    .state
+                    .chats
+                    .iter()
+                    .find(|row| row.id == chat)
+                    .map(|row| row.kind);
+                let avatar_targets =
+                    group_sender_avatar_targets(&messages, chat, kind, &self.state.sender_avatars);
                 self.apply(Delta::Messages {
                     chat_id: chat,
                     messages,
                     prepend: true,
                 });
                 self.request_media(chat, media_ids).await;
+                self.request_avatars(avatar_targets).await;
             }
             Ok(_) => {}
             Err(error) => self.apply(Delta::Status(Status::Error(error.to_string()))),
@@ -456,11 +478,22 @@ impl<C: TgClient> Worker<C> {
         }
     }
 
-    fn live_event(&mut self, event: LiveEvent) {
+    async fn live_event(&mut self, event: LiveEvent) {
         match event {
             LiveEvent::Disconnected(error) => self.apply(Delta::Status(Status::Error(error))),
             LiveEvent::NewMessage(message) => {
                 let chat = message.chat_id;
+                let avatar_target = self
+                    .state
+                    .chats
+                    .iter()
+                    .find(|row| row.id == chat && row.kind == ChatKind::Group)
+                    .filter(|_| !message.outgoing)
+                    .map(|_| AvatarTarget::Sender(message.sender_id))
+                    .filter(|target| match target {
+                        AvatarTarget::Sender(id) => !self.state.sender_avatars.contains_key(id),
+                        AvatarTarget::Chat(_) => false,
+                    });
                 self.apply(Delta::MessageUpsert(message.clone()));
                 if let Some(mut found) = self.state.chats.iter().find(|c| c.id == chat).cloned() {
                     found.preview = Preview::Text(message.text);
@@ -470,6 +503,9 @@ impl<C: TgClient> Worker<C> {
                     }
                     self.apply(Delta::ChatUpsert(found));
                     self.publish_unread();
+                }
+                if let Some(target) = avatar_target {
+                    self.request_avatars(vec![target]).await;
                 }
             }
             LiveEvent::Edited(message) => self.apply(Delta::MessageUpsert(message)),
@@ -488,6 +524,9 @@ impl<C: TgClient> Worker<C> {
                     message.media_path = Some(path);
                     self.apply(Delta::MessageUpsert(message));
                 }
+            }
+            LiveEvent::AvatarReady { target, image } => {
+                self.apply(Delta::AvatarReady { target, image });
             }
             LiveEvent::Deleted { scope, ids } => self.apply(Delta::MessagesRemoved { scope, ids }),
             LiveEvent::Acknowledged {
@@ -556,6 +595,38 @@ impl<C: TgClient> Worker<C> {
             self.apply(Delta::Toast(format!("Media request failed: {error}")));
         }
     }
+
+    async fn request_avatars(&self, targets: Vec<AvatarTarget>) {
+        if targets.is_empty() {
+            return;
+        }
+        if let Err(error) = self.client.request_avatars(targets).await {
+            tracing::warn!(%error, "could not queue visible avatars");
+        }
+    }
+}
+
+fn group_sender_avatar_targets(
+    messages: &[Message],
+    chat_id: i64,
+    chat_kind: Option<ChatKind>,
+    cached: &HashMap<i64, Arc<RasterImage>>,
+) -> Vec<AvatarTarget> {
+    if chat_kind != Some(ChatKind::Group) {
+        return Vec::new();
+    }
+    let mut seen = HashSet::new();
+    messages
+        .iter()
+        .rev()
+        .filter(|message| !message.outgoing && message.sender_id != chat_id)
+        .filter(|message| !cached.contains_key(&message.sender_id))
+        .filter_map(|message| {
+            seen.insert(message.sender_id)
+                .then_some(AvatarTarget::Sender(message.sender_id))
+        })
+        .take(32)
+        .collect()
 }
 
 fn now() -> i64 {
@@ -567,8 +638,8 @@ mod tests {
     use super::*;
     use crate::mock::MockTg;
 
-    #[test]
-    fn incoming_message_increments_unread_only_in_a_different_chat() {
+    #[tokio::test]
+    async fn incoming_message_increments_unread_only_in_a_different_chat() {
         let mock = MockTg::new();
         let live = mock.subscribe();
         let (_action_tx, action_rx) = mpsc::unbounded_channel();
@@ -595,15 +666,74 @@ mod tests {
             folders: vec![0],
         }]));
         worker.state.apply(Delta::Selected(Some(11)));
-        worker.live_event(LiveEvent::NewMessage(Message {
-            id: 1,
-            chat_id: 10,
-            sender_id: 2,
-            sender_name: "Ada".into(),
-            sender_color: 0x5288c1,
-            text: "hello".into(),
-            date: 1,
-            outgoing: false,
+        worker
+            .live_event(LiveEvent::NewMessage(Message {
+                id: 1,
+                chat_id: 10,
+                sender_id: 2,
+                sender_name: "Ada".into(),
+                sender_color: 0x5288c1,
+                text: "hello".into(),
+                date: 1,
+                outgoing: false,
+                state: SendState::Sent,
+                reply: None,
+                media: None,
+                media_dimensions: None,
+                media_path: None,
+                edited: false,
+                random_id: 0,
+            }))
+            .await;
+        assert_eq!(worker.state.chats[0].unread, 1);
+        assert_eq!(worker.state.unread_total, 1);
+    }
+
+    #[test]
+    fn group_sender_avatar_requests_are_unique_and_skip_cached_senders() {
+        let messages = vec![
+            message(1, -100, 2, false),
+            message(2, -100, 2, false),
+            message(3, -100, 3, false),
+        ];
+        let targets =
+            group_sender_avatar_targets(&messages, -100, Some(ChatKind::Group), &HashMap::new());
+
+        assert_eq!(
+            targets,
+            vec![AvatarTarget::Sender(3), AvatarTarget::Sender(2)]
+        );
+        let cached = HashMap::from([(
+            2,
+            Arc::new(RasterImage {
+                width: 1,
+                height: 1,
+                rgba: Arc::from([1_u8, 2, 3, 4]),
+            }),
+        )]);
+        assert_eq!(
+            group_sender_avatar_targets(&messages, -100, Some(ChatKind::Group), &cached),
+            vec![AvatarTarget::Sender(3)]
+        );
+        assert!(group_sender_avatar_targets(
+            &messages,
+            -100,
+            Some(ChatKind::Private),
+            &HashMap::new()
+        )
+        .is_empty());
+    }
+
+    fn message(id: i64, chat_id: i64, sender_id: i64, outgoing: bool) -> Message {
+        Message {
+            id,
+            chat_id,
+            sender_id,
+            sender_name: format!("Sender {sender_id}"),
+            sender_color: 0,
+            text: String::new(),
+            date: id,
+            outgoing,
             state: SendState::Sent,
             reply: None,
             media: None,
@@ -611,9 +741,7 @@ mod tests {
             media_path: None,
             edited: false,
             random_id: 0,
-        }));
-        assert_eq!(worker.state.chats[0].unread, 1);
-        assert_eq!(worker.state.unread_total, 1);
+        }
     }
 
     fn fixture() -> (

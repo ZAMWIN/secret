@@ -351,6 +351,13 @@ impl TgClient for MockTg {
         Ok(())
     }
 
+    async fn request_avatars(
+        &self,
+        _targets: Vec<crate::model::AvatarTarget>,
+    ) -> anyhow::Result<()> {
+        Ok(())
+    }
+
     async fn send(&self, message: Message) -> anyhow::Result<Acknowledgement> {
         let mut accepted = message;
         {

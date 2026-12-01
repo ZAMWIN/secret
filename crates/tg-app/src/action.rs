@@ -1,7 +1,7 @@
 //! Intent messages emitted by the Iced shell. The worker drains these before
 //! live protocol events, so a click is never starved by an update burst.
 
-use crate::model::{ChatId, Message, MsgId};
+use crate::model::{AvatarTarget, ChatId, Message, MsgId};
 
 /// Everything the UI can ask the single writer to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,6 +50,8 @@ pub enum UserAction {
         chat: ChatId,
         message_ids: Vec<MsgId>,
     },
+    /// Download profile photos requested by visible UI rows.
+    RequestAvatars(Vec<AvatarTarget>),
     JumpTo(MsgId),
     BeginEdit {
         chat: ChatId,

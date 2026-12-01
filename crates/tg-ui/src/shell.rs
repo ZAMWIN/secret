@@ -177,6 +177,7 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             if !unsent.is_empty() {
                 send(app, UserAction::RestoreUnsent(unsent));
             }
+            request_visible_sidebar_avatars(app);
             Task::none()
         }
         Message::Delta(delta) => {
@@ -184,9 +185,14 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             let reset_feed = matches!(&delta, Delta::Selected(id) if *id != selected);
             let reset_sidebar = matches!(&delta, Delta::ActiveFolder(id) if *id != app.state.active_folder)
                 || matches!(&delta, Delta::Query(query) if *query != app.state.query);
+            let request_sidebar_avatars = matches!(
+                &delta,
+                Delta::Chats(_) | Delta::ActiveFolder(_) | Delta::Query(_)
+            );
             let chat_changed = match &delta {
                 Delta::Messages { chat_id, .. } => Some(*chat_id) == selected,
                 Delta::MessageUpsert(message) => Some(message.chat_id) == selected,
+                Delta::AvatarReady { .. } => true,
                 Delta::MessagesRemoved { scope, ids } => {
                     selected.is_some_and(|chat| scope.matches(chat))
                         && app
@@ -247,8 +253,15 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
                 app.last_typing = None;
                 feed::latest()
             } else if reset_sidebar {
-                sidebar_top(app)
+                let task = sidebar_top(app);
+                if request_sidebar_avatars {
+                    request_visible_sidebar_avatars(app);
+                }
+                task
             } else {
+                if request_sidebar_avatars {
+                    request_visible_sidebar_avatars(app);
+                }
                 Task::none()
             }
         }
@@ -424,14 +437,21 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
         Message::FeedScrolled {
             chat: Some(chat),
             message_ids,
-        } if !message_ids.is_empty() => {
-            send(app, UserAction::RequestMedia { chat, message_ids });
+            avatar_targets,
+        } if !message_ids.is_empty() || !avatar_targets.is_empty() => {
+            if !message_ids.is_empty() {
+                send(app, UserAction::RequestMedia { chat, message_ids });
+            }
+            if !avatar_targets.is_empty() {
+                send(app, UserAction::RequestAvatars(avatar_targets));
+            }
             Task::none()
         }
         Message::FeedScrolled { .. } => Task::none(),
         Message::SidebarScrolled { offset, height } => {
             app.sidebar_offset = offset;
             app.sidebar_height = height;
+            request_visible_sidebar_avatars(app);
             Task::none()
         }
         Message::Resized(size) => {
@@ -480,6 +500,14 @@ fn send(app: &App, action: UserAction) -> bool {
     app.actions
         .as_ref()
         .is_some_and(|sender| sender.send(action).is_ok())
+}
+
+fn request_visible_sidebar_avatars(app: &App) {
+    let targets =
+        sidebar::visible_avatar_requests(&app.state, app.sidebar_offset, app.sidebar_height);
+    if !targets.is_empty() {
+        send(app, UserAction::RequestAvatars(targets));
+    }
 }
 
 fn sidebar_top(app: &mut App) -> Task<Message> {

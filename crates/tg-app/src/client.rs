@@ -6,9 +6,12 @@
 
 use std::future::Future;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use crate::delta::{LoginStep, Profile};
-use crate::model::{Chat, ChatId, DeleteScope, Folder, Message, MsgId, SearchHit};
+use crate::model::{
+    AvatarTarget, Chat, ChatId, DeleteScope, Folder, Message, MsgId, RasterImage, SearchHit,
+};
 
 /// Result of accepting an optimistic send.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,6 +30,11 @@ pub enum LiveEvent {
         chat_id: ChatId,
         message_id: MsgId,
         path: PathBuf,
+    },
+    /// A requested peer avatar finished loading.
+    AvatarReady {
+        target: AvatarTarget,
+        image: Arc<RasterImage>,
     },
     Deleted {
         scope: DeleteScope,
@@ -65,6 +73,10 @@ pub trait TgClient: Send + Sync + 'static {
         &self,
         chat_id: ChatId,
         message_ids: Vec<MsgId>,
+    ) -> impl Future<Output = anyhow::Result<()>> + Send;
+    fn request_avatars(
+        &self,
+        targets: Vec<AvatarTarget>,
     ) -> impl Future<Output = anyhow::Result<()>> + Send;
     fn send(
         &self,

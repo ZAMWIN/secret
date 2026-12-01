@@ -22,6 +22,6 @@ pub mod worker;
 pub use action::UserAction;
 pub use client::{LiveEvent, TgClient};
 pub use delta::Delta;
-pub use model::{Chat, ChatId, Folder, Message, MsgId};
+pub use model::{AvatarTarget, Chat, ChatId, Folder, Message, MsgId};
 pub use state::State;
 pub use worker::Worker;

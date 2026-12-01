@@ -6,6 +6,7 @@
 use std::sync::Arc;
 
 use iced::keyboard;
+use tg_app::model::AvatarTarget;
 use tg_app::{Delta, UserAction};
 use tokio::sync::mpsc;
 
@@ -61,6 +62,7 @@ pub enum Message {
     FeedScrolled {
         chat: Option<i64>,
         message_ids: Vec<i64>,
+        avatar_targets: Vec<AvatarTarget>,
     },
     /// Sidebar viewport moved; the dialog rows have a fixed height.
     SidebarScrolled { offset: f32, height: f32 },

@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result};
 use grammers_client::sender::UpdatesConfiguration;
-use grammers_client::session::types::{PeerId, PeerKind};
+use grammers_client::session::types::{PeerId, PeerKind, PeerRef};
 pub use grammers_client::session::updates::UpdatesLike;
 use grammers_client::update::Update;
 use grammers_client::{tl, Client};
@@ -30,6 +30,8 @@ pub enum LiveEvent {
         peer: PeerId,
         /// Plain message snapshot for the UI.
         message: MessageInfo,
+        /// Sender reference used to request the avatar when visible.
+        sender_peer: Option<(PeerId, PeerRef)>,
         /// Opaque grammers message kept for a background media download.
         download: Option<Box<DownloadableMessage>>,
     },
@@ -81,11 +83,23 @@ impl DeleteScope {
 ///
 /// Read receipts for freshly arriving outgoing messages are not known yet, so
 /// their marker starts at zero (single check, not the double "read" check).
-pub fn classify(update: Update) -> Option<LiveEvent> {
+pub async fn classify(update: Update) -> Option<LiveEvent> {
     match update {
         Update::NewMessage(message) => {
             let info = message_info(&message, 0);
             let peer = message.peer_id();
+            let sender_peer = match message
+                .sender_id()
+                .filter(|sender| sender.kind() == PeerKind::User)
+            {
+                Some(sender) => message
+                    .sender_ref()
+                    .await
+                    .ok()
+                    .flatten()
+                    .map(|reference| (sender, reference)),
+                None => None,
+            };
             let download = info
                 .media
                 .is_some()
@@ -93,6 +107,7 @@ pub fn classify(update: Update) -> Option<LiveEvent> {
             Some(LiveEvent::NewMessage {
                 peer,
                 message: info,
+                sender_peer,
                 download,
             })
         }
@@ -171,7 +186,7 @@ pub async fn stream_once(
 
     loop {
         let update = stream.next().await.context("read update")?;
-        if let Some(event) = classify(update) {
+        if let Some(event) = classify(update).await {
             events.send(event).await.context("update receiver closed")?;
         }
     }

@@ -3,6 +3,7 @@
 //! The UI never calls grammers directly: it works with the plain [`DialogInfo`]
 //! and [`MessageInfo`] snapshots produced here.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use anyhow::{Context as _, Result};
@@ -39,7 +40,7 @@ pub struct DialogInfo {
     pub peer: PeerRef,
     /// Highest outgoing message id already read by the peer (TL dialog field).
     pub read_outbox_max_id: i32,
-    /// Small profile photo bytes, or `None` when no photo could be loaded.
+    /// Small profile photo bytes, or `None` until requested by the UI.
     pub photo: Option<super::pixels::Pixels>,
     /// Whether Telegram marks this conversation as pinned.
     pub is_pinned: bool,
@@ -161,18 +162,14 @@ pub fn new_dialog_iter(client: &Client) -> DialogIter {
 /// # Errors
 ///
 /// Returns an error when a `messages.getDialogs` request fails.
-pub async fn list_dialogs(
-    client: &Client,
-    iter: &mut DialogIter,
-    count: usize,
-) -> Result<DialogPage> {
+pub async fn list_dialogs(iter: &mut DialogIter, count: usize) -> Result<DialogPage> {
     let mut result = Vec::with_capacity(count);
     let mut exhausted = false;
 
     while result.len() < count {
         match iter.next().await.context("fetch dialogs")? {
             Some(dialog) => {
-                if let Some(info) = dialog_info(client, &dialog).await {
+                if let Some(info) = dialog_info(&dialog) {
                     result.push(info);
                 }
             }
@@ -201,7 +198,7 @@ pub async fn list_dialogs(
 }
 
 /// Build one dialog snapshot, skipping folder placeholder entries.
-async fn dialog_info(client: &Client, dialog: &PeerDialog) -> Option<(DialogInfo, i32)> {
+fn dialog_info(dialog: &PeerDialog) -> Option<(DialogInfo, i32)> {
     let tl::enums::Dialog::Dialog(raw) = &dialog.raw else {
         return None;
     };
@@ -225,7 +222,7 @@ async fn dialog_info(client: &Client, dialog: &PeerDialog) -> Option<(DialogInfo
             date_ts: last_date,
             peer: dialog.peer_ref(),
             read_outbox_max_id: read_outbox_max_id(&dialog.raw),
-            photo: load_avatar(client, peer, peer.id()).await,
+            photo: None,
             is_pinned: is_pinned(&dialog.raw),
             is_archived: is_archived(&dialog.raw),
             kind: DialogKind::of(peer),
@@ -412,9 +409,12 @@ pub async fn get_profile(client: &Client) -> Result<ProfileInfo> {
 }
 
 /// Path of the cached avatar version for a peer and profile-photo id.
-fn avatar_file(id: PeerId, photo_id: i64) -> Option<PathBuf> {
-    let name = format!("avatar-{}-{photo_id}.jpg", id.bot_api_dialog_id()?);
-    Some(downloader::media_cache_dir()?.join(name))
+fn avatar_file(id: PeerId, photo_id: i64) -> Result<PathBuf> {
+    let peer_id = id
+        .bot_api_dialog_id()
+        .context("peer id has no Bot API dialog id")?;
+    let cache_dir = downloader::media_cache_dir().context("avatar cache directory unavailable")?;
+    Ok(cache_dir.join(format!("avatar-{peer_id}-{photo_id}.jpg")))
 }
 
 /// Load a small profile photo, downloading it once into a disk cache.
@@ -426,10 +426,37 @@ pub(crate) async fn load_avatar(
     peer: &Peer,
     id: PeerId,
 ) -> Option<super::pixels::Pixels> {
-    let photo = peer.photo(false).await.ok()??;
+    load_avatar_data(client, peer, id).await.ok().flatten()
+}
+
+/// Download and decode a peer avatar after its row or message becomes visible.
+///
+/// # Errors
+///
+/// Returns an error when the peer cannot be resolved, or its photo cannot be
+/// downloaded or decoded.
+pub async fn load_avatar_for_peer(
+    client: &Client,
+    reference: PeerRef,
+) -> Result<Option<super::pixels::Pixels>> {
+    let peer = client
+        .resolve_peer(reference)
+        .await
+        .context("resolve avatar peer")?;
+    load_avatar_data(client, &peer, peer.id()).await
+}
+
+async fn load_avatar_data(
+    client: &Client,
+    peer: &Peer,
+    id: PeerId,
+) -> Result<Option<super::pixels::Pixels>> {
+    let Some(photo) = peer.photo(false).await.context("read peer photo")? else {
+        return Ok(None);
+    };
     let photo_id = match &photo.raw {
         tl::enums::InputFileLocation::InputPeerPhotoFileLocation(location) => location.photo_id,
-        _ => return None,
+        _ => return Ok(None),
     };
     let path = avatar_file(id, photo_id)?;
     if !tokio::fs::metadata(&path)
@@ -438,11 +465,12 @@ pub(crate) async fn load_avatar(
     {
         downloader::fetch_to_cache(client, &photo, &path)
             .await
-            .ok()?;
+            .context("download peer avatar")?;
     }
     super::pixels::load(path, super::pixels::AVATAR_EDGE)
         .await
-        .ok()
+        .map(Some)
+        .context("decode peer avatar")
 }
 
 /// One loaded chat history and the media that still needs downloading.
@@ -451,6 +479,8 @@ pub struct History {
     pub messages: Vec<MessageInfo>,
     /// Opaque download handles for messages with a supported photo or sticker.
     pub downloads: Vec<(i32, DownloadableMessage)>,
+    /// Cached sender references used for on-demand group avatar downloads.
+    pub sender_peers: Vec<(i64, PeerRef)>,
 }
 
 /// Fetch up to `limit` messages from `peer`, oldest first.
@@ -470,8 +500,22 @@ pub async fn get_history(
     }
     let mut result = Vec::new();
     let mut downloads = Vec::new();
+    let mut sender_peers = HashMap::new();
 
     while let Some(message) = messages.next().await.context("fetch history")? {
+        if let Some(sender_id) = message
+            .sender_id()
+            .filter(|sender| sender.kind() == PeerKind::User)
+            .and_then(|sender| sender.bot_api_dialog_id().map(|id| (sender, id)))
+        {
+            if let std::collections::hash_map::Entry::Vacant(entry) =
+                sender_peers.entry(sender_id.1)
+            {
+                if let Ok(Some(reference)) = message.sender_ref().await {
+                    entry.insert(reference);
+                }
+            }
+        }
         let info = message_info(&message, read_outbox_max_id);
         if info.media.is_some() {
             downloads.push((message.id(), DownloadableMessage::from_message(message)));
@@ -484,6 +528,7 @@ pub async fn get_history(
     Ok(History {
         messages: result,
         downloads,
+        sender_peers: sender_peers.into_iter().collect(),
     })
 }
 

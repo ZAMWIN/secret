@@ -14,7 +14,7 @@ use iced::widget::{
 };
 use iced::{ContentFit, Element, Fill};
 use tg_app::layout_config::LayoutConfig;
-use tg_app::model::Preview;
+use tg_app::model::{AvatarTarget, Preview};
 use tg_app::state::State;
 use tg_app::UserAction;
 
@@ -94,6 +94,24 @@ fn row_window(count: usize, offset: f32, viewport: f32) -> Range<usize> {
     let start = (offset / ROW_HEIGHT) as usize;
     let end = ((offset + viewport) / ROW_HEIGHT).ceil() as usize;
     start.saturating_sub(OVERSCAN)..end.saturating_add(OVERSCAN).min(count)
+}
+
+pub(crate) fn visible_avatar_requests(
+    state: &State,
+    offset: f32,
+    viewport: f32,
+) -> Vec<AvatarTarget> {
+    let chats: Vec<_> = state.visible_chat_rows().collect();
+    let archived = usize::from(state.active_folder == 1);
+    let window = row_window(archived + chats.len(), offset, viewport);
+    let start = window.start.saturating_sub(archived).min(chats.len());
+    let end = window.end.saturating_sub(archived).min(chats.len());
+    chats[start..end]
+        .iter()
+        .filter(|chat| chat.avatar.is_none())
+        .map(|chat| AvatarTarget::Chat(chat.id))
+        .take(32)
+        .collect()
 }
 
 fn semibold() -> iced::Font {
@@ -381,6 +399,44 @@ fn archived_row(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tg_app::model::{Chat, ChatKind};
+
+    fn chat(id: i64) -> Chat {
+        Chat {
+            id,
+            title: format!("Chat {id}"),
+            kind: ChatKind::Private,
+            is_contact: false,
+            is_bot: false,
+            initials: "C".into(),
+            color: 0,
+            avatar: None,
+            preview: Preview::Empty,
+            date: id,
+            unread: 0,
+            pinned: false,
+            muted: false,
+            archived: false,
+            unread_mark: false,
+            online: false,
+            draft: String::new(),
+            folders: vec![0],
+        }
+    }
+
+    #[test]
+    fn avatar_requests_follow_the_visible_sidebar_window() {
+        let mut state = State::new();
+        state.apply(tg_app::Delta::Chats((0..40).map(chat).collect()));
+
+        let top = visible_avatar_requests(&state, 0.0, 136.0);
+        let bottom = visible_avatar_requests(&state, 40.0 * ROW_HEIGHT, 136.0);
+
+        assert!(top.contains(&AvatarTarget::Chat(39)));
+        assert!(!top.contains(&AvatarTarget::Chat(0)));
+        assert!(bottom.contains(&AvatarTarget::Chat(0)));
+        assert!(!bottom.contains(&AvatarTarget::Chat(39)));
+    }
 
     #[test]
     fn a_thousand_dialogs_keep_constant_scroll_height_and_reach_the_last_row() {

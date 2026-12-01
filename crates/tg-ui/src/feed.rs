@@ -1,11 +1,14 @@
 //! Chat feed with stable, renderer-measured scroll geometry.
 
+use std::collections::HashMap;
+use std::sync::Arc;
+
 use chrono::{Local, NaiveDate, TimeZone as _};
 use iced::widget::{
     button, column, container, image, lazy, operation, row, scrollable, text, Column, Space,
 };
 use iced::{ContentFit, Element, Fill, Task};
-use tg_app::model::{MediaKind, Message, RasterImage, SendState};
+use tg_app::model::{AvatarTarget, ChatKind, MediaKind, Message, RasterImage, SendState};
 use tg_app::state::State;
 
 use crate::message::{ContextTarget, Message as UiMessage};
@@ -22,8 +25,9 @@ struct FeedOptions {
     chat_width: u32,
     scale: u16,
     today: NaiveDate,
-    chat_avatar: Option<std::sync::Arc<RasterImage>>,
-    chat_kind: Option<tg_app::model::ChatKind>,
+    chat_avatar: Option<Arc<RasterImage>>,
+    chat_kind: Option<ChatKind>,
+    sender_avatars: HashMap<i64, Arc<RasterImage>>,
     menu_target: Option<ContextTarget>,
     pending_delete: Option<(i64, i64)>,
 }
@@ -83,11 +87,22 @@ pub fn view(
         .find(|chat| Some(chat.id) == state.selected);
     let chat_avatar = selected_chat.and_then(|chat| chat.avatar.clone());
     let chat_kind = selected_chat.map(|chat| chat.kind);
+    let sender_avatars = state.sender_avatars.clone();
     let media_candidates: Vec<_> = messages
         .iter()
         .map(|message| {
             (message.id > 0 && message.media.is_some() && message.media_path.is_none())
                 .then_some(message.id)
+        })
+        .collect();
+    let avatar_candidates: Vec<_> = messages
+        .iter()
+        .map(|message| {
+            (chat_kind == Some(ChatKind::Group)
+                && !message.outgoing
+                && message.sender_id != message.chat_id
+                && !sender_avatars.contains_key(&message.sender_id))
+            .then_some(message.sender_id)
         })
         .collect();
     let selected = state.selected;
@@ -111,6 +126,7 @@ pub fn view(
                     today,
                     chat_avatar: chat_avatar.clone(),
                     chat_kind,
+                    sender_avatars: sender_avatars.clone(),
                     menu_target,
                     pending_delete,
                 },
@@ -128,6 +144,14 @@ pub fn view(
                 1.0 - viewport.relative_offset().y,
                 viewport.bounds().height,
             ),
+            avatar_targets: visible_media_requests(
+                &avatar_candidates,
+                1.0 - viewport.relative_offset().y,
+                viewport.bounds().height,
+            )
+            .into_iter()
+            .map(AvatarTarget::Sender)
+            .collect(),
         })
         .anchor_bottom()
         .style(ThemeTokens::themed_scrollbar)
@@ -141,6 +165,7 @@ fn build_rows(messages: &[Message], options: FeedOptions) -> Element<'static, Ui
         today,
         chat_avatar,
         chat_kind,
+        sender_avatars,
         menu_target,
         pending_delete,
     } = options;
@@ -186,10 +211,13 @@ fn build_rows(messages: &[Message], options: FeedOptions) -> Element<'static, Ui
                 scale,
                 width: text_width.max(media_width),
                 clock,
-                avatar: (chat_kind != Some(tg_app::model::ChatKind::Group)
-                    && message.sender_id == message.chat_id)
-                    .then_some(chat_avatar.as_deref())
-                    .flatten(),
+                avatar: if chat_kind == Some(ChatKind::Group) {
+                    sender_avatars.get(&message.sender_id).map(Arc::as_ref)
+                } else if message.sender_id == message.chat_id {
+                    chat_avatar.as_deref()
+                } else {
+                    None
+                },
             },
         );
         let item: Element<'static, UiMessage> =

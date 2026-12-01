@@ -3,16 +3,23 @@
 //! [`State::apply`] is the single place where a [`Delta`] changes data, which
 //! makes deltas easy to unit-test without rendering a single pixel.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::sync::Arc;
 
 use crate::delta::{Delta, LoginStep, Profile, Settings, Status};
-use crate::model::{Chat, ChatId, Folder, Message, MsgId, SearchHit};
+use crate::model::{AvatarTarget, Chat, ChatId, Folder, Message, MsgId, RasterImage, SearchHit};
+
+/// Keep sender photos bounded while sharing one decoded image across messages.
+const SENDER_AVATAR_CAP: usize = 256;
 
 /// Complete client state visible to the Iced shell.
 #[derive(Debug, Clone)]
 pub struct State {
     pub chats: Vec<Chat>,
     pub messages: BTreeMap<ChatId, Vec<Message>>,
+    /// Bounded, shared sender photos used by visible group messages.
+    pub sender_avatars: HashMap<i64, Arc<RasterImage>>,
+    sender_avatar_order: VecDeque<i64>,
     pub selected: Option<ChatId>,
     pub folders: Vec<Folder>,
     pub active_folder: i64,
@@ -41,6 +48,8 @@ impl Default for State {
             active_folder: 0,
             chats: Vec::new(),
             messages: BTreeMap::new(),
+            sender_avatars: HashMap::new(),
+            sender_avatar_order: VecDeque::new(),
             selected: None,
             folders: Vec::new(),
             search: Vec::new(),
@@ -85,6 +94,25 @@ impl State {
                 self.chats.retain(|chat| chat.id != id);
                 self.refresh_folders();
             }
+            Delta::AvatarReady { target, image } => match target {
+                AvatarTarget::Chat(id) => {
+                    if let Some(chat) = self.chats.iter_mut().find(|chat| chat.id == id) {
+                        chat.avatar = Some(image);
+                    }
+                }
+                AvatarTarget::Sender(id) => {
+                    if !self.sender_avatars.contains_key(&id) {
+                        self.sender_avatar_order.push_back(id);
+                    }
+                    self.sender_avatars.insert(id, image);
+                    while self.sender_avatars.len() > SENDER_AVATAR_CAP {
+                        let Some(oldest) = self.sender_avatar_order.pop_front() else {
+                            break;
+                        };
+                        self.sender_avatars.remove(&oldest);
+                    }
+                }
+            },
             Delta::Messages {
                 chat_id,
                 messages,
@@ -238,7 +266,7 @@ fn message_order(message: &Message) -> (bool, i64, MsgId) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{ChatKind, DeleteScope, Preview, SendState};
+    use crate::model::{AvatarTarget, ChatKind, DeleteScope, Preview, RasterImage, SendState};
 
     fn chat(id: i64, date: i64, pinned: bool) -> Chat {
         Chat {
@@ -294,6 +322,34 @@ mod tests {
         assert_eq!(state.visible_chats()[0].id, 2);
         state.apply(Delta::ActiveFolder(1));
         assert!(state.visible_chats().is_empty());
+    }
+
+    #[test]
+    fn avatar_updates_reach_chat_rows_and_visible_group_senders() {
+        let mut state = State::new();
+        state.apply(Delta::Chats(vec![chat(1, 1, false)]));
+        state.apply(Delta::Messages {
+            chat_id: 1,
+            messages: vec![message(7, 1, 0)],
+            prepend: false,
+        });
+        let avatar = Arc::new(RasterImage {
+            width: 1,
+            height: 1,
+            rgba: Arc::from([1, 2, 3, 4]),
+        });
+
+        state.apply(Delta::AvatarReady {
+            target: AvatarTarget::Chat(1),
+            image: Arc::clone(&avatar),
+        });
+        state.apply(Delta::AvatarReady {
+            target: AvatarTarget::Sender(1),
+            image: Arc::clone(&avatar),
+        });
+
+        assert_eq!(state.chats[0].avatar.as_deref(), Some(avatar.as_ref()));
+        assert_eq!(state.sender_avatars.get(&1), Some(&avatar));
     }
 
     #[test]

@@ -4,7 +4,11 @@
 //! [`crate::state::State`] copy; no model is ever replaced wholesale unless a
 //! full snapshot is explicitly requested at startup.
 
-use crate::model::{Chat, ChatId, DeleteScope, Folder, Message, MsgId, SearchHit};
+use std::sync::Arc;
+
+use crate::model::{
+    AvatarTarget, Chat, ChatId, DeleteScope, Folder, Message, MsgId, RasterImage, SearchHit,
+};
 
 /// Status of the sign-in flow shown before the main window.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,6 +66,11 @@ pub enum Delta {
     Chats(Vec<Chat>),
     ChatUpsert(Chat),
     ChatRemoved(ChatId),
+    /// A requested chat or sender avatar became available.
+    AvatarReady {
+        target: AvatarTarget,
+        image: Arc<RasterImage>,
+    },
     Messages {
         chat_id: ChatId,
         messages: Vec<Message>,

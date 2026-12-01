@@ -13,6 +13,15 @@ pub type ChatId = i64;
 /// Telegram message identifier, or a negative local id before acknowledgement.
 pub type MsgId = i64;
 
+/// Target of an on-demand profile-photo request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AvatarTarget {
+    /// Profile photo for a conversation row.
+    Chat(ChatId),
+    /// Profile photo for a message author.
+    Sender(i64),
+}
+
 /// Build one- or two-character initials for avatar fallbacks.
 pub fn initials(name: &str) -> String {
     let words: Vec<_> = name.split_whitespace().collect();
