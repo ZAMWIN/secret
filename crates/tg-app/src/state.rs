@@ -86,16 +86,10 @@ impl State {
                 self.refresh_folders();
             }
             Delta::ChatUpsert(chat) => {
-                let updated = chat.clone();
-                if let Some(old) = self.chats.iter_mut().find(|c| c.id == updated.id) {
-                    *old = updated.clone();
-                } else {
-                    self.chats.push(updated.clone());
-                }
-                Self::sort(&mut self.chats);
-                self.title_keys
-                    .insert(updated.id, updated.title.to_lowercase());
-                self.refresh_chat_folders(updated.id);
+                self.title_keys.insert(chat.id, chat.title.to_lowercase());
+                let id = chat.id;
+                self.place_chat(chat);
+                self.refresh_chat_folders(id);
                 self.refresh_unread();
             }
             Delta::ChatRemoved(id) => {
@@ -288,6 +282,24 @@ impl State {
     fn sort(chats: &mut [Chat]) {
         chats.sort_by(|a, b| b.pinned.cmp(&a.pinned).then_with(|| b.date.cmp(&a.date)));
     }
+
+    /// Insert or replace one row without re-sorting the whole list.
+    fn place_chat(&mut self, chat: Chat) {
+        if let Some(index) = self.chats.iter().position(|row| row.id == chat.id) {
+            self.chats.remove(index);
+        }
+        let at = self.chats.partition_point(|row| ordered_before(row, &chat));
+        self.chats.insert(at, chat);
+    }
+}
+
+/// Whether `a` sorts before `b` in the dialog list.
+fn ordered_before(a: &Chat, b: &Chat) -> bool {
+    match b.pinned.cmp(&a.pinned) {
+        std::cmp::Ordering::Equal => b.date < a.date,
+        std::cmp::Ordering::Less => true,
+        std::cmp::Ordering::Greater => false,
+    }
 }
 
 /// Rebuild one chat's folder membership from the current folder rules.
@@ -384,6 +396,27 @@ mod tests {
             edited: false,
             random_id,
         }
+    }
+
+    #[test]
+    fn an_upsert_moves_the_row_into_date_order_without_duplicates() {
+        let mut state = State::new();
+        state.apply(Delta::Chats(vec![
+            chat(1, 10, false),
+            chat(2, 20, false),
+            chat(3, 30, false),
+        ]));
+        let ids = |state: &State| state.chats.iter().map(|row| row.id).collect::<Vec<_>>();
+        assert_eq!(ids(&state), vec![3, 2, 1]);
+
+        let mut bumped = chat(1, 40, false);
+        bumped.unread = 2;
+        state.apply(Delta::ChatUpsert(bumped));
+        assert_eq!(ids(&state), vec![1, 3, 2]);
+        assert_eq!(state.chats[0].unread, 2);
+
+        state.apply(Delta::ChatUpsert(chat(2, 1, true)));
+        assert_eq!(ids(&state), vec![2, 1, 3]);
     }
 
     #[test]
