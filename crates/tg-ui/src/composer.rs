@@ -16,9 +16,9 @@ use crate::message::Message;
 use crate::theme::ThemeTokens;
 
 /// Render the composer from local draft state.
-pub fn view<'a>(state: &'a State) -> Element<'a, Message> {
+pub fn view<'a>(state: &'a State, min_height: u16) -> Element<'a, Message> {
     let tokens = ThemeTokens::default();
-    let height = composer_height(&state.draft);
+    let height = composer_height(&state.draft, min_height);
     let submit = send_action(state).map(Message::Action);
     let enter_submit = submit_action(state).map(Message::Action);
     let input = text_input("Message", &state.draft)
@@ -104,12 +104,13 @@ fn send_action(state: &State) -> Option<UserAction> {
     })
 }
 
-fn composer_height(draft: &str) -> u32 {
+fn composer_height(draft: &str, min_height: u16) -> u32 {
+    let base = u32::from(min_height.max(36));
     if draft.is_empty() {
-        return 52;
+        return base;
     }
     let lines = draft.matches('\n').count().saturating_add(1);
-    (52u32.saturating_add(lines as u32 * 18)).min(160)
+    base.saturating_add(lines as u32 * 18).min(160)
 }
 
 fn banner<'a>(
@@ -200,8 +201,10 @@ mod tests {
 
     #[test]
     fn composer_height_stays_within_bounds() {
-        assert_eq!(composer_height(""), 52);
-        assert_eq!(composer_height("a\nb\nc\nd\ne\nf\ng\nh"), 160);
+        assert_eq!(composer_height("", 52), 52);
+        assert_eq!(composer_height("", 20), 36);
+        assert_eq!(composer_height("", 90), 90);
+        assert_eq!(composer_height("a\nb\nc\nd\ne\nf\ng\nh", 52), 160);
     }
 
     #[test]

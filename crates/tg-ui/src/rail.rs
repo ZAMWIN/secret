@@ -19,6 +19,9 @@ pub fn view<'a>(state: &'a State, config: &'a LayoutConfig) -> Element<'a, Messa
     let mut rail = Column::new().width(Fill).height(Fill).spacing(4).padding(4);
 
     for folder in &state.folders {
+        if folder.archived && !config.archive_in_rail {
+            continue;
+        }
         let active = state.active_folder == folder.id;
         let glyph = if folder.archived {
             "archive"

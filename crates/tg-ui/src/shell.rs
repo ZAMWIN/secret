@@ -16,7 +16,7 @@ use iced::widget::{
 };
 use iced::{keyboard, time, Color, ContentFit, Element, Fill, Subscription, Task};
 use tg_app::delta::{Delta, LoginStep, Status};
-use tg_app::layout_config::LayoutConfig;
+use tg_app::layout_config::{LayoutConfig, Side};
 use tg_app::mock::MockTg;
 use tg_app::model::MediaKind;
 use tg_app::persist::{self, Preferences};
@@ -855,6 +855,39 @@ fn key_event(app: &mut App, event: keyboard::Event) -> Task<Message> {
     Task::none()
 }
 
+/// Panel draw order: `panel_order` first, then the rail on its configured edge.
+///
+/// `Side::Top` and `Side::Bottom` have no horizontal rail yet, so they keep the
+/// rail at the left/right edge that matches their start.
+fn panel_order(config: &LayoutConfig) -> Vec<&'static str> {
+    let mut panels: Vec<&'static str> = Vec::new();
+    for name in &config.panel_order {
+        let known = match name.as_str() {
+            "rail" => Some("rail"),
+            "sidebar" => Some("sidebar"),
+            "chat" => Some("chat"),
+            _ => None,
+        };
+        if let Some(known) = known {
+            if !panels.contains(&known) {
+                panels.push(known);
+            }
+        }
+    }
+    for name in ["rail", "sidebar", "chat"] {
+        if !panels.contains(&name) {
+            panels.push(name);
+        }
+    }
+    panels.retain(|name| *name != "rail");
+    if matches!(config.rail_side, Side::Right | Side::Bottom) {
+        panels.push("rail");
+    } else {
+        panels.insert(0, "rail");
+    }
+    panels
+}
+
 /// Render the login screens or the main shell.
 pub fn view(app: &App) -> Element<'_, Message> {
     if !matches!(app.state.login, LoginStep::LoggedIn) {
@@ -906,24 +939,29 @@ pub fn view(app: &App) -> Element<'_, Message> {
     }
     chat = chat
         .push(container(center).width(Fill).height(Fill))
-        .push(composer::view(&app.state));
-    let shell: Element<'_, Message> = container(row![
-        rail::view(&app.state, &app.config),
-        sidebar::view(
-            &app.state,
-            &app.config,
-            app.sidebar_offset,
-            app.sidebar_height
-        ),
-        container(chat)
-            .width(Fill)
-            .height(Fill)
-            .style(Tokens::panel(tokens.chat_bg)),
-    ])
-    .width(Fill)
-    .height(Fill)
-    .style(Tokens::panel(tokens.window_bg))
-    .into();
+        .push(composer::view(&app.state, app.config.composer_min_height));
+    let rail_panel = rail::view(&app.state, &app.config);
+    let sidebar_panel = sidebar::view(
+        &app.state,
+        &app.config,
+        app.sidebar_offset,
+        app.sidebar_height,
+    );
+    let chat_panel = container(chat)
+        .width(Fill)
+        .height(Fill)
+        .style(Tokens::panel(tokens.chat_bg));
+    let panels = match panel_order(&app.config).as_slice() {
+        ["rail", "sidebar", "chat"] => row![rail_panel, sidebar_panel, chat_panel],
+        ["rail", "chat", "sidebar"] => row![rail_panel, chat_panel, sidebar_panel],
+        ["sidebar", "chat", "rail"] => row![sidebar_panel, chat_panel, rail_panel],
+        _ => row![chat_panel, sidebar_panel, rail_panel],
+    };
+    let shell: Element<'_, Message> = container(panels)
+        .width(Fill)
+        .height(Fill)
+        .style(Tokens::panel(tokens.window_bg))
+        .into();
     if let Some(viewer) = &app.photo_viewer {
         let backdrop = mouse_area(container(Space::new()).width(Fill).height(Fill).style(|_| {
             container::Style {
@@ -1523,6 +1561,24 @@ pub fn run() -> iced::Result {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn panel_order_follows_the_config_and_the_rail_edge() {
+        let mut config = LayoutConfig::default();
+        assert_eq!(panel_order(&config), ["rail", "sidebar", "chat"]);
+
+        config.panel_order = vec!["chat".into(), "sidebar".into(), "rail".into()];
+        assert_eq!(panel_order(&config), ["rail", "chat", "sidebar"]);
+
+        config.rail_side = Side::Right;
+        assert_eq!(panel_order(&config), ["chat", "sidebar", "rail"]);
+
+        config.panel_order = vec!["sidebar".into(), "chat".into(), "unknown".into()];
+        assert_eq!(panel_order(&config), ["sidebar", "chat", "rail"]);
+
+        config.rail_side = Side::Top;
+        assert_eq!(panel_order(&config), ["rail", "sidebar", "chat"]);
+    }
 
     #[test]
     fn informational_notices_do_not_replace_chat_presence() {
