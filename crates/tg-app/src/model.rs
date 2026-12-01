@@ -252,9 +252,28 @@ pub struct SearchHit {
     pub snippet: String,
 }
 
+/// Telegram Desktop's seven peer colours.
+pub const SENDER_COLORS: [u32; 7] = [
+    0xe17076, 0xfaa774, 0xfdd761, 0x7bc862, 0x65aadd, 0xaf7fe1, 0xee7fde,
+];
+
+/// Stable colour for a sender id, so a person keeps one accent across chats.
+pub fn sender_color(sender_id: i64) -> u32 {
+    let index = (sender_id.unsigned_abs() % SENDER_COLORS.len() as u64) as usize;
+    SENDER_COLORS[index]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sender_colors_are_stable_and_spread_across_the_palette() {
+        assert_eq!(sender_color(42), sender_color(42));
+        assert_ne!(sender_color(42), sender_color(43));
+        assert!(SENDER_COLORS.contains(&sender_color(42)));
+        assert!(SENDER_COLORS.contains(&sender_color(-1_000_000_000_001)));
+    }
 
     #[test]
     fn media_labels_and_preview() {

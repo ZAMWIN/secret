@@ -410,10 +410,11 @@ fn map_message(info: CoreMessage, chat: ChatId, self_id: Option<PeerId>) -> Mess
         SendState::Sent
     };
     let media_dimensions = info.media.as_ref().and_then(|media| media.dimensions);
+    let sender_id = info.sender.map(chat_id).unwrap_or(chat);
     Message {
         id: i64::from(info.id),
         chat_id: chat,
-        sender_id: info.sender.map(chat_id).unwrap_or(chat),
+        sender_id,
         sender_name: if outgoing {
             "Me".into()
         } else {
@@ -422,7 +423,7 @@ fn map_message(info: CoreMessage, chat: ChatId, self_id: Option<PeerId>) -> Mess
                 .filter(|name| !name.trim().is_empty())
                 .unwrap_or_else(|| "Unknown sender".into())
         },
-        sender_color: 0x6ab3f3,
+        sender_color: crate::model::sender_color(sender_id),
         text: info.text,
         rich_text: Some(info.rich_text),
         date: i64::from(info.date),
@@ -1068,6 +1069,17 @@ mod tests {
         let message = map_message(info, -1007, Some(self_id));
         assert!(message.outgoing);
         assert_eq!(message.sender_id, 42);
+    }
+
+    #[test]
+    fn incoming_senders_keep_a_stable_distinct_colour() {
+        let ada = PeerId::user(42).expect("valid user id");
+        let bob = PeerId::user(43).expect("valid user id");
+        let first = map_message(message_info(false, ada), 10, None);
+        let again = map_message(message_info(false, ada), 10, None);
+        let other = map_message(message_info(false, bob), 10, None);
+        assert_eq!(first.sender_color, again.sender_color);
+        assert_ne!(first.sender_color, other.sender_color);
     }
 
     fn message_info(is_outgoing: bool, sender: PeerId) -> CoreMessage {
