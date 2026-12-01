@@ -62,19 +62,6 @@ pub fn view<'a>(state: &'a State, config: &'a LayoutConfig) -> Element<'a, Messa
         );
     }
 
-    rail = rail.push(
-        button(
-            column![
-                svg(icons::handle("pencil")).width(22).height(22),
-                text("Edit").size(10).color(tokens.muted),
-            ]
-            .spacing(2),
-        )
-        .width(Fill)
-        .style(ThemeTokens::flat_button(tokens.rail_bg, tokens.muted))
-        .on_press(Message::OpenMenu(crate::message::ContextTarget::Chat(0))),
-    );
-
     container(rail)
         .width(u32::from(config.rail_width))
         .height(Fill)

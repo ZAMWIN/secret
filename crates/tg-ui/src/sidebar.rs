@@ -19,7 +19,7 @@ use tg_app::state::State;
 use tg_app::UserAction;
 
 use crate::icons;
-use crate::message::{ContextTarget, Message};
+use crate::message::Message;
 use crate::theme::{rgb, ThemeTokens};
 
 pub(crate) const SCROLL_ID: &str = "dialog-list";
@@ -392,8 +392,13 @@ fn archived_row(
     .padding(0)
     .clip(true)
     .style(ThemeTokens::flat_button(tokens.sidebar_bg, tokens.text))
-    .on_press(Message::OpenMenu(ContextTarget::Chat(1)))
+    .on_press(archived_action())
     .into()
+}
+
+/// Pressing the archived row switches the dialog list to the archived folder.
+fn archived_action() -> Message {
+    Message::Action(UserAction::SelectFolder(1))
 }
 
 #[cfg(test)]
@@ -422,6 +427,16 @@ mod tests {
             draft: String::new(),
             folders: vec![0],
         }
+    }
+
+    #[test]
+    fn archived_row_opens_the_archived_folder() {
+        let Message::Action(UserAction::SelectFolder(folder)) = archived_action() else {
+            panic!("the archived row must select a folder, not open a chat menu");
+        };
+        let mut state = State::new();
+        state.apply(tg_app::Delta::ActiveFolder(folder));
+        assert_eq!(state.active_folder, 1);
     }
 
     #[test]
