@@ -488,6 +488,15 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
                 |_| Message::Action(UserAction::Copy(0)),
             )
         }
+        Message::OpenUrl(url) => Task::perform(open_link(url), Message::LinkOpened),
+        Message::LinkOpened(error) => {
+            if let Some(error) = error {
+                app.notice = format!("Could not open the link: {error}");
+                app.notice_since = Some(Instant::now());
+                eprintln!("tg-rs: {}", app.notice);
+            }
+            Task::none()
+        }
         Message::KeyEvent(event) => key_event(app, event),
         Message::OpenMenu(target) => {
             app.pending_delete = None;
@@ -603,6 +612,14 @@ fn finish_drafts(app: &mut App) -> Task<Message> {
         }
     }
     Task::batch([write_drafts(app), write_preferences(app)])
+}
+
+async fn open_link(url: String) -> Option<String> {
+    match tokio::task::spawn_blocking(move || crate::links::open(&url)).await {
+        Ok(Ok(())) => None,
+        Ok(Err(error)) => Some(error.to_string()),
+        Err(error) => Some(error.to_string()),
+    }
 }
 
 fn write_preferences(app: &mut App) -> Task<Message> {
@@ -1358,6 +1375,7 @@ mod tests {
                 sender_name: "Ada".into(),
                 sender_color: 0,
                 text: String::new(),
+                rich_text: None,
                 date: 0,
                 outgoing: false,
                 state: tg_app::model::SendState::Sent,

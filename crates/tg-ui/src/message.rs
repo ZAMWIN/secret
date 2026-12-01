@@ -50,6 +50,10 @@ pub enum Message {
     Reconnect,
     /// Copy text to the system clipboard.
     Copy(String),
+    /// Open a validated web link in the system browser.
+    OpenUrl(String),
+    /// The background link launch finished; `Some` carries the error text.
+    LinkOpened(Option<String>),
     /// Raw keyboard event for global shortcuts.
     KeyEvent(keyboard::Event),
     /// Open a context menu for a row or bubble.

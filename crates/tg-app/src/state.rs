@@ -321,6 +321,7 @@ mod tests {
             sender_name: "Me".into(),
             sender_color: 0,
             text: "hi".into(),
+            rich_text: None,
             date: id,
             outgoing: true,
             state: SendState::Sending,

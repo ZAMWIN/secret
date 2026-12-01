@@ -126,6 +126,7 @@ mod tests {
             sender_name: "Alex".into(),
             sender_color: 0x5288c1,
             text: "hello".into(),
+            rich_text: None,
             date: 1,
             outgoing: false,
             state: SendState::Sent,

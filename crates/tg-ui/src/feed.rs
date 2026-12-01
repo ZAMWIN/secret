@@ -6,12 +6,13 @@ use std::sync::Arc;
 use chrono::{Local, NaiveDate, TimeZone as _};
 use iced::widget::text::Wrapping;
 use iced::widget::{
-    button, column, container, image, lazy, mouse_area, operation, row, scrollable, text, Column,
-    Space,
+    button, column, container, image, lazy, mouse_area, operation, rich_text, row, scrollable,
+    span, text, Column, Space,
 };
 use iced::{ContentFit, Element, Fill, Task};
 use tg_app::model::{AvatarTarget, ChatKind, MediaKind, Message, RasterImage, SendState};
 use tg_app::state::State;
+use tg_app::text::SpanKind;
 
 use crate::message::{ContextTarget, Message as UiMessage};
 use crate::theme::{rgb, ThemeTokens};
@@ -304,6 +305,70 @@ fn day_pill(
         .into()
 }
 
+/// The markup the bubble should parse: entities when present, plain text otherwise.
+fn body_source(message: &Message) -> &str {
+    message.rich_text.as_deref().unwrap_or(&message.text)
+}
+
+/// Render entity spans when the protocol supplied markup, plain text otherwise.
+fn message_body(
+    message: &Message,
+    size: f32,
+    width: u32,
+    tokens: &ThemeTokens,
+) -> Element<'static, UiMessage> {
+    let parsed = tg_app::text::parse(body_source(message));
+    if parsed.len() == 1 && parsed[0].kind == SpanKind::Plain {
+        return text(parsed[0].text.clone())
+            .size(size)
+            .color(tokens.text)
+            .width(iced::Length::Fixed(width as f32))
+            .into();
+    }
+    let spans: Vec<iced::widget::text::Span<'static, String>> = parsed
+        .into_iter()
+        .map(|part| {
+            let base = span(part.text).size(size).color(tokens.text);
+            match part.kind {
+                SpanKind::Bold => base.font(bold_font()),
+                SpanKind::Italic => base.font(italic_font()),
+                SpanKind::Underline => base.underline(true),
+                SpanKind::Strike => base.strikethrough(true),
+                SpanKind::Code | SpanKind::Pre => base.font(monospace_font()),
+                SpanKind::Link(url) => base.color(tokens.link).underline(true).link(url),
+                SpanKind::Mention => base.color(tokens.link),
+                SpanKind::Plain => base,
+            }
+        })
+        .collect();
+    rich_text(spans)
+        .size(size)
+        .width(iced::Length::Fixed(width as f32))
+        .on_link_click(UiMessage::OpenUrl)
+        .into()
+}
+
+fn bold_font() -> iced::Font {
+    iced::Font {
+        weight: iced::font::Weight::Bold,
+        ..iced::Font::default()
+    }
+}
+
+fn italic_font() -> iced::Font {
+    iced::Font {
+        style: iced::font::Style::Italic,
+        ..iced::Font::default()
+    }
+}
+
+fn monospace_font() -> iced::Font {
+    iced::Font {
+        family: iced::font::Family::Monospace,
+        ..iced::Font::default()
+    }
+}
+
 fn bubble(
     message: &Message,
     tokens: &ThemeTokens,
@@ -395,12 +460,7 @@ fn bubble(
         body = body.push(media);
     }
     if !message.text.is_empty() && !is_media_placeholder(message.media, &message.text) {
-        body = body.push(
-            text(message.text.clone())
-                .size(size)
-                .color(tokens.text)
-                .width(iced::Length::Fixed(text_width as f32)),
-        );
+        body = body.push(message_body(message, size, text_width, tokens));
     }
     let mut footer = row![text(clock).size(11).color(tokens.muted)];
     if message.outgoing {
@@ -516,6 +576,49 @@ fn visible_media_requests(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn entity_markup_wins_over_plain_text() {
+        let mut message = sample_message();
+        message.text = "bold text".into();
+        message.rich_text = Some("**bold** text".into());
+        assert_eq!(body_source(&message), "**bold** text");
+        message.rich_text = None;
+        assert_eq!(body_source(&message), "bold text");
+    }
+
+    #[test]
+    fn formatted_markup_builds_a_bubble_without_panicking() {
+        let tokens = ThemeTokens::default();
+        let mut message = sample_message();
+        message.text = "**bold** `code` [link](https://example.com) @ada".into();
+        let markup = message.text.clone();
+        message.rich_text = Some(markup);
+        let _ = message_body(&message, 14.0, 300, &tokens);
+        message.rich_text = None;
+        let _ = message_body(&message, 14.0, 300, &tokens);
+    }
+
+    fn sample_message() -> Message {
+        Message {
+            id: 1,
+            chat_id: 10,
+            sender_id: 2,
+            sender_name: "Ada".into(),
+            sender_color: 0x5288c1,
+            text: "hello".into(),
+            rich_text: None,
+            date: 0,
+            outgoing: false,
+            state: SendState::Sent,
+            reply: None,
+            media: None,
+            media_dimensions: None,
+            media_path: None,
+            edited: false,
+            random_id: 0,
+        }
+    }
 
     #[test]
     fn bubble_text_uses_the_inner_width_for_wrapping() {

@@ -183,6 +183,9 @@ pub struct Message {
     pub sender_name: String,
     pub sender_color: u32,
     pub text: String,
+    /// Entity-annotated markup (`**bold**`, `` `code` ``, links) when the
+    /// protocol supplied entities; `None` means `text` is already plain.
+    pub rich_text: Option<String>,
     pub date: i64,
     pub outgoing: bool,
     pub state: SendState,
@@ -286,6 +289,7 @@ mod tests {
             sender_name: "Ada".into(),
             sender_color: 0,
             text: format!("{}\nsecond line", "x".repeat(90)),
+            rich_text: None,
             date: 0,
             outgoing: false,
             state: SendState::Sent,

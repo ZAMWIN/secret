@@ -6,6 +6,7 @@
 pub mod composer;
 pub mod feed;
 pub mod icons;
+mod links;
 pub mod mem;
 pub mod message;
 mod message_menu;
