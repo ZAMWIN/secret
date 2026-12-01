@@ -63,7 +63,10 @@ pub enum UserAction {
     },
     /// Download profile photos requested by visible UI rows.
     RequestAvatars(Vec<AvatarTarget>),
-    JumpTo(MsgId),
+    JumpTo {
+        chat: ChatId,
+        id: MsgId,
+    },
     BeginEdit {
         chat: ChatId,
         id: MsgId,

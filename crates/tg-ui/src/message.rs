@@ -38,6 +38,8 @@ pub enum Message {
     DraftSaved(Option<String>),
     /// The single in-flight background preferences write has completed.
     PreferencesSaved(Option<String>),
+    /// Open a search hit: select its chat and jump to the message.
+    OpenSearchHit { chat: i64, id: Option<i64> },
     /// Open the system file picker for an attachment.
     PickFile,
     /// The picker closed; `Some` is the chosen path.

@@ -9,9 +9,10 @@ use std::time::{Duration, Instant};
 
 use iced::futures::channel::mpsc as future_mpsc;
 use iced::futures::{SinkExt, Stream};
+use iced::widget::text::Wrapping;
 use iced::widget::{
     button, center as center_widget, column, container, image, mouse_area, opaque, operation, row,
-    stack, text, text_input, Space,
+    stack, text, text_input, Column, Space,
 };
 use iced::{keyboard, time, Color, ContentFit, Element, Fill, Subscription, Task};
 use tg_app::delta::{Delta, LoginStep, Status};
@@ -564,6 +565,18 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
         Message::ToggleSearch => {
             app.search_open = !app.search_open;
             app.emoji_close();
+            if app.search_open {
+                operation::focus(search_input_id())
+            } else {
+                Task::none()
+            }
+        }
+        Message::OpenSearchHit { chat, id } => {
+            app.search_open = false;
+            send(app, UserAction::SelectChat(chat));
+            if let Some(id) = id {
+                send(app, UserAction::JumpTo { chat, id });
+            }
             Task::none()
         }
         Message::ScrollBottom => feed::latest(),
@@ -755,7 +768,7 @@ fn key_event(app: &mut App, event: keyboard::Event) -> Task<Message> {
     {
         app.search_open = true;
         app.emoji_close();
-        return Task::none();
+        return operation::focus(search_input_id());
     }
     if matches!(key, keyboard::Key::Named(keyboard::key::Named::ArrowUp))
         && app.state.draft.is_empty()
@@ -943,18 +956,66 @@ fn notice_banner<'a>(notice: &'a str, tokens: &ThemeTokens) -> Element<'a, Messa
         .into()
 }
 
+/// Stable id so Ctrl+F and the header button can focus the search field.
+const SEARCH_INPUT_ID: &str = "chat-search";
+/// How many search hits fit above the feed without hiding it.
+const SEARCH_RESULT_LIMIT: usize = 8;
+
+fn search_input_id() -> iced::widget::Id {
+    iced::widget::Id::new(SEARCH_INPUT_ID)
+}
+
 fn search_panel<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message> {
-    row![
-        text_input("Search in chat", &app.state.query)
-            .on_input(Message::SearchInput)
-            .width(Fill),
-        button(text("✕").size(12).color(tokens.muted))
-            .on_press(Message::ToggleSearch)
-            .style(Tokens::flat_button(tokens.header_bg, tokens.muted)),
-    ]
+    let mut panel = Column::new().width(Fill).spacing(2).padding([4, 10]);
+    panel = panel.push(
+        row![
+            text_input("Search messages", &app.state.query)
+                .id(search_input_id())
+                .on_input(Message::SearchInput)
+                .width(Fill),
+            button(text("✕").size(12).color(tokens.muted))
+                .on_press(Message::ToggleSearch)
+                .style(Tokens::flat_button(tokens.header_bg, tokens.muted)),
+        ]
+        .spacing(6),
+    );
+    if app.state.query.trim().is_empty() {
+        return panel.into();
+    }
+    if app.state.search.is_empty() {
+        return panel
+            .push(text("No results").size(12).color(tokens.muted))
+            .into();
+    }
+    for hit in app.state.search.iter().take(SEARCH_RESULT_LIMIT) {
+        panel = panel.push(search_hit_row(hit, tokens));
+    }
+    panel.into()
+}
+
+fn search_hit_row<'a>(
+    hit: &'a tg_app::model::SearchHit,
+    tokens: &ThemeTokens,
+) -> Element<'a, Message> {
+    let detail = if hit.snippet.is_empty() {
+        hit.title.clone()
+    } else {
+        format!("{} — {}", hit.title, hit.snippet)
+    };
+    button(
+        text(detail)
+            .size(12)
+            .color(tokens.text)
+            .width(Fill)
+            .wrapping(Wrapping::WordOrGlyph),
+    )
     .width(Fill)
-    .padding([4, 10])
-    .spacing(6)
+    .padding([2, 4])
+    .on_press(Message::OpenSearchHit {
+        chat: hit.chat_id,
+        id: hit.message_id,
+    })
+    .style(Tokens::flat_button(tokens.header_bg, tokens.text))
     .into()
 }
 
@@ -1341,6 +1402,32 @@ mod tests {
         assert!(app.closing_window.is_some());
         let _ = update(&mut app, Message::DraftSaved(None));
         assert!(app.closing_window.is_none());
+    }
+
+    #[test]
+    fn a_search_hit_selects_its_chat_and_jumps_to_the_message() {
+        let mut app = App::default();
+        let (actions, mut rx) = mpsc::unbounded_channel();
+        app.actions = Some(Arc::new(actions));
+        app.search_open = true;
+
+        let _ = update(
+            &mut app,
+            Message::OpenSearchHit {
+                chat: 10,
+                id: Some(42),
+            },
+        );
+
+        assert!(!app.search_open);
+        assert_eq!(
+            rx.try_recv().expect("select chat"),
+            UserAction::SelectChat(10)
+        );
+        assert_eq!(
+            rx.try_recv().expect("jump"),
+            UserAction::JumpTo { chat: 10, id: 42 }
+        );
     }
 
     #[test]

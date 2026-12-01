@@ -416,7 +416,10 @@ fn bubble(
                     .width(iced::Length::Fixed(text_width as f32))
                     .wrapping(Wrapping::None),
             )
-            .on_press(UiMessage::Action(tg_app::UserAction::JumpTo(reply.id)))
+            .on_press(UiMessage::Action(tg_app::UserAction::JumpTo {
+                chat: message.chat_id,
+                id: reply.id,
+            }))
             .style(ThemeTokens::flat_button(tokens.header_bg, tokens.link)),
         );
     }

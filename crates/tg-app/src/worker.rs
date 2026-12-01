@@ -213,7 +213,7 @@ impl<C: TgClient> Worker<C> {
                 }
             }
             UserAction::RequestAvatars(targets) => self.request_avatars(targets).await,
-            UserAction::JumpTo(id) => self.apply(Delta::Toast(format!("Jump to {id}"))),
+            UserAction::JumpTo { chat, id } => self.jump_to(chat, id).await,
             UserAction::BeginEdit { chat, id } => {
                 if self.state.selected != Some(chat) {
                     return;
@@ -410,6 +410,55 @@ impl<C: TgClient> Worker<C> {
                     self.publish_unread();
                 }
             }
+            Err(error) => self.apply(Delta::Status(Status::Error(error.to_string()))),
+        }
+    }
+
+    /// Open `chat` and page the history window so `id` is the newest row.
+    async fn jump_to(&mut self, chat: i64, id: i64) {
+        let loaded = self
+            .state
+            .messages
+            .get(&chat)
+            .is_some_and(|feed| feed.iter().any(|message| message.id == id));
+        if self.state.selected != Some(chat) {
+            self.apply(Delta::Selected(Some(chat)));
+        }
+        if id <= 0 || loaded {
+            if self.state.messages.get(&chat).is_none_or(Vec::is_empty) {
+                self.select_chat(chat).await;
+            }
+            return;
+        }
+        let offset = id.saturating_add(1);
+        match self.client.history(chat, offset, HISTORY_CAP).await {
+            Ok(messages) if !messages.is_empty() => {
+                let media_ids = messages
+                    .iter()
+                    .rev()
+                    .filter(|message| {
+                        message.id > 0 && message.media.is_some() && message.media_path.is_none()
+                    })
+                    .take(32)
+                    .map(|message| message.id)
+                    .collect();
+                let kind = self
+                    .state
+                    .chats
+                    .iter()
+                    .find(|row| row.id == chat)
+                    .map(|row| row.kind);
+                let avatar_targets =
+                    group_sender_avatar_targets(&messages, chat, kind, &self.state.sender_avatars);
+                self.apply(Delta::Messages {
+                    chat_id: chat,
+                    messages,
+                    prepend: false,
+                });
+                self.request_media(chat, media_ids).await;
+                self.request_avatars(avatar_targets).await;
+            }
+            Ok(_) => self.select_chat(chat).await,
             Err(error) => self.apply(Delta::Status(Status::Error(error.to_string()))),
         }
     }
@@ -864,6 +913,22 @@ mod tests {
         assert_eq!(feed[0].media, Some(crate::model::MediaKind::Photo));
         assert_eq!(feed[0].text, "photo.jpg");
         assert!(feed[0].outgoing);
+    }
+
+    #[tokio::test]
+    async fn jumping_to_a_message_loads_the_page_ending_at_it() {
+        let mock = MockTg::new();
+        let live = mock.subscribe();
+        let (_action_tx, action_rx) = mpsc::unbounded_channel();
+        let (delta_tx, _delta_rx) = mpsc::unbounded_channel();
+        let mut worker = Worker::new(mock, live, action_rx, delta_tx);
+
+        worker.handle(UserAction::JumpTo { chat: 10, id: 5 }).await;
+
+        assert_eq!(worker.state.selected, Some(10));
+        let feed = worker.state.messages.get(&10).expect("jumped page");
+        assert_eq!(feed.last().map(|message| message.id), Some(5));
+        assert!(feed.iter().all(|message| message.id <= 5));
     }
 
     #[test]
