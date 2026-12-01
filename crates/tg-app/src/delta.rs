@@ -94,6 +94,8 @@ pub enum Delta {
         ids: Vec<MsgId>,
     },
     Selected(Option<ChatId>),
+    /// Every message in this chat was seen, so its badge is cleared.
+    ChatRead(ChatId),
     Folders(Vec<Folder>),
     ActiveFolder(i64),
     Search(Vec<SearchHit>),

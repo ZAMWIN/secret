@@ -153,6 +153,13 @@ impl State {
                 }
             }
             Delta::Selected(id) => self.selected = id,
+            Delta::ChatRead(chat) => {
+                if let Some(found) = self.chats.iter_mut().find(|row| row.id == chat) {
+                    found.unread = 0;
+                    found.unread_mark = false;
+                }
+                self.refresh_folders();
+            }
             Delta::Folders(folders) => {
                 self.folders = folders;
                 self.refresh_folders();
@@ -207,13 +214,27 @@ impl State {
                 }
             }
         }
-        for folder in self.folders.iter_mut().filter(|folder| folder.id > 1) {
-            folder.unread = self
-                .chats
-                .iter()
-                .filter(|chat| chat.folders.contains(&folder.id))
-                .map(|chat| chat.unread)
-                .fold(0, u32::saturating_add);
+        for folder in &mut self.folders {
+            folder.unread = match folder.id {
+                0 => self
+                    .chats
+                    .iter()
+                    .filter(|chat| !chat.archived)
+                    .map(|chat| chat.unread)
+                    .fold(0, u32::saturating_add),
+                1 => self
+                    .chats
+                    .iter()
+                    .filter(|chat| chat.archived)
+                    .map(|chat| chat.unread)
+                    .fold(0, u32::saturating_add),
+                id => self
+                    .chats
+                    .iter()
+                    .filter(|chat| chat.folders.contains(&id))
+                    .map(|chat| chat.unread)
+                    .fold(0, u32::saturating_add),
+            };
         }
     }
 
@@ -310,6 +331,32 @@ mod tests {
             edited: false,
             random_id,
         }
+    }
+
+    #[test]
+    fn chat_read_clears_the_badge_and_folder_counter() {
+        let mut state = State::new();
+        state.apply(Delta::Folders(vec![
+            Folder {
+                id: 0,
+                title: "All Chats".into(),
+                ..Folder::default()
+            },
+            Folder {
+                id: 1,
+                title: "Archived".into(),
+                archived: true,
+                ..Folder::default()
+            },
+        ]));
+        let mut row = chat(1, 10, false);
+        row.unread = 4;
+        state.apply(Delta::Chats(vec![row]));
+        assert_eq!(state.folders[0].unread, 4);
+        state.apply(Delta::ChatRead(1));
+        assert_eq!(state.chats[0].unread, 0);
+        assert!(!state.chats[0].unread_mark);
+        assert_eq!(state.folders[0].unread, 0);
     }
 
     #[test]

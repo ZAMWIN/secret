@@ -393,6 +393,8 @@ impl<C: TgClient> Worker<C> {
                 self.request_avatars(avatar_targets).await;
                 if let Some(message_id) = newest {
                     let _ = self.client.read(id, message_id).await;
+                    self.apply(Delta::ChatRead(id));
+                    self.publish_unread();
                 }
             }
             Err(error) => self.apply(Delta::Status(Status::Error(error.to_string()))),
@@ -520,6 +522,11 @@ impl<C: TgClient> Worker<C> {
                         found.unread = found.unread.saturating_add(1);
                     }
                     self.apply(Delta::ChatUpsert(found));
+                    self.publish_unread();
+                }
+                if self.state.selected == Some(chat) && !message.outgoing {
+                    let _ = self.client.read(chat, message.id).await;
+                    self.apply(Delta::ChatRead(chat));
                     self.publish_unread();
                 }
                 if let Some(target) = avatar_target {
@@ -739,6 +746,59 @@ mod tests {
             .await;
         assert_eq!(worker.state.chats[0].unread, 1);
         assert_eq!(worker.state.unread_total, 1);
+    }
+
+    #[tokio::test]
+    async fn incoming_message_in_the_open_chat_clears_the_badge() {
+        let mock = MockTg::new();
+        let live = mock.subscribe();
+        let (_action_tx, action_rx) = mpsc::unbounded_channel();
+        let (delta_tx, _delta_rx) = mpsc::unbounded_channel();
+        let mut worker = Worker::new(mock, live, action_rx, delta_tx);
+        let row = crate::model::Chat {
+            id: 10,
+            title: "Ada".into(),
+            kind: crate::model::ChatKind::Private,
+            is_contact: false,
+            is_bot: false,
+            initials: "A".into(),
+            color: 0x5288c1,
+            avatar: None,
+            preview: Preview::Text(String::new()),
+            date: 0,
+            unread: 3,
+            pinned: false,
+            muted: false,
+            archived: false,
+            unread_mark: true,
+            online: false,
+            draft: String::new(),
+            folders: vec![0],
+        };
+        worker.state.apply(Delta::Chats(vec![row]));
+        worker.state.apply(Delta::Selected(Some(10)));
+        worker
+            .live_event(LiveEvent::NewMessage(Message {
+                id: 1,
+                chat_id: 10,
+                sender_id: 2,
+                sender_name: "Ada".into(),
+                sender_color: 0x5288c1,
+                text: "hello".into(),
+                date: 1,
+                outgoing: false,
+                state: SendState::Sent,
+                reply: None,
+                media: None,
+                media_dimensions: None,
+                media_path: None,
+                edited: false,
+                random_id: 0,
+            }))
+            .await;
+        assert_eq!(worker.state.chats[0].unread, 0);
+        assert!(!worker.state.chats[0].unread_mark);
+        assert_eq!(worker.state.unread_total, 0);
     }
 
     #[test]
