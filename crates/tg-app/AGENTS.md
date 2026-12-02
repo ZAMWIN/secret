@@ -1,0 +1,41 @@
+# tg-app
+
+## Responsibility
+Application state, user actions, worker, client boundary, persistence, and mock adapter.
+
+## Real modules
+- `src/lib.rs`
+- `src/action.rs`
+- `src/client.rs`
+- `src/delta.rs`
+- `src/emoji.rs`
+- `src/layout_config.rs`
+- `src/mock.rs`
+- `src/model.rs`
+- `src/persist.rs`
+- `src/reads.rs`
+- `src/real.rs`
+- `src/search.rs`
+- `src/startup.rs`
+- `src/state.rs`
+- `src/text.rs`
+- `src/worker.rs`
+
+## Where new code goes
+- User intents and protocol boundary: `src/action.rs` and `src/client.rs`.
+- State transitions and emitted snapshots: `src/worker.rs`, `src/state.rs`, and `src/delta.rs`.
+- Real/mock adapters: `src/real.rs` and `src/mock.rs`.
+- Persistence and configuration: `src/persist.rs` and `src/layout_config.rs`.
+
+## Invariants
+- `Worker` is the only writer of canonical `State`; it emits `Delta` snapshots ([../../AGENTS.md](../../AGENTS.md), Architecture).
+- Actions are prioritized over live events; do not hold locks across awaits ([../../ARCHITECTURE.md](../../ARCHITECTURE.md), Desktop data flow).
+- Exercise app workflows with `MockTg`; automated checks do not use live accounts ([../../AGENTS.md](../../AGENTS.md), Architecture and Verification and security).
+
+## Leave alone
+- Keep protocol implementation in `tg-core`; do not put Iced types in this crate.
+- Keep history, dialog, and media bounds in line with [../../docs/MVP.md](../../docs/MVP.md) (resource budgets).
+- Preserve atomic JSON persistence and keep preferences out of the Telegram session ([../../AGENTS.md](../../AGENTS.md), Architecture).
+
+## How to test this crate
+`cargo test -p tg-app`

@@ -7,7 +7,7 @@ the Slint UI/app with Iced; the legacy lives on branch `slint-version` at tag
 
 ## Stack
 
-- Rust 2021, MSRV 1.88 (Iced 0.14 requirement; max(1.88, 1.85)); Tokio;
+- Rust 2021, MSRV 1.88; Tokio;
   grammers 0.12 (MTProto); Iced 0.14.0 (wgpu primary, tiny-skia fallback).
 - `dotenvy` reads `.env` only at runtime; `thiserror` in library modules,
   `anyhow` at boundaries; `tracing` for logs (network details at debug level).
@@ -53,3 +53,14 @@ the Slint UI/app with Iced; the legacy lives on branch `slint-version` at tag
    `stream_updates`, pts/qts/seq persistence, `FLOOD_WAIT` backoff and SRP.
 7. Record stage evidence in [PROGRESS.md](PROGRESS.md) and design trade-offs in
    [DECISIONS.md](docs/decisions/DECISIONS.md). Mark live checks Manual-pending.
+
+## Working principles
+
+- Keep it simple. Do the simplest thing that fully does what was asked. No abstraction, option or defensive check that nothing requires. Go further only to prevent: a crash, data loss, a security failure, wrong data shown as right, or a state that never recovers.
+- Each crate has its own AGENTS.md map (responsibility, where new code goes, invariants, what to leave alone). A change that needs a different shape updates the map in the same task.
+- Requests are of two kinds. Must-reach (send, edit, delete, read): never cancelled on chat switch. Relevance-bound (history, avatars, media previews): cancelled with the selection epoch; stale results are ignored.
+- Server error 406 is never shown to the user.
+- Debug/perf instrumentation stays a thin single-call seam; no counters or observers woven into production logic.
+- Persisted JSON: new fields get #[serde(default)]; keep a version field; old files must still load.
+- Commits: one plain subject line, no assistant trailers, no backup branches before history rewrites.
+- Process levels: trivial (UI-only) / normal (tests first) / risky (tg-core, read state, session: the owner reviews the diff).
