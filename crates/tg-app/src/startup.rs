@@ -40,7 +40,18 @@ pub fn detect(args: &[String]) -> Startup {
     } else {
         Mode::Real
     };
-    if mode == Mode::Real && !cfg!(test) {
+    if mode == Mode::Mock {
+        return Startup {
+            version: env!("CARGO_PKG_VERSION"),
+            mode,
+            session_path: PathBuf::from("<mock>"),
+            proxy_addr: "127.0.0.1:1443".to_owned(),
+            has_session: false,
+            has_proxy_url: false,
+            has_bridge_secret: false,
+        };
+    }
+    if !cfg!(test) {
         dotenvy::dotenv().ok();
     }
     let env_path = std::env::var("TG_SESSION_PATH").ok();
@@ -72,25 +83,26 @@ pub fn banner(startup: &Startup) -> String {
             "off"
         },
     );
+    let session = match startup.mode {
+        Mode::Mock => "mock",
+        Mode::Real if startup.has_session => "present",
+        Mode::Real => "absent",
+    };
+    let login = match startup.mode {
+        Mode::Mock => "mock",
+        Mode::Real if startup.has_session => "session",
+        Mode::Real => "phone-code-2fa",
+    };
     format!(
-        "tg-rs {} | mode={} | session={} ({}) | proxy={} | login={}",
+        "tg-rs {} | mode={} | session={} | proxy={} | login={}",
         startup.version,
         match startup.mode {
             Mode::Mock => "mock",
             Mode::Real => "real",
         },
-        startup.session_path.display(),
-        if startup.has_session {
-            "found"
-        } else {
-            "absent"
-        },
+        session,
         proxy,
-        if startup.has_session || startup.mode == Mode::Mock {
-            "session"
-        } else {
-            "phone-code-2fa"
-        },
+        login,
     )
 }
 
@@ -123,11 +135,21 @@ mod tests {
     }
 
     #[test]
+    fn mock_mode_does_not_expose_a_real_session_path() {
+        let args = vec!["tg-rs".to_owned(), "--mock".to_owned()];
+        let startup = detect(&args);
+
+        assert_eq!(startup.session_path, PathBuf::from("<mock>"));
+        assert!(!startup.has_session);
+        assert!(!banner(&startup).contains("C:/"));
+    }
+
+    #[test]
     fn banner_reports_mode_without_credentials() {
         let text = banner(&startup(Mode::Real));
         assert!(text.contains("mode=real"));
-        assert!(text.contains("session.sqlite"));
-        assert!(text.contains("(found)"));
+        assert!(text.contains("session=present"));
+        assert!(!text.contains("C:/tmp"));
         assert!(!text.to_lowercase().contains("api_hash"));
     }
 

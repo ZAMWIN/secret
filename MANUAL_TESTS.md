@@ -32,7 +32,7 @@ Record the build hash: `git rev-parse --short HEAD` → `______`.
 | 23 | Press Enter / Shift+Enter | Enter sends, Shift+Enter inserts newline; composer grows to ~160 px | Manual-pending | |
 | 24 | Press Up on an empty composer | Edits the last outgoing message; Esc cancels | Manual-pending | |
 | 25 | Reply, forward, edit, delete, copy | Reply banner jumps to target; Forward turns the next chat click into a forward with a cancel banner (Esc cancels); confirm delete applies to that message; clipboard copy shows `Copied` | Manual-pending | |
-| 26 | Click a photo preview, close with ✕ / outside click / Esc, then send a photo with caption | Full-screen viewer opens immediately on preview, upgrades to a bounded 1440 px image, preserves aspect ratio, closes by all three routes; upload progress works | Manual-pending | |
+| 26 | Click a photo preview, close with ✕ / outside click / Esc, then send a photo with caption while using another chat action | Full-screen viewer opens immediately on preview, upgrades to a bounded 1440 px image, preserves aspect ratio, closes by all three routes; upload shows a pending row without blocking other actions, then becomes sent or visibly failed | Manual-pending | |
 | 27 | Receive and view a static sticker | WebP transparency preserved; animated sticker shows placeholder | Manual-pending | |
 | 28 | Open the emoji picker | Categories insert glyphs; colour glyphs render via system font fallback | Manual-pending | |
 | 29 | Search in chat and globally | 300 ms debounce, Chats/Messages sections, jump+highlight | Manual-pending | |
@@ -79,6 +79,7 @@ Record the build hash: `git rev-parse --short HEAD` → `______`.
 | 65 | Edit a message from another client and receive it here | The bubble text updates and the footer shows an `edited` marker; unedited messages keep the plain clock | Manual-pending | |
 | 66 | Open a group and compare senders | Every author keeps one stable palette colour across chats instead of a shared blue | Manual-pending | |
 | 67 | Turn unread counters off in the settings panel | Sidebar badges and the title `(N)` disappear while chats stay reachable; turning them back on restores the counts | Manual-pending | |
+| 68 | With `TG_RS_PERF=1`, compare release startup with `TG_BRIDGE_NODELAY` unset and set to `1`; keep account, proxy and time window constant, run each 7–10 times, discard the first run | Record min/median/max for startup milestones and each dialog/history network-call duration; timing lines contain only static event labels and elapsed time | Manual-pending | |
 
 ## Baseline supplied by the owner (fill in the morning)
 

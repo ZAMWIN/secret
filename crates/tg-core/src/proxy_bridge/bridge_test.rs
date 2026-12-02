@@ -1,13 +1,45 @@
 //! End-to-end test of the bridge handshakes using in-process byte streams.
 
-use tokio::io::{duplex, AsyncReadExt as _, AsyncWriteExt as _, DuplexStream};
+use std::ffi::OsStr;
 
-use super::config::parse_secret;
+use tokio::{
+    io::{duplex, AsyncReadExt as _, AsyncWriteExt as _, DuplexStream},
+    net::{TcpListener, TcpStream},
+};
+
+use super::config::{parse_secret, parse_tcp_nodelay};
 use super::obfuscated::{CipherStream, TAG_INTERMEDIATE};
-use super::relay;
+use super::{relay, set_nodelay};
 
 const REQUEST: &[u8] = b"ping-from-grammers";
 const REPLY: &[u8] = b"pong-from-telegram";
+
+#[tokio::test]
+async fn nodelay_flag_configures_both_bridge_sockets() {
+    let (client, client_peer) = tcp_pair().await;
+    let (upstream, upstream_peer) = tcp_pair().await;
+    let enabled = parse_tcp_nodelay(Some(OsStr::new("1")));
+
+    set_nodelay(&client, enabled).expect("enable client TCP_NODELAY");
+    set_nodelay(&upstream, enabled).expect("enable upstream TCP_NODELAY");
+
+    assert!(client.nodelay().expect("read client TCP_NODELAY"));
+    assert!(upstream.nodelay().expect("read upstream TCP_NODELAY"));
+
+    drop((client, client_peer, upstream, upstream_peer));
+}
+
+async fn tcp_pair() -> (TcpStream, TcpStream) {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind local TCP pair");
+    let address = listener.local_addr().expect("read local address");
+    let client = TcpStream::connect(address)
+        .await
+        .expect("connect local TCP pair");
+    let (server, _) = listener.accept().await.expect("accept local TCP pair");
+    (client, server)
+}
 
 #[tokio::test]
 async fn bytes_flow_both_ways_through_socks5_and_obfuscated2() {

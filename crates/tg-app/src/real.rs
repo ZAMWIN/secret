@@ -165,6 +165,7 @@ impl RealTg {
     /// No mutation of Telegram state happens here; this is safe for the
     /// read-only verification pass.
     pub async fn connect(api_id: i32, api_hash: &str, session_path: &Path) -> Result<Self> {
+        let session_started = tg_core::perf::start();
         PROXY_BRIDGE
             .get_or_try_init(|| async {
                 if let Some(config) = tg_core::proxy_bridge::from_env()? {
@@ -178,6 +179,7 @@ impl RealTg {
                 .await
                 .context("open telegram session")?,
         );
+        tg_core::perf::record("session_ready", session_started);
         let client = auth.client();
         let self_id = if matches!(auth.current_step().await, Some(AuthStep::LoggedIn)) {
             Some(
@@ -531,10 +533,14 @@ fn translate(event: CoreLiveEvent, self_id: Option<PeerId>) -> Option<LiveEvent>
 
 impl TgClient for RealTg {
     async fn chats(&self) -> Result<Vec<Chat>> {
+        let dialogs_started = tg_core::perf::start();
         let mut iter = client::new_dialog_iter(&self.client);
         let mut chats = Vec::new();
-        for _ in 0..(DIALOG_CAP / DIALOG_PAGE) {
+        for page_index in 0..(DIALOG_CAP / DIALOG_PAGE) {
             let page = client::list_dialogs(&mut iter, DIALOG_PAGE).await?;
+            if page_index == 0 {
+                tg_core::perf::record("first_dialogs", dialogs_started);
+            }
             for info in page.dialogs {
                 self.remember(&info).await;
                 chats.push(map_chat(info));
@@ -543,6 +549,7 @@ impl TgClient for RealTg {
                 break;
             }
         }
+        tg_core::perf::record("dialogs_full", dialogs_started);
         self.start_updates().await;
         Ok(chats)
     }
@@ -853,6 +860,12 @@ impl TgClient for RealTg {
         )
         .await?
         .ok_or_else(|| anyhow!("the upload was cancelled"))?;
+        // The sent copy is not part of the history page, so remember it here or
+        // its preview could never be downloaded.
+        self.media_messages.lock().await.insert(
+            (chat_id, i64::from(sent.id())),
+            tg_core::tg::downloader::DownloadableMessage::from_message(sent.clone()),
+        );
         let info = client::message_info(&sent, i32::MAX);
         let self_id = *self.self_id.read().await;
         Ok(map_message(info, chat_id, self_id))

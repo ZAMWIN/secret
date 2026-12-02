@@ -11,6 +11,8 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use tokio::sync::broadcast;
+#[cfg(test)]
+use tokio::sync::{mpsc, Semaphore};
 
 use crate::client::{Acknowledgement, LiveEvent, TgClient};
 use crate::delta::{LoginStep, Profile};
@@ -27,6 +29,14 @@ struct MockData {
     flood: bool,
     #[cfg(test)]
     fail_dialogs: bool,
+    #[cfg(test)]
+    fail_uploads: bool,
+    #[cfg(test)]
+    upload_gate: Option<Arc<Semaphore>>,
+    #[cfg(test)]
+    upload_started: Option<mpsc::UnboundedSender<()>>,
+    #[cfg(test)]
+    media_requests: Vec<(ChatId, Vec<MsgId>)>,
 }
 
 /// Deterministic Telegram stand-in used by every app-layer test.
@@ -52,6 +62,14 @@ impl MockTg {
                 flood: false,
                 #[cfg(test)]
                 fail_dialogs: false,
+                #[cfg(test)]
+                fail_uploads: false,
+                #[cfg(test)]
+                upload_gate: None,
+                #[cfg(test)]
+                upload_started: None,
+                #[cfg(test)]
+                media_requests: Vec::new(),
             })),
             live,
         }
@@ -77,6 +95,26 @@ impl MockTg {
     #[cfg(test)]
     pub(crate) fn fail_dialogs(&self) {
         self.lock().fail_dialogs = true;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fail_uploads(&self) {
+        self.lock().fail_uploads = true;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn hold_uploads(&self) -> (Arc<Semaphore>, mpsc::UnboundedReceiver<()>) {
+        let gate = Arc::new(Semaphore::new(0));
+        let (started_tx, started_rx) = mpsc::unbounded_channel();
+        let mut data = self.lock();
+        data.upload_gate = Some(Arc::clone(&gate));
+        data.upload_started = Some(started_tx);
+        (gate, started_rx)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn media_requests(&self) -> Vec<(ChatId, Vec<MsgId>)> {
+        self.lock().media_requests.clone()
     }
 
     /// Simulate an incoming message from another user.
@@ -351,6 +389,8 @@ impl TgClient for MockTg {
         _chat_id: ChatId,
         _message_ids: Vec<MsgId>,
     ) -> anyhow::Result<()> {
+        #[cfg(test)]
+        self.lock().media_requests.push((_chat_id, _message_ids));
         Ok(())
     }
 
@@ -396,21 +436,29 @@ impl TgClient for MockTg {
         chat_id: ChatId,
         path: std::path::PathBuf,
     ) -> anyhow::Result<Message> {
+        #[cfg(test)]
+        let (upload_gate, fail_uploads) = {
+            let data = self.lock();
+            if let Some(started) = &data.upload_started {
+                let _ = started.send(());
+            }
+            (data.upload_gate.clone(), data.fail_uploads)
+        };
+        #[cfg(test)]
+        if let Some(gate) = upload_gate {
+            gate.acquire()
+                .await
+                .map_err(|_| anyhow::anyhow!("fixture upload gate was closed"))?
+                .forget();
+        }
+        #[cfg(test)]
+        anyhow::ensure!(!fail_uploads, "fixture upload failed");
+
         let name = path
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_else(|| "attachment".into());
-        let media = match path
-            .extension()
-            .and_then(|extension| extension.to_str())
-            .map(str::to_ascii_lowercase)
-            .as_deref()
-        {
-            Some("jpg" | "jpeg" | "png" | "webp") => MediaKind::Photo,
-            Some("gif") => MediaKind::Gif,
-            Some("mp4" | "mov" | "webm") => MediaKind::Video,
-            _ => MediaKind::File,
-        };
+        let media = MediaKind::from_path(&path);
         let mut sent = Message {
             id: 0,
             chat_id,
@@ -425,7 +473,7 @@ impl TgClient for MockTg {
             reply: None,
             media: Some(media),
             media_dimensions: None,
-            media_path: Some(path),
+            media_path: None,
             edited: false,
             random_id: 0,
         };

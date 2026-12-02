@@ -8,6 +8,7 @@
 #[path = "tg/text_send.rs"]
 pub mod text_send;
 
+pub mod perf;
 pub mod proxy_bridge;
 pub mod tg;
 pub mod utils;

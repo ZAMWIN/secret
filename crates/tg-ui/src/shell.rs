@@ -217,6 +217,13 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
         }
         Message::Delta(delta) => {
             let selected = app.state.selected;
+            let scroll_target = match &delta {
+                Delta::ScrollTo {
+                    chat_id,
+                    message_id,
+                } if Some(*chat_id) == selected => Some(*message_id),
+                _ => None,
+            };
             let reset_feed = matches!(&delta, Delta::Selected(id) if *id != selected);
             if matches!(&delta, Delta::Selected(id) if *id != selected) {
                 app.photo_viewer = None;
@@ -327,6 +334,8 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
                     request_visible_sidebar_avatars(app);
                 }
                 task
+            } else if let Some(message_id) = scroll_target {
+                feed::scroll_to_message(&app.state, message_id)
             } else {
                 if request_sidebar_avatars {
                     request_visible_sidebar_avatars(app);
@@ -1530,13 +1539,17 @@ pub fn run() -> iced::Result {
         }
         return Ok(());
     }
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn".into()),
-        )
-        .try_init();
     let args: Vec<String> = std::env::args().collect();
     let info = startup::detect(&args);
+    let perf_enabled = std::env::var_os("TG_RS_PERF").is_some_and(|value| value == "1");
+    let filter = if perf_enabled {
+        let configured = std::env::var("RUST_LOG").unwrap_or_else(|_| "warn".into());
+        tracing_subscriber::EnvFilter::try_new(format!("{configured},tg_rs::perf=info"))
+            .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn,tg_rs::perf=info"))
+    } else {
+        tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn".into())
+    };
+    let _ = tracing_subscriber::fmt().with_env_filter(filter).try_init();
     println!("{}", startup::banner(&info));
     let mode = info.mode;
     iced::application(new, update, view)

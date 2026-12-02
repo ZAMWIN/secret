@@ -63,7 +63,8 @@ pub struct MediaRef {
 pub struct DownloadableMessage(Message);
 
 impl DownloadableMessage {
-    pub(crate) fn from_message(message: Message) -> Self {
+    /// Wrap a grammers message so it can be downloaded later.
+    pub fn from_message(message: Message) -> Self {
         Self(message)
     }
 
@@ -181,10 +182,25 @@ pub fn cached_media_path(cache_dir: &Path, file_id: i64, kind: MediaKind) -> Opt
     cache::hit(&path).then_some(path)
 }
 
+/// True for thumbnail variants whose payload is a decodable raster image.
+///
+/// `PhotoPathSize` ("j") carries a vector outline, not a JPEG, so downloading
+/// it and handing the bytes to the image decoder always fails. `Empty` has no
+/// payload at all. Both must never be chosen as a feed preview.
+fn is_raster_thumb(size: &PhotoSize) -> bool {
+    matches!(
+        size,
+        PhotoSize::Size(_)
+            | PhotoSize::Cached(_)
+            | PhotoSize::Progressive(_)
+            | PhotoSize::Stripped(_)
+    )
+}
+
 /// Smallest photo size that can still be decoded and drawn in the feed.
 pub fn smallest_thumb(photo: &Photo) -> Option<PhotoSize> {
     let mut sizes = photo.thumbs();
-    sizes.retain(|size| size.size() > 0);
+    sizes.retain(|size| size.size() > 0 && is_raster_thumb(size));
     sizes.sort_by_key(|size| {
         let preferred = matches!(size.photo_type().as_str(), "m" | "s");
         (size.size(), !preferred)
@@ -271,7 +287,17 @@ pub async fn download_media_preview(
     }
 
     let source = download_from_media(client, &media, cache_dir).await?;
-    let decoded = pixels::load_media(source, MediaSize::Preview).await?;
+    let decoded = match pixels::load_media(source.clone(), MediaSize::Preview).await {
+        Ok(decoded) => decoded,
+        Err(error) => {
+            // A truncated or legacy-format cache entry must not poison every
+            // retry: drop it so the next attempt downloads the bytes again.
+            if let Err(remove) = tokio::fs::remove_file(&source).await {
+                tracing::debug!(path = ?source, %remove, "could not drop undecodable media");
+            }
+            return Err(error).context("decode media preview");
+        }
+    };
     let encoded = tokio::task::spawn_blocking(move || encode_preview(decoded.into_pixels()))
         .await
         .context("join media preview encoder")??;

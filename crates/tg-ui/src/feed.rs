@@ -60,6 +60,33 @@ pub(crate) fn latest() -> Task<UiMessage> {
     )
 }
 
+/// Bring an already-loaded message into view.
+///
+/// Row heights are renderer-measured, so the exact pixel offset is unknown to
+/// the application. The relative offset is a close approximation that puts the
+/// target near the viewport for the common "reply a few rows up" case; a page
+/// loaded around the target places it exactly at the bottom.
+pub(crate) fn scroll_to_message(state: &State, message_id: i64) -> Task<UiMessage> {
+    let messages = state.open_messages();
+    let Some(index) = messages.iter().position(|message| message.id == message_id) else {
+        return Task::none();
+    };
+    let last = messages.len().saturating_sub(1);
+    // `anchor_bottom` measures the offset from the bottom edge: 0 is newest.
+    let relative = if last == 0 {
+        0.0
+    } else {
+        (last - index) as f32 / last as f32
+    };
+    operation::snap_to(
+        SCROLL_ID,
+        operation::RelativeOffset {
+            x: None,
+            y: Some(relative.clamp(0.0, 1.0)),
+        },
+    )
+}
+
 /// Approximate rendered width for the bubble's shrink-to-fit calculation.
 pub fn measure_text(text: &str, scale: u16) -> u32 {
     let per_char = 7.0 * f32::from(scale) / 100.0;

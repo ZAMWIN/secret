@@ -89,6 +89,21 @@ impl MediaKind {
             Self::File => "File",
         }
     }
+
+    /// Guess the kind from a file extension; unknown files stay generic.
+    pub fn from_path(path: &std::path::Path) -> Self {
+        match path
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .map(str::to_ascii_lowercase)
+            .as_deref()
+        {
+            Some("jpg" | "jpeg" | "png" | "webp") => Self::Photo,
+            Some("gif") => Self::Gif,
+            Some("mp4" | "mov" | "webm") => Self::Video,
+            _ => Self::File,
+        }
+    }
 }
 
 /// Outgoing delivery state. `Read` follows `Sent` after the peer's read event.
@@ -292,6 +307,18 @@ mod tests {
             caption: String::new(),
         };
         assert_eq!(media.label(), "Photo");
+    }
+
+    #[test]
+    fn attachment_kind_follows_the_extension() {
+        use std::path::Path;
+
+        assert_eq!(MediaKind::from_path(Path::new("a.JPG")), MediaKind::Photo);
+        assert_eq!(MediaKind::from_path(Path::new("a.png")), MediaKind::Photo);
+        assert_eq!(MediaKind::from_path(Path::new("a.gif")), MediaKind::Gif);
+        assert_eq!(MediaKind::from_path(Path::new("a.mp4")), MediaKind::Video);
+        assert_eq!(MediaKind::from_path(Path::new("a.zip")), MediaKind::File);
+        assert_eq!(MediaKind::from_path(Path::new("README")), MediaKind::File);
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! Environment-driven configuration for the local proxy bridge.
 
-use std::net::SocketAddr;
+use std::{ffi::OsStr, net::SocketAddr};
 
 use anyhow::{Context as _, Result};
 
@@ -64,9 +64,19 @@ pub fn from_env() -> Result<Option<Config>> {
     }))
 }
 
+pub(super) fn tcp_nodelay_from_env() -> bool {
+    parse_tcp_nodelay(std::env::var_os("TG_BRIDGE_NODELAY").as_deref())
+}
+
+pub(super) fn parse_tcp_nodelay(value: Option<&OsStr>) -> bool {
+    value == Some(OsStr::new("1"))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::parse_secret;
+    use std::ffi::OsStr;
+
+    use super::{parse_secret, parse_tcp_nodelay};
 
     #[test]
     fn secret_prefix_is_stripped() {
@@ -80,5 +90,13 @@ mod tests {
     fn malformed_secret_is_rejected() {
         assert!(parse_secret("dd1234").is_err());
         assert!(parse_secret("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz").is_err());
+    }
+
+    #[test]
+    fn tcp_nodelay_requires_the_exact_one_flag() {
+        assert!(parse_tcp_nodelay(Some(OsStr::new("1"))));
+        assert!(!parse_tcp_nodelay(None));
+        assert!(!parse_tcp_nodelay(Some(OsStr::new("0"))));
+        assert!(!parse_tcp_nodelay(Some(OsStr::new("true"))));
     }
 }

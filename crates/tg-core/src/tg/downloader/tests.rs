@@ -45,6 +45,36 @@ fn size(kind: &str, bytes: i32) -> tl::enums::PhotoSize {
     })
 }
 
+/// `photoPathSize` carries a vector outline, not a JPEG payload.
+fn vector_path(bytes: usize) -> tl::enums::PhotoSize {
+    tl::enums::PhotoSize::PhotoPathSize(tl::types::PhotoPathSize {
+        r#type: "j".into(),
+        bytes: vec![0x2a; bytes],
+    })
+}
+
+#[test]
+fn vector_path_thumbnails_are_never_chosen() {
+    // "j" is the smallest entry, but its bytes are a vector outline rather
+    // than a decodable image, so the raster size must win.
+    let Media::Photo(photo) =
+        photo_with_sizes(1, vec![vector_path(24), size("m", 400), size("y", 9_000)])
+    else {
+        panic!("expected photo");
+    };
+    let thumb = smallest_thumb(&photo).expect("thumbnail");
+    assert_eq!(thumb.photo_type(), "m");
+    assert_eq!(thumb.size(), 400);
+}
+
+#[test]
+fn a_photo_with_only_a_vector_path_has_no_thumbnail() {
+    let Media::Photo(photo) = photo_with_sizes(1, vec![vector_path(24)]) else {
+        panic!("expected photo");
+    };
+    assert!(smallest_thumb(&photo).is_none());
+}
+
 #[test]
 fn smallest_usable_thumbnail_is_chosen() {
     let Media::Photo(photo) = photo_with_sizes(1, vec![size("y", 9_000), size("m", 400)]) else {

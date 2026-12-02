@@ -182,7 +182,10 @@ pub async fn list_dialogs(iter: &mut DialogIter, count: usize) -> Result<DialogP
     let mut exhausted = false;
 
     while result.len() < count {
-        match iter.next().await.context("fetch dialogs")? {
+        let started = crate::perf::start();
+        let next = iter.next().await;
+        crate::perf::record("dialog_iter_next", started);
+        match next.context("fetch dialogs")? {
             Some(dialog) => {
                 if let Some(info) = dialog_info(&dialog) {
                     result.push(info);
@@ -517,7 +520,13 @@ pub async fn get_history(
     let mut downloads = Vec::new();
     let mut sender_peers = HashMap::new();
 
-    while let Some(message) = messages.next().await.context("fetch history")? {
+    loop {
+        let started = crate::perf::start();
+        let next = messages.next().await;
+        crate::perf::record("history_iter_next", started);
+        let Some(message) = next.context("fetch history")? else {
+            break;
+        };
         if let Some(sender_id) = message
             .sender_id()
             .filter(|sender| sender.kind() == PeerKind::User)
@@ -526,7 +535,10 @@ pub async fn get_history(
             if let std::collections::hash_map::Entry::Vacant(entry) =
                 sender_peers.entry(sender_id.1)
             {
-                if let Ok(Some(reference)) = message.sender_ref().await {
+                let started = crate::perf::start();
+                let reference = message.sender_ref().await;
+                crate::perf::record("history_sender_ref", started);
+                if let Ok(Some(reference)) = reference {
                     entry.insert(reference);
                 }
             }
@@ -553,7 +565,10 @@ pub async fn get_history(
     missing.dedup();
     missing.truncate(MAX_REPLY_PREVIEWS);
     if !missing.is_empty() {
-        if let Ok(found) = client.get_messages_by_id(*peer, &missing).await {
+        let started = crate::perf::start();
+        let reply_messages = client.get_messages_by_id(*peer, &missing).await;
+        crate::perf::record("history_reply_preview_fetch", started);
+        if let Ok(found) = reply_messages {
             let previews: HashMap<i32, ReplyPreview> = found
                 .into_iter()
                 .flatten()

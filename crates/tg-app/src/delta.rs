@@ -94,6 +94,11 @@ pub enum Delta {
         ids: Vec<MsgId>,
     },
     Selected(Option<ChatId>),
+    /// Ask the feed to bring one already-loaded message into view.
+    ScrollTo {
+        chat_id: ChatId,
+        message_id: MsgId,
+    },
     /// Every message in this chat was seen, so its badge is cleared.
     ChatRead(ChatId),
     /// Cached attachments were deleted, so decoded paths are no longer valid.

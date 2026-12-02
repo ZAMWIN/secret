@@ -8,6 +8,7 @@
 //! match across modules would hide the priority guarantee this file proves.
 
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use rand::Rng;
@@ -17,6 +18,7 @@ use crate::action::UserAction;
 use crate::client::{Acknowledgement, LiveEvent, TgClient};
 use crate::delta::{Delta, LoginStep, Status};
 use crate::model::{AvatarTarget, ChatKind, DeleteScope, Message, Preview, RasterImage, SendState};
+use crate::reads::ReadQueue;
 use crate::state::State;
 
 /// Maximum history rows held in memory for one chat.
@@ -26,11 +28,25 @@ pub const DIALOG_CAP: usize = 1_000;
 
 /// Owns state; the only task allowed to mutate it.
 pub struct Worker<C: TgClient> {
-    client: C,
+    client: Arc<C>,
     state: State,
     actions: mpsc::UnboundedReceiver<UserAction>,
     live: broadcast::Receiver<LiveEvent>,
     out: mpsc::UnboundedSender<Delta>,
+    /// Coalesced read cursor requests, one in flight per chat.
+    reads: ReadQueue,
+    reads_done: mpsc::UnboundedReceiver<i64>,
+    reads_done_tx: mpsc::UnboundedSender<i64>,
+    /// Background attachment uploads; the worker loop stays responsive.
+    uploads: mpsc::UnboundedReceiver<UploadOutcome>,
+    uploads_tx: mpsc::UnboundedSender<UploadOutcome>,
+}
+
+/// Result of one background attachment upload.
+struct UploadOutcome {
+    chat: i64,
+    random_id: i64,
+    result: anyhow::Result<Message>,
 }
 
 impl<C: TgClient> Worker<C> {
@@ -41,12 +57,19 @@ impl<C: TgClient> Worker<C> {
         actions: mpsc::UnboundedReceiver<UserAction>,
         out: mpsc::UnboundedSender<Delta>,
     ) -> Self {
+        let (reads_done_tx, reads_done) = mpsc::unbounded_channel();
+        let (uploads_tx, uploads) = mpsc::unbounded_channel();
         Self {
-            client,
+            client: Arc::new(client),
             state: State::new(),
             actions,
             live,
             out,
+            reads: ReadQueue::default(),
+            reads_done,
+            reads_done_tx,
+            uploads,
+            uploads_tx,
         }
     }
 
@@ -64,6 +87,18 @@ impl<C: TgClient> Worker<C> {
                     Err(broadcast::error::RecvError::Lagged(_)) => continue,
                     Err(broadcast::error::RecvError::Closed) => break,
                 },
+                done = self.uploads.recv() => {
+                    if let Some(outcome) = done {
+                        self.finish_upload(outcome).await;
+                    }
+                }
+                done = self.reads_done.recv() => {
+                    if let Some(chat) = done {
+                        if let Some(id) = self.reads.finished(chat) {
+                            self.spawn_read(chat, id);
+                        }
+                    }
+                }
             }
         }
     }
@@ -131,13 +166,7 @@ impl<C: TgClient> Worker<C> {
                     Err(error) => self.apply(Delta::Toast(format!("Edit failed: {error}"))),
                 }
             }
-            UserAction::Attach { chat, path } => match self.client.send_file(chat, path).await {
-                Ok(message) => {
-                    self.apply(Delta::MessageUpsert(message));
-                    self.apply(Delta::Toast("Attachment sent".into()));
-                }
-                Err(error) => self.apply(Delta::Toast(format!("Attachment failed: {error}"))),
-            },
+            UserAction::Attach { chat, path } => self.attach(chat, path),
             UserAction::Delete { chat, id, revoke } => {
                 if id <= 0
                     || !self
@@ -326,10 +355,12 @@ impl<C: TgClient> Worker<C> {
     }
 
     async fn bootstrap(&mut self) {
+        let bootstrap_started = tg_core::perf::start();
         self.apply(Delta::Loading(true));
         let chats = match self.client.chats().await {
             Ok(chats) => chats,
             Err(error) => {
+                tg_core::perf::record("bootstrap_total", bootstrap_started);
                 let reason = format!("Load dialogs: {error:#}");
                 self.apply(Delta::Status(Status::Error(reason.clone())));
                 self.apply(Delta::Login(LoginStep::Failed(reason)));
@@ -345,18 +376,29 @@ impl<C: TgClient> Worker<C> {
         }
         let first = self.state.chats.first().map(|chat| chat.id);
         if let Some(id) = first {
-            self.select_chat(id).await;
+            self.select_chat_with_timing(id, bootstrap_started).await;
         }
         self.apply(Delta::Login(LoginStep::LoggedIn));
         self.apply(Delta::Loading(false));
+        tg_core::perf::record("bootstrap_total", bootstrap_started);
     }
 
     async fn select_chat(&mut self, id: i64) {
+        self.select_chat_with_timing(id, None).await;
+    }
+
+    async fn select_chat_with_timing(
+        &mut self,
+        id: i64,
+        first_history_started: Option<std::time::Instant>,
+    ) {
         self.apply(Delta::Selected(Some(id)));
         self.apply(Delta::Typing(None));
         self.apply(Delta::Reply(None));
         self.apply(Delta::Editing(None));
-        match self.client.history(id, i64::MAX, HISTORY_CAP).await {
+        let history = self.client.history(id, i64::MAX, HISTORY_CAP).await;
+        tg_core::perf::record("first_history", first_history_started);
+        match history {
             Ok(messages) => {
                 let newest = messages.last().map(|message| message.id);
                 let kind = self
@@ -411,10 +453,22 @@ impl<C: TgClient> Worker<C> {
         if self.state.selected != Some(chat) {
             self.apply(Delta::Selected(Some(chat)));
         }
-        if id <= 0 || loaded {
+        if id <= 0 {
             if self.state.messages.get(&chat).is_none_or(Vec::is_empty) {
                 self.select_chat(chat).await;
             }
+            return;
+        }
+        if loaded {
+            if self.state.messages.get(&chat).is_none_or(Vec::is_empty) {
+                self.select_chat(chat).await;
+            }
+            // The reply target is already in the open page; the UI only has
+            // to bring it into view instead of reloading the conversation.
+            self.apply(Delta::ScrollTo {
+                chat_id: chat,
+                message_id: id,
+            });
             return;
         }
         let offset = id.saturating_add(1);
@@ -441,6 +495,10 @@ impl<C: TgClient> Worker<C> {
                     chat_id: chat,
                     messages,
                     prepend: false,
+                });
+                self.apply(Delta::ScrollTo {
+                    chat_id: chat,
+                    message_id: id,
                 });
                 self.request_media(chat, media_ids).await;
                 self.request_avatars(avatar_targets).await;
@@ -546,6 +604,88 @@ impl<C: TgClient> Worker<C> {
         }
     }
 
+    /// Publish a placeholder row and upload in the background.
+    ///
+    /// A large photo or video must never stall the biased select loop: actions
+    /// and live events keep flowing while the upload runs.
+    fn attach(&mut self, chat: i64, path: PathBuf) {
+        let random_id = rand::thread_rng().gen_range(1..i64::MAX);
+        let name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "Attachment".into());
+        let placeholder = Message {
+            id: -random_id,
+            chat_id: chat,
+            sender_id: 1,
+            sender_name: "Me".into(),
+            sender_color: 0x5288c1,
+            text: name,
+            rich_text: None,
+            date: now(),
+            outgoing: true,
+            state: SendState::Sending,
+            reply: None,
+            media: Some(crate::model::MediaKind::from_path(&path)),
+            media_dimensions: None,
+            media_path: None,
+            edited: false,
+            random_id,
+        };
+        self.apply(Delta::MessageUpsert(placeholder));
+        let client = Arc::clone(&self.client);
+        let out = self.uploads_tx.clone();
+        tokio::spawn(async move {
+            let result = client.send_file(chat, path).await;
+            let _ = out.send(UploadOutcome {
+                chat,
+                random_id,
+                result,
+            });
+        });
+    }
+
+    async fn finish_upload(&mut self, outcome: UploadOutcome) {
+        match outcome.result {
+            Ok(mut message) => {
+                message.random_id = outcome.random_id;
+                message.state = SendState::Sent;
+                let chat = message.chat_id;
+                let id = message.id;
+                let needs_preview = message.media.is_some() && message.media_path.is_none();
+                self.apply(Delta::MessageUpsert(message));
+                self.apply(Delta::Toast("Attachment sent".into()));
+                if needs_preview && self.state.selected == Some(chat) {
+                    self.request_media(chat, vec![id]).await;
+                }
+            }
+            Err(error) => {
+                let failed = self.state.messages.get(&outcome.chat).and_then(|feed| {
+                    feed.iter()
+                        .find(|row| row.random_id == outcome.random_id)
+                        .cloned()
+                });
+                if let Some(mut failed) = failed {
+                    failed.state = SendState::Failed;
+                    self.apply(Delta::MessageUpsert(failed));
+                }
+                self.apply(Delta::Toast(format!("Attachment failed: {error}")));
+            }
+        }
+    }
+
+    /// Advance the read cursor without blocking the worker loop.
+    fn spawn_read(&self, chat: i64, id: i64) {
+        let client = Arc::clone(&self.client);
+        let done = self.reads_done_tx.clone();
+        tokio::spawn(async move {
+            if let Err(error) = client.read(chat, id).await {
+                tracing::warn!(chat_id = chat, message_id = id, %error, "could not mark the chat as read");
+            }
+            let _ = done.send(chat);
+        });
+    }
+
     async fn live_event(&mut self, event: LiveEvent) {
         match event {
             LiveEvent::Disconnected(error) => self.apply(Delta::Status(Status::Error(error))),
@@ -565,6 +705,12 @@ impl<C: TgClient> Worker<C> {
                         AvatarTarget::Chat(_) => false,
                     });
                 self.apply(Delta::MessageUpsert(message.clone()));
+                if self.state.selected == Some(chat)
+                    && message.media.is_some()
+                    && message.media_path.is_none()
+                {
+                    self.request_media(chat, vec![message.id]).await;
+                }
                 if let Some(mut found) = self.state.chats.iter().find(|c| c.id == chat).cloned() {
                     found.preview = Preview::Text(message.text);
                     found.date = message.date;
@@ -880,12 +1026,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn attaching_a_file_publishes_the_sent_message() {
+    async fn attaching_a_file_replaces_the_placeholder_after_upload() {
         let mock = MockTg::new();
         let live = mock.subscribe();
         let (_action_tx, action_rx) = mpsc::unbounded_channel();
         let (delta_tx, _delta_rx) = mpsc::unbounded_channel();
-        let mut worker = Worker::new(mock, live, action_rx, delta_tx);
+        let mut worker = Worker::new(mock.clone(), live, action_rx, delta_tx);
         worker.state.apply(Delta::Selected(Some(10)));
 
         worker
@@ -895,11 +1041,145 @@ mod tests {
             })
             .await;
 
+        let placeholder = worker
+            .state
+            .messages
+            .get(&10)
+            .and_then(|feed| feed.first())
+            .expect("pending attachment");
+        assert!(placeholder.id < 0);
+        assert_eq!(placeholder.state, SendState::Sending);
+        let random_id = placeholder.random_id;
+
+        let outcome =
+            tokio::time::timeout(std::time::Duration::from_secs(2), worker.uploads.recv())
+                .await
+                .expect("mock upload completes")
+                .expect("upload outcome is sent");
+        worker.finish_upload(outcome).await;
+
         let feed = worker.state.messages.get(&10).expect("sent attachment");
         assert_eq!(feed.len(), 1);
+        assert!(feed[0].id > 0);
+        assert_eq!(feed[0].random_id, random_id);
+        assert_eq!(feed[0].state, SendState::Sent);
         assert_eq!(feed[0].media, Some(crate::model::MediaKind::Photo));
         assert_eq!(feed[0].text, "photo.jpg");
         assert!(feed[0].outgoing);
+        assert_eq!(mock.media_requests(), vec![(10, vec![feed[0].id])]);
+    }
+
+    #[tokio::test]
+    async fn worker_processes_actions_while_an_attachment_upload_is_blocked() {
+        let mock = MockTg::new();
+        let (gate, mut started) = mock.hold_uploads();
+        let (action_tx, action_rx) = mpsc::unbounded_channel();
+        let (delta_tx, mut delta_rx) = mpsc::unbounded_channel();
+        let mut worker = Worker::new(mock.clone(), mock.subscribe(), action_rx, delta_tx);
+        let worker_task = tokio::spawn(async move { worker.run().await });
+
+        action_tx
+            .send(UserAction::Attach {
+                chat: 10,
+                path: std::path::PathBuf::from("photo.jpg"),
+            })
+            .expect("attachment action queued");
+        let pending = tokio::time::timeout(std::time::Duration::from_secs(2), delta_rx.recv())
+            .await
+            .expect("placeholder is published")
+            .expect("placeholder delta");
+        let Delta::MessageUpsert(ref placeholder) = pending else {
+            panic!("attachment starts by publishing a placeholder");
+        };
+        assert!(placeholder.id < 0);
+        assert_eq!(placeholder.state, SendState::Sending);
+        let random_id = placeholder.random_id;
+        started
+            .recv()
+            .await
+            .expect("mock upload started and is waiting on its gate");
+
+        action_tx
+            .send(UserAction::ToggleEmoji)
+            .expect("second action queued during upload");
+        let during_upload =
+            tokio::time::timeout(std::time::Duration::from_secs(2), delta_rx.recv())
+                .await
+                .expect("worker remains responsive during upload")
+                .expect("worker emits the second action");
+        assert_eq!(during_upload, Delta::EmojiToggle);
+
+        gate.add_permits(1);
+        let mut visible = State::new();
+        visible.apply(pending);
+        visible.apply(during_upload);
+        loop {
+            let delta = tokio::time::timeout(std::time::Duration::from_secs(2), delta_rx.recv())
+                .await
+                .expect("upload result is processed")
+                .expect("worker emits upload result");
+            let completed = matches!(
+                &delta,
+                Delta::MessageUpsert(message)
+                    if message.id > 0 && message.random_id == random_id
+            );
+            visible.apply(delta);
+            if completed {
+                break;
+            }
+        }
+        let feed = visible.messages.get(&10).expect("visible attachment");
+        assert_eq!(feed.len(), 1, "the sent message replaces its placeholder");
+        assert!(feed[0].id > 0);
+        assert_eq!(feed[0].state, SendState::Sent);
+
+        drop(action_tx);
+        worker_task
+            .await
+            .expect("worker exits after its action channel closes");
+    }
+
+    #[tokio::test]
+    async fn failed_attachment_marks_its_placeholder_failed() {
+        let mock = MockTg::new();
+        mock.fail_uploads();
+        let live = mock.subscribe();
+        let (_action_tx, action_rx) = mpsc::unbounded_channel();
+        let (delta_tx, _delta_rx) = mpsc::unbounded_channel();
+        let mut worker = Worker::new(mock, live, action_rx, delta_tx);
+
+        worker
+            .handle(UserAction::Attach {
+                chat: 10,
+                path: std::path::PathBuf::from("photo.jpg"),
+            })
+            .await;
+        let outcome =
+            tokio::time::timeout(std::time::Duration::from_secs(2), worker.uploads.recv())
+                .await
+                .expect("failed upload completes")
+                .expect("failure outcome is sent");
+        worker.finish_upload(outcome).await;
+
+        let feed = worker.state.messages.get(&10).expect("failed attachment");
+        assert_eq!(feed.len(), 1);
+        assert_eq!(feed[0].state, SendState::Failed);
+    }
+
+    #[tokio::test]
+    async fn incoming_media_in_the_open_chat_requests_its_preview() {
+        let mock = MockTg::new();
+        let live = mock.subscribe();
+        let (_action_tx, action_rx) = mpsc::unbounded_channel();
+        let (delta_tx, _delta_rx) = mpsc::unbounded_channel();
+        let mut worker = Worker::new(mock.clone(), live, action_rx, delta_tx);
+        worker.state.apply(Delta::Selected(Some(10)));
+        let mut incoming = message(900, 10, 2, false);
+        incoming.media = Some(crate::model::MediaKind::Photo);
+
+        worker.live_event(LiveEvent::NewMessage(incoming)).await;
+
+        assert_eq!(mock.media_requests(), vec![(10, vec![900])]);
     }
 
     #[tokio::test]
@@ -916,6 +1196,38 @@ mod tests {
         let feed = worker.state.messages.get(&10).expect("jumped page");
         assert_eq!(feed.last().map(|message| message.id), Some(5));
         assert!(feed.iter().all(|message| message.id <= 5));
+    }
+
+    #[tokio::test]
+    async fn jumping_to_an_already_loaded_message_requests_a_scroll() {
+        let mock = MockTg::new();
+        let live = mock.subscribe();
+        let (_action_tx, action_rx) = mpsc::unbounded_channel();
+        let (delta_tx, mut delta_rx) = mpsc::unbounded_channel();
+        let mut worker = Worker::new(mock, live, action_rx, delta_tx);
+
+        worker.handle(UserAction::SelectChat(10)).await;
+        while delta_rx.try_recv().is_ok() {}
+
+        worker.handle(UserAction::JumpTo { chat: 10, id: 5 }).await;
+
+        let mut scrolled = false;
+        while let Ok(delta) = delta_rx.try_recv() {
+            if delta
+                == (Delta::ScrollTo {
+                    chat_id: 10,
+                    message_id: 5,
+                })
+            {
+                scrolled = true;
+            }
+        }
+        assert!(scrolled, "a loaded reply target must still be revealed");
+        assert_eq!(
+            worker.state.messages.get(&10).map(Vec::len),
+            Some(8),
+            "a loaded jump must not reload the conversation"
+        );
     }
 
     #[test]

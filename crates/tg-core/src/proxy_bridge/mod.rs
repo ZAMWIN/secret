@@ -33,11 +33,11 @@ pub async fn spawn(config: Config) -> Result<JoinHandle<()>> {
     let listener = TcpListener::bind(config.listen)
         .await
         .with_context(|| format!("bind SOCKS5 listener {}", config.listen))?;
-    Ok(spawn_on(listener, config))
+    Ok(spawn_on(listener, config, config::tcp_nodelay_from_env()))
 }
 
 /// Serve an already-bound listener.
-fn spawn_on(listener: TcpListener, config: Config) -> JoinHandle<()> {
+fn spawn_on(listener: TcpListener, config: Config, tcp_nodelay: bool) -> JoinHandle<()> {
     let config = Arc::new(config);
 
     tokio::spawn(async move {
@@ -47,7 +47,9 @@ fn spawn_on(listener: TcpListener, config: Config) -> JoinHandle<()> {
                 result = listener.accept() => match result {
                     Ok((stream, _)) => {
                         let config = Arc::clone(&config);
-                        connections.spawn(async move { handle(stream, config).await });
+                        connections.spawn(async move {
+                            handle(stream, config, tcp_nodelay).await
+                        });
                     }
                     Err(err) => {
                         tracing::debug!(error = %err, "SOCKS5 accept failed");
@@ -65,13 +67,23 @@ fn spawn_on(listener: TcpListener, config: Config) -> JoinHandle<()> {
 }
 
 /// Serve one SOCKS5 connection: handshake upstream, then pipe both directions.
-async fn handle(stream: TcpStream, config: Arc<Config>) -> Result<()> {
+async fn handle(stream: TcpStream, config: Arc<Config>, tcp_nodelay: bool) -> Result<()> {
+    set_nodelay(&stream, tcp_nodelay).context("set TCP_NODELAY on bridge client")?;
     relay(stream, &config.secret, || async {
-        TcpStream::connect(config.upstream)
+        let upstream = TcpStream::connect(config.upstream)
             .await
-            .with_context(|| format!("connect MTProxy {}", config.upstream))
+            .with_context(|| format!("connect MTProxy {}", config.upstream))?;
+        set_nodelay(&upstream, tcp_nodelay).context("set TCP_NODELAY on bridge upstream")?;
+        Ok(upstream)
     })
     .await
+}
+
+fn set_nodelay(stream: &TcpStream, enabled: bool) -> std::io::Result<()> {
+    if enabled {
+        stream.set_nodelay(true)?;
+    }
+    Ok(())
 }
 
 async fn relay<Client, Upstream, Connect>(
