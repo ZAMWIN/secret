@@ -134,6 +134,12 @@ pub trait TgClient: Send + Sync + 'static {
         archive: bool,
     ) -> impl Future<Output = anyhow::Result<()>> + Send;
     fn search(&self, query: String) -> impl Future<Output = anyhow::Result<Vec<SearchHit>>> + Send;
+    /// Search inside one chat's history.
+    fn search_in_chat(
+        &self,
+        chat: ChatId,
+        query: String,
+    ) -> impl Future<Output = anyhow::Result<Vec<SearchHit>>> + Send;
     fn profile(&self, chat_id: ChatId) -> impl Future<Output = anyhow::Result<Profile>> + Send;
     /// Delete cached attachments and avatars, returning the number of files.
     fn clear_cache(&self) -> impl Future<Output = anyhow::Result<usize>> + Send;

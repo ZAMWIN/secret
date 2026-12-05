@@ -609,6 +609,30 @@ impl TgClient for MockTg {
         Ok(hits)
     }
 
+    async fn search_in_chat(
+        &self,
+        chat_id: ChatId,
+        query: String,
+    ) -> anyhow::Result<Vec<SearchHit>> {
+        let needle = query.to_lowercase();
+        Ok(self
+            .lock()
+            .messages
+            .get(&chat_id)
+            .map(|feed| {
+                feed.iter()
+                    .filter(|message| message.text.to_lowercase().contains(&needle))
+                    .map(|message| SearchHit {
+                        chat_id,
+                        message_id: Some(message.id),
+                        title: message.sender_name.clone(),
+                        snippet: message.text.clone(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default())
+    }
+
     async fn profile(&self, chat_id: ChatId) -> anyhow::Result<Profile> {
         let chat = self.lock().chats.iter().find(|c| c.id == chat_id).cloned();
         Ok(chat

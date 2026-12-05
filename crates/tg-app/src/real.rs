@@ -989,6 +989,25 @@ impl TgClient for RealTg {
         Ok(hits)
     }
 
+    async fn search_in_chat(&self, chat_id: ChatId, query: String) -> Result<Vec<SearchHit>> {
+        let peer = self.peer(chat_id).await?;
+        let (messages, _) = tg_core::tg::search::ChatCursor::new(&self.client, peer, &query)
+            .page()
+            .await?;
+        Ok(messages
+            .into_iter()
+            .map(|message| SearchHit {
+                chat_id,
+                message_id: Some(i64::from(message.id)),
+                title: message
+                    .sender_name
+                    .filter(|name| !name.trim().is_empty())
+                    .unwrap_or_else(|| "Message".into()),
+                snippet: message.text,
+            })
+            .collect())
+    }
+
     async fn profile(&self, chat_id: ChatId) -> Result<Profile> {
         let peer = self.peer(chat_id).await?;
         let info = tg_core::tg::profile::get(&self.client, peer).await?;

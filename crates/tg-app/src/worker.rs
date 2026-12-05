@@ -133,10 +133,22 @@ impl<C: TgClient> Worker<C> {
             UserAction::SelectFolder(id) => self.apply(Delta::ActiveFolder(id)),
             UserAction::SetQuery(query) => {
                 self.state.apply(Delta::Query(query.clone()));
-                match self.client.search(query).await {
-                    Ok(hits) => self.apply(Delta::Search(hits)),
-                    Err(error) => self.apply(Delta::Toast(format!("Search failed: {error}"))),
+                let mut hits = match self.client.search(query.clone()).await {
+                    Ok(hits) => hits,
+                    Err(error) => {
+                        self.apply(Delta::Toast(format!("Search failed: {error}")));
+                        Vec::new()
+                    }
+                };
+                if let Some(chat) = self.state.selected {
+                    match self.client.search_in_chat(chat, query).await {
+                        Ok(local) => hits = crate::search::merge(local, hits),
+                        Err(error) => {
+                            self.apply(Delta::Toast(format!("Chat search failed: {error}")))
+                        }
+                    }
                 }
+                self.apply(Delta::Search(hits));
             }
             UserAction::Send {
                 chat,
@@ -1246,6 +1258,29 @@ mod tests {
             Some(8),
             "a loaded jump must not reload the conversation"
         );
+    }
+
+    #[tokio::test]
+    async fn search_includes_hits_from_the_open_chat() {
+        let mock = MockTg::new();
+        let live = mock.subscribe();
+        let (_actions, action_rx) = mpsc::unbounded_channel();
+        let (delta_tx, mut deltas) = mpsc::unbounded_channel();
+        let mut worker = Worker::new(mock.clone(), live, action_rx, delta_tx);
+        worker.handle(UserAction::SelectChat(10)).await;
+        while deltas.try_recv().is_ok() {}
+
+        worker.handle(UserAction::SetQuery("message".into())).await;
+
+        let mut hits = Vec::new();
+        while let Ok(delta) = deltas.try_recv() {
+            if let Delta::Search(found) = delta {
+                hits = found;
+            }
+        }
+        assert!(hits
+            .iter()
+            .any(|hit| hit.chat_id == 10 && hit.message_id.is_some()));
     }
 
     #[tokio::test]
