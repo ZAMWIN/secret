@@ -10,7 +10,8 @@ use std::sync::Arc;
 
 use crate::delta::{LoginStep, Profile};
 use crate::model::{
-    AvatarTarget, Chat, ChatId, DeleteScope, Folder, Message, MsgId, RasterImage, SearchHit,
+    AvatarTarget, Chat, ChatId, DeleteScope, Folder, Message, MsgId, RasterImage, Reaction,
+    SearchHit,
 };
 
 /// Result of accepting an optimistic send.
@@ -66,6 +67,12 @@ pub enum LiveEvent {
     Read {
         chat_id: ChatId,
         id: MsgId,
+    },
+    /// Reactions changed on one message.
+    Reactions {
+        chat_id: ChatId,
+        message_id: MsgId,
+        reactions: Vec<Reaction>,
     },
     Presence {
         chat_id: ChatId,
@@ -127,6 +134,13 @@ pub trait TgClient: Send + Sync + 'static {
         to: ChatId,
     ) -> impl Future<Output = anyhow::Result<Vec<Message>>> + Send;
     fn read(&self, chat_id: ChatId, id: MsgId) -> impl Future<Output = anyhow::Result<()>> + Send;
+    /// Set the account's emoji reaction on one message.
+    fn react(
+        &self,
+        chat_id: ChatId,
+        id: MsgId,
+        emoji: String,
+    ) -> impl Future<Output = anyhow::Result<()>> + Send;
     fn pin(&self, chat_id: ChatId, pin: bool) -> impl Future<Output = anyhow::Result<()>> + Send;
     fn archive(
         &self,

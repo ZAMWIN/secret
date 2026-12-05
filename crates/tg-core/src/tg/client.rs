@@ -136,10 +136,23 @@ pub struct MessageInfo {
     pub is_read: bool,
     /// `true` when the message was edited after it was sent.
     pub edited: bool,
+    /// Emoji reactions with their counters.
+    pub reactions: Vec<ReactionInfo>,
     /// Downloadable photo or sticker attached to this message, if any.
     pub media: Option<MediaRef>,
     /// Cached copy of the attachment, or `None` until it is downloaded.
     pub media_path: Option<PathBuf>,
+}
+
+/// One emoji reaction and how many people chose it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReactionInfo {
+    /// The emoji itself.
+    pub emoji: String,
+    /// Number of accounts that reacted with it.
+    pub count: i32,
+    /// Whether the logged-in account reacted with it.
+    pub chosen: bool,
 }
 
 /// Sender and text of a replied-to message fetched outside the current page.
@@ -625,6 +638,7 @@ pub fn message_info(message: &Message, read_outbox_max_id: i32) -> MessageInfo {
         reply_to: message.reply_to_message_id(),
         is_read: message_is_read(message, read_outbox_max_id),
         edited: message.edit_date().is_some(),
+        reactions: message_reactions(message),
     })
 }
 
@@ -662,6 +676,38 @@ fn message_entities(message: &Message) -> &[tl::enums::MessageEntity] {
     }
 }
 
+/// Emoji reactions carried by a raw message.
+fn message_reactions(message: &Message) -> Vec<ReactionInfo> {
+    match &message.raw {
+        tl::enums::Message::Message(raw) => raw
+            .reactions
+            .as_ref()
+            .map(reactions_from)
+            .unwrap_or_default(),
+        _ => Vec::new(),
+    }
+}
+
+/// Convert a TL reactions block into plain counters, skipping unsupported kinds.
+pub fn reactions_from(reactions: &tl::enums::MessageReactions) -> Vec<ReactionInfo> {
+    let tl::enums::MessageReactions::Reactions(block) = reactions;
+    block
+        .results
+        .iter()
+        .filter_map(|result| {
+            let tl::enums::ReactionCount::Count(row) = result;
+            let tl::enums::Reaction::Emoji(emoji) = &row.reaction else {
+                return None;
+            };
+            Some(ReactionInfo {
+                emoji: emoji.emoticon.clone(),
+                count: row.count,
+                chosen: row.chosen_order.is_some(),
+            })
+        })
+        .collect()
+}
+
 /// Inputs needed to build one message snapshot.
 struct SnapshotParts<'a> {
     text: String,
@@ -676,6 +722,7 @@ struct SnapshotParts<'a> {
     reply_to: Option<i32>,
     is_read: bool,
     edited: bool,
+    reactions: Vec<ReactionInfo>,
 }
 
 /// Build the display snapshot, applying both ports at the protocol boundary.
@@ -693,6 +740,7 @@ fn message_snapshot(parts: SnapshotParts<'_>) -> MessageInfo {
         reply_to,
         is_read,
         edited,
+        reactions,
     } = parts;
     let media_path = media.as_ref().and_then(|reference| {
         downloader::media_cache_dir()
@@ -712,6 +760,7 @@ fn message_snapshot(parts: SnapshotParts<'_>) -> MessageInfo {
         failed: false,
         is_read,
         edited,
+        reactions,
         media,
         media_path,
     }
@@ -737,6 +786,7 @@ pub fn optimistic_message(text: &str, random_id: i64) -> MessageInfo {
         failed: false,
         is_read: false,
         edited: false,
+        reactions: Vec::new(),
         media: None,
         media_path: None,
     }
@@ -971,10 +1021,55 @@ mod tests {
             reply_to: None,
             is_read: true,
             edited: false,
+            reactions: Vec::new(),
         });
         assert_eq!(snapshot.text, "bold text");
         assert_eq!(snapshot.rich_text, "**bold** text");
         assert_eq!(snapshot.id, 7);
+    }
+
+    #[test]
+    fn reactions_keep_emoji_counts_and_the_chosen_flag() {
+        let reactions = tl::enums::MessageReactions::Reactions(tl::types::MessageReactions {
+            min: false,
+            can_see_list: false,
+            reactions_as_tags: false,
+            results: vec![
+                tl::types::ReactionCount {
+                    chosen_order: Some(1),
+                    reaction: tl::types::ReactionEmoji {
+                        emoticon: "👍".into(),
+                    }
+                    .into(),
+                    count: 3,
+                }
+                .into(),
+                tl::types::ReactionCount {
+                    chosen_order: None,
+                    reaction: tl::types::ReactionEmoji {
+                        emoticon: "❤️".into(),
+                    }
+                    .into(),
+                    count: 1,
+                }
+                .into(),
+            ],
+            recent_reactions: None,
+            top_reactors: None,
+        });
+
+        let parsed = super::reactions_from(&reactions);
+
+        assert_eq!(
+            parsed[0],
+            super::ReactionInfo {
+                emoji: "👍".into(),
+                count: 3,
+                chosen: true
+            }
+        );
+        assert_eq!(parsed[1].count, 1);
+        assert!(!parsed[1].chosen);
     }
 
     #[test]
@@ -992,6 +1087,7 @@ mod tests {
             reply_to: None,
             is_read: true,
             edited: true,
+            reactions: Vec::new(),
         });
         assert!(snapshot.edited);
     }

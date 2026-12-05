@@ -191,6 +191,19 @@ impl State {
                     }
                 }
             }
+            Delta::Reactions {
+                chat_id,
+                message_id,
+                reactions,
+            } => {
+                if let Some(message) = self
+                    .messages
+                    .get_mut(&chat_id)
+                    .and_then(|feed| feed.iter_mut().find(|row| row.id == message_id))
+                {
+                    message.reactions = reactions;
+                }
+            }
             Delta::Selected(id) => self.selected = id,
             Delta::ChatRead(chat) => {
                 if let Some(found) = self.chats.iter_mut().find(|row| row.id == chat) {
@@ -471,6 +484,7 @@ mod tests {
             media_dimensions: None,
             media_path: None,
             edited: false,
+            reactions: Vec::new(),
             random_id,
         }
     }

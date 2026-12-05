@@ -27,7 +27,7 @@ use crate::client::{Acknowledgement, LiveEvent, TgClient};
 use crate::delta::{LoginStep, Profile};
 use crate::model::{
     initials, Chat, ChatId, ChatKind, DeleteScope, Folder, MediaKind, Message, MsgId, Preview,
-    RasterImage, Reply, SearchHit, SendState,
+    RasterImage, Reaction, Reply, SearchHit, SendState,
 };
 
 /// How many dialogs to load per page and hold in memory.
@@ -454,6 +454,7 @@ fn map_message(info: CoreMessage, chat: ChatId, self_id: Option<PeerId>) -> Mess
         media_dimensions,
         media_path: info.media_path,
         edited: info.edited,
+        reactions: info.reactions.into_iter().map(Reaction::from).collect(),
         random_id: info.random_id,
     }
 }
@@ -527,6 +528,15 @@ fn translate(event: CoreLiveEvent, self_id: Option<PeerId>) -> Option<LiveEvent>
         CoreLiveEvent::OutboxRead { peer, max_id } => Some(LiveEvent::Read {
             chat_id: id_of(peer),
             id: i64::from(max_id),
+        }),
+        CoreLiveEvent::Reactions {
+            peer,
+            message_id,
+            reactions,
+        } => Some(LiveEvent::Reactions {
+            chat_id: id_of(peer),
+            message_id: i64::from(message_id),
+            reactions: reactions.into_iter().map(Reaction::from).collect(),
         }),
         CoreLiveEvent::Typing { peer, .. } => Some(LiveEvent::Typing {
             chat_id: id_of(peer),
@@ -954,6 +964,12 @@ impl TgClient for RealTg {
         tg_core::tg::actions::mark_as_read_up_to(&self.client, &peer, id).await
     }
 
+    async fn react(&self, chat_id: ChatId, id: MsgId, emoji: String) -> Result<()> {
+        self.guard_write()?;
+        let peer = self.peer(chat_id).await?;
+        tg_core::tg::actions::send_reaction(&self.client, peer, i32::try_from(id)?, &emoji).await
+    }
+
     async fn pin(&self, chat_id: ChatId, pin: bool) -> Result<()> {
         self.guard_write()?;
         let peer = self.peer(chat_id).await?;
@@ -1091,6 +1107,7 @@ mod tests {
             media_dimensions: None,
             media_path: None,
             edited: false,
+            reactions: Vec::new(),
             random_id: 0,
         }
     }
@@ -1153,6 +1170,7 @@ mod tests {
             date: 10,
             id: 7,
             random_id: 0,
+            reactions: Vec::new(),
             reply_to: None,
             reply_preview: None,
             failed: false,
@@ -1217,6 +1235,7 @@ mod tests {
             date: 10,
             id: 7,
             random_id: 0,
+            reactions: Vec::new(),
             reply_to: None,
             reply_preview: None,
             failed: false,

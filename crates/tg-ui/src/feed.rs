@@ -7,7 +7,7 @@ use chrono::{Local, Offset as _, TimeZone as _};
 use iced::widget::text::Wrapping;
 use iced::widget::{
     button, column, container, image, lazy, mouse_area, operation, rich_text, row, scrollable,
-    span, text, Column, Space,
+    span, text, Column, Row, Space,
 };
 use iced::{ContentFit, Element, Fill, Task};
 use tg_app::model::{AvatarTarget, ChatKind, MediaKind, Message, RasterImage, SendState};
@@ -538,6 +538,31 @@ fn bubble(
     if !message.text.is_empty() && !is_media_placeholder(message.media, &message.text) {
         body = body.push(message_body(message, size, text_width, tokens));
     }
+    if !message.reactions.is_empty() {
+        let mut chips = Row::new().spacing(3);
+        for reaction in &message.reactions {
+            let background = if reaction.chosen {
+                tokens.accent
+            } else {
+                tokens.header_bg
+            };
+            chips = chips.push(
+                button(
+                    text(format!("{} {}", reaction.emoji, reaction.count))
+                        .size(11)
+                        .color(tokens.text),
+                )
+                .padding([1, 5])
+                .on_press(UiMessage::Action(tg_app::UserAction::React {
+                    chat: message.chat_id,
+                    id: message.id,
+                    emoji: reaction.emoji.clone(),
+                }))
+                .style(ThemeTokens::flat_button(background, tokens.text)),
+            );
+        }
+        body = body.push(chips.wrap());
+    }
     // tdesktop lays the footer out right-to-left as [edited ][time][check].
     let mut footer = row![Space::new().width(Fill)].spacing(4);
     if message.edited {
@@ -705,6 +730,7 @@ mod tests {
             media_path: None,
             edited: false,
             random_id: 0,
+            reactions: Vec::new(),
         }
     }
 

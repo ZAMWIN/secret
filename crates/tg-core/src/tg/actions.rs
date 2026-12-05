@@ -212,6 +212,24 @@ pub async fn send_typing(client: &Client, peer: PeerRef) {
     }
 }
 
+/// Set or clear the logged-in account's emoji reaction on one message.
+///
+/// # Errors
+///
+/// Returns an error when Telegram rejects the reaction.
+pub async fn send_reaction(
+    client: &Client,
+    peer: PeerRef,
+    message_id: i32,
+    emoji: &str,
+) -> Result<()> {
+    client
+        .send_reactions(peer, message_id, emoji)
+        .await
+        .context("send reaction")?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::Path;

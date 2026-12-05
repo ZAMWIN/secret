@@ -140,6 +140,7 @@ impl MockTg {
                 media_path: None,
                 edited: false,
                 random_id: 0,
+                reactions: Vec::new(),
             });
             id
         };
@@ -177,6 +178,7 @@ impl MockTg {
                 media_path: None,
                 edited: false,
                 random_id: 0,
+                reactions: Vec::new(),
             })
     }
 }
@@ -322,6 +324,7 @@ fn fixture_history(chat_id: ChatId) -> Vec<Message> {
             media_path: None,
             edited: false,
             random_id: 0,
+            reactions: Vec::new(),
         })
         .collect()
 }
@@ -476,6 +479,7 @@ impl TgClient for MockTg {
             media_path: None,
             edited: false,
             random_id: 0,
+            reactions: Vec::new(),
         };
         {
             let mut data = self.lock();
@@ -557,6 +561,46 @@ impl TgClient for MockTg {
 
     async fn read(&self, chat_id: ChatId, id: MsgId) -> anyhow::Result<()> {
         self.emit(LiveEvent::Read { chat_id, id });
+        Ok(())
+    }
+
+    async fn react(&self, chat_id: ChatId, id: MsgId, emoji: String) -> anyhow::Result<()> {
+        let reactions = {
+            let mut data = self.lock();
+            let Some(message) = data
+                .messages
+                .get_mut(&chat_id)
+                .and_then(|feed| feed.iter_mut().find(|message| message.id == id))
+            else {
+                return Ok(());
+            };
+            match message
+                .reactions
+                .iter_mut()
+                .find(|reaction| reaction.emoji == emoji)
+            {
+                Some(reaction) if reaction.chosen => {
+                    reaction.chosen = false;
+                    reaction.count = reaction.count.saturating_sub(1);
+                }
+                Some(reaction) => {
+                    reaction.chosen = true;
+                    reaction.count = reaction.count.saturating_add(1);
+                }
+                None => message.reactions.push(crate::model::Reaction {
+                    emoji,
+                    count: 1,
+                    chosen: true,
+                }),
+            }
+            message.reactions.retain(|reaction| reaction.count > 0);
+            message.reactions.clone()
+        };
+        self.emit(LiveEvent::Reactions {
+            chat_id,
+            message_id: id,
+            reactions,
+        });
         Ok(())
     }
 
@@ -716,6 +760,7 @@ mod tests {
             media_path: None,
             edited: false,
             random_id: 77,
+            reactions: Vec::new(),
         };
         let ack = mock.send(sent).await.expect("send");
         assert!(ack.id > 0);

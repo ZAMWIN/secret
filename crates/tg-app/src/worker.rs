@@ -203,6 +203,11 @@ impl<C: TgClient> Worker<C> {
                 }
             }
             UserAction::Reply(id) => self.apply(Delta::Reply(Some(id))),
+            UserAction::React { chat, id, emoji } => {
+                if let Err(error) = self.client.react(chat, id, emoji).await {
+                    self.apply(Delta::Toast(format!("Reaction failed: {error}")));
+                }
+            }
             UserAction::CancelReply => self.apply(Delta::Reply(None)),
             UserAction::Forward { ids, to } => {
                 let Some(from) = self.state.selected else {
@@ -604,6 +609,7 @@ impl<C: TgClient> Worker<C> {
             media_dimensions: None,
             media_path: None,
             edited: false,
+            reactions: Vec::new(),
             random_id,
         };
         self.deliver(message).await;
@@ -654,6 +660,7 @@ impl<C: TgClient> Worker<C> {
             media_dimensions: None,
             media_path: None,
             edited: false,
+            reactions: Vec::new(),
             random_id,
         };
         self.apply(Delta::MessageUpsert(placeholder));
@@ -868,6 +875,15 @@ impl<C: TgClient> Worker<C> {
                     self.apply(Delta::ChatUpsert(found));
                 }
             }
+            LiveEvent::Reactions {
+                chat_id,
+                message_id,
+                reactions,
+            } => self.apply(Delta::Reactions {
+                chat_id,
+                message_id,
+                reactions,
+            }),
         }
     }
 
@@ -982,6 +998,7 @@ mod tests {
                 media_path: None,
                 edited: false,
                 random_id: 0,
+                reactions: Vec::new(),
             }))
             .await;
         assert_eq!(worker.state.chats[0].unread, 1);
@@ -1035,6 +1052,7 @@ mod tests {
                 media_path: None,
                 edited: false,
                 random_id: 0,
+                reactions: Vec::new(),
             }))
             .await;
         assert_eq!(worker.state.chats[0].unread, 0);
@@ -1274,6 +1292,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn reacting_updates_the_message_counters() {
+        let mock = MockTg::new();
+        let live = mock.subscribe();
+        let (_actions, action_rx) = mpsc::unbounded_channel();
+        let (delta_tx, _deltas) = mpsc::unbounded_channel();
+        let mut worker = Worker::new(mock.clone(), live, action_rx, delta_tx);
+        worker.handle(UserAction::SelectChat(10)).await;
+        let id = worker.state.open_messages()[0].id;
+
+        worker
+            .handle(UserAction::React {
+                chat: 10,
+                id,
+                emoji: "👍".into(),
+            })
+            .await;
+        loop {
+            let event = worker.live.recv().await.expect("live event");
+            let reacted = matches!(event, LiveEvent::Reactions { .. });
+            worker.live_event(event).await;
+            if reacted {
+                break;
+            }
+        }
+
+        let reactions = &worker
+            .state
+            .open_messages()
+            .iter()
+            .find(|message| message.id == id)
+            .expect("reacted message")
+            .reactions;
+        assert_eq!(reactions.len(), 1);
+        assert_eq!(reactions[0].emoji, "👍");
+        assert_eq!(reactions[0].count, 1);
+        assert!(reactions[0].chosen);
+    }
+
+    #[tokio::test]
     async fn marking_a_chat_read_clears_its_badge() {
         let mock = MockTg::new();
         let live = mock.subscribe();
@@ -1394,6 +1451,7 @@ mod tests {
             media_path: None,
             edited: false,
             random_id: 0,
+            reactions: Vec::new(),
         }
     }
 

@@ -52,6 +52,12 @@ pub enum LiveEvent {
         peer: PeerId,
         max_id: i32,
     },
+    /// Reactions changed on one message.
+    Reactions {
+        peer: PeerId,
+        message_id: i32,
+        reactions: Vec<super::client::ReactionInfo>,
+    },
     /// Typing state for a chat, with expiry determined by the app worker.
     Typing {
         peer: PeerId,
@@ -137,6 +143,11 @@ pub async fn classify(update: Update) -> Option<LiveEvent> {
             tl::enums::Update::ReadChannelOutbox(update) => Some(LiveEvent::OutboxRead {
                 peer: PeerId::channel(update.channel_id)?,
                 max_id: update.max_id,
+            }),
+            tl::enums::Update::MessageReactions(update) => Some(LiveEvent::Reactions {
+                peer: PeerId::from(update.peer.clone()),
+                message_id: update.msg_id,
+                reactions: super::client::reactions_from(&update.reactions),
             }),
             tl::enums::Update::UserTyping(update) => {
                 typing(PeerId::user(update.user_id), &update.action)

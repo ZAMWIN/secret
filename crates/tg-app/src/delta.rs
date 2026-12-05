@@ -95,6 +95,12 @@ pub enum Delta {
         scope: DeleteScope,
         ids: Vec<MsgId>,
     },
+    /// New reaction counters for one loaded message.
+    Reactions {
+        chat_id: ChatId,
+        message_id: MsgId,
+        reactions: Vec<crate::model::Reaction>,
+    },
     Selected(Option<ChatId>),
     /// Ask the feed to bring one already-loaded message into view.
     ScrollTo {

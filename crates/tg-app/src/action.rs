@@ -33,6 +33,12 @@ pub enum UserAction {
         revoke: bool,
     },
     Reply(MsgId),
+    /// Add or remove the account's reaction on one message.
+    React {
+        chat: ChatId,
+        id: MsgId,
+        emoji: String,
+    },
     CancelReply,
     Forward {
         ids: Vec<MsgId>,

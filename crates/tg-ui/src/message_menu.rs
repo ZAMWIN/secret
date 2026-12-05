@@ -56,6 +56,15 @@ pub(crate) fn view(
         ];
         if message.id > 0 {
             actions.push(action_button(
+                "👍",
+                UiMessage::Action(tg_app::UserAction::React {
+                    chat: message.chat_id,
+                    id: message.id,
+                    emoji: "👍".into(),
+                }),
+                tokens,
+            ));
+            actions.push(action_button(
                 "Forward",
                 UiMessage::StartForward {
                     chat: message.chat_id,
@@ -143,6 +152,7 @@ mod tests {
             media_dimensions: None,
             media_path: None,
             edited: false,
+            reactions: Vec::new(),
             random_id: 0,
         };
         assert!(matches(

@@ -1731,6 +1731,7 @@ mod tests {
                 media_path: None,
                 edited: false,
                 random_id: 0,
+                reactions: Vec::new(),
             }],
         );
         let scroll = Message::FeedScrolled {
@@ -1879,6 +1880,7 @@ mod tests {
                 media_path: Some("preview.png".into()),
                 edited: false,
                 random_id: 0,
+                reactions: Vec::new(),
             }],
         );
 

@@ -189,6 +189,24 @@ pub struct Reply {
     pub snippet: String,
 }
 
+/// One emoji reaction under a message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reaction {
+    pub emoji: String,
+    pub count: i32,
+    pub chosen: bool,
+}
+
+impl From<tg_core::tg::client::ReactionInfo> for Reaction {
+    fn from(info: tg_core::tg::client::ReactionInfo) -> Self {
+        Self {
+            emoji: info.emoji,
+            count: info.count,
+            chosen: info.chosen,
+        }
+    }
+}
+
 /// One feed message. Text spans are resolved by `crate::text`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Message {
@@ -209,6 +227,7 @@ pub struct Message {
     pub media_dimensions: Option<(u32, u32)>,
     pub media_path: Option<PathBuf>,
     pub edited: bool,
+    pub reactions: Vec<Reaction>,
     pub random_id: i64,
 }
 
@@ -347,6 +366,7 @@ mod tests {
             media_dimensions: None,
             media_path: None,
             edited: false,
+            reactions: Vec::new(),
             random_id: 0,
         };
         let quote = Reply::from_message(&target);
