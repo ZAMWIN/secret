@@ -925,6 +925,29 @@ impl TgClient for RealTg {
         tg_core::tg::actions::delete_messages(&self.client, &peer, &ids?, revoke).await
     }
 
+    async fn forward(&self, from: ChatId, ids: Vec<MsgId>, to: ChatId) -> Result<Vec<Message>> {
+        self.guard_write()?;
+        let source = self.peer(from).await?;
+        let target = self.peer(to).await?;
+        let self_id = *self.self_id.read().await;
+        let mut forwarded = Vec::with_capacity(ids.len());
+        for id in ids {
+            let id = i32::try_from(id).context("message id is out of range")?;
+            let Some((info, download)) =
+                tg_core::tg::actions::forward_message(&self.client, source, target, id).await?
+            else {
+                continue;
+            };
+            let message_id = i64::from(info.id);
+            self.media_messages
+                .lock()
+                .await
+                .insert((to, message_id), download);
+            forwarded.push(map_message(info, to, self_id));
+        }
+        Ok(forwarded)
+    }
+
     async fn read(&self, chat_id: ChatId, id: MsgId) -> Result<()> {
         self.guard_write()?;
         let peer = self.peer(chat_id).await?;

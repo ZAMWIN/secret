@@ -517,6 +517,44 @@ impl TgClient for MockTg {
         Ok(())
     }
 
+    async fn forward(
+        &self,
+        from: ChatId,
+        ids: Vec<MsgId>,
+        to: ChatId,
+    ) -> anyhow::Result<Vec<Message>> {
+        let forwarded = {
+            let mut data = self.lock();
+            let sources: Vec<Message> = data
+                .messages
+                .get(&from)
+                .map(|feed| {
+                    feed.iter()
+                        .filter(|message| ids.contains(&message.id))
+                        .cloned()
+                        .collect()
+                })
+                .unwrap_or_default();
+            let mut forwarded = Vec::with_capacity(sources.len());
+            for mut message in sources {
+                message.id = data.next_id;
+                data.next_id = data.next_id.saturating_add(1);
+                message.chat_id = to;
+                message.outgoing = true;
+                message.sender_name = "Me".into();
+                message.state = SendState::Sent;
+                message.random_id = 0;
+                data.messages.entry(to).or_default().push(message.clone());
+                forwarded.push(message);
+            }
+            forwarded
+        };
+        for message in &forwarded {
+            self.emit(LiveEvent::NewMessage(message.clone()));
+        }
+        Ok(forwarded)
+    }
+
     async fn read(&self, chat_id: ChatId, id: MsgId) -> anyhow::Result<()> {
         self.emit(LiveEvent::Read { chat_id, id });
         Ok(())

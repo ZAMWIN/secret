@@ -11,6 +11,7 @@ use grammers_client::session::types::{PeerKind, PeerRef};
 use grammers_client::{tl, Client};
 
 use super::client::message_info;
+use super::downloader::DownloadableMessage;
 use super::MessageInfo;
 
 mod upload;
@@ -154,21 +155,23 @@ fn read_max_id(id: i64) -> i32 {
 }
 
 /// Forward one accepted message, preserving its attribution and media.
+///
+/// The second value is the opaque download handle for the forwarded copy, so
+/// its preview can still be fetched even though it is not in a history page.
 pub async fn forward_message(
     client: &Client,
     source: PeerRef,
     target: PeerRef,
     id: i32,
-) -> Result<Option<MessageInfo>> {
+) -> Result<Option<(MessageInfo, DownloadableMessage)>> {
     let messages = client
         .forward_messages(target, &[id], source)
         .await
         .context("forward message")?;
-    Ok(messages
-        .into_iter()
-        .flatten()
-        .next()
-        .map(|message| message_info(&message, 0)))
+    Ok(messages.into_iter().flatten().next().map(|message| {
+        let info = message_info(&message, 0);
+        (info, DownloadableMessage::from_message(message))
+    }))
 }
 
 /// Move a chat into or out of Telegram's archive.

@@ -119,6 +119,13 @@ pub trait TgClient: Send + Sync + 'static {
         ids: Vec<MsgId>,
         revoke: bool,
     ) -> impl Future<Output = anyhow::Result<()>> + Send;
+    /// Forward `ids` from `from` to `to`, keeping media and author attribution.
+    fn forward(
+        &self,
+        from: ChatId,
+        ids: Vec<MsgId>,
+        to: ChatId,
+    ) -> impl Future<Output = anyhow::Result<Vec<Message>>> + Send;
     fn read(&self, chat_id: ChatId, id: MsgId) -> impl Future<Output = anyhow::Result<()>> + Send;
     fn pin(&self, chat_id: ChatId, pin: bool) -> impl Future<Output = anyhow::Result<()>> + Send;
     fn archive(

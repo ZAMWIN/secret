@@ -196,19 +196,13 @@ impl<C: TgClient> Worker<C> {
                 let Some(from) = self.state.selected else {
                     return;
                 };
-                let messages: Vec<Message> = self
-                    .state
-                    .messages
-                    .get(&from)
-                    .map(|feed| {
-                        feed.iter()
-                            .filter(|m| ids.contains(&m.id))
-                            .cloned()
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                for message in messages {
-                    self.send_to(to, message.text.clone(), None).await;
+                match self.client.forward(from, ids, to).await {
+                    Ok(messages) => {
+                        for message in messages {
+                            self.apply(Delta::MessageUpsert(message));
+                        }
+                    }
+                    Err(error) => self.apply(Delta::Toast(format!("Forward failed: {error}"))),
                 }
             }
             UserAction::Pin { chat, pin } => {
@@ -1465,6 +1459,37 @@ mod tests {
             .iter()
             .all(|message| message.id != id));
         assert_eq!(worker.state.selected, Some(11));
+    }
+
+    #[tokio::test]
+    async fn forwarding_keeps_the_text_and_lands_in_the_destination_chat() {
+        let mock = MockTg::new();
+        let live = mock.subscribe();
+        let (_actions, action_rx) = mpsc::unbounded_channel();
+        let (delta_tx, _deltas) = mpsc::unbounded_channel();
+        let mut worker = Worker::new(mock.clone(), live, action_rx, delta_tx);
+        worker.handle(UserAction::SelectChat(10)).await;
+        let source = worker.state.open_messages()[0].clone();
+
+        worker
+            .handle(UserAction::Forward {
+                ids: vec![source.id],
+                to: 11,
+            })
+            .await;
+
+        let forwarded = mock
+            .history(11, i64::MAX, 100)
+            .await
+            .expect("destination history");
+        assert!(forwarded
+            .iter()
+            .any(|message| message.text == source.text && message.chat_id == 11));
+        assert!(worker
+            .state
+            .messages
+            .get(&11)
+            .is_some_and(|feed| feed.iter().any(|message| message.text == source.text)));
     }
 
     #[tokio::test]
