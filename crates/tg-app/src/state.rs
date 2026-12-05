@@ -25,6 +25,8 @@ pub struct State {
     sender_avatar_order: VecDeque<i64>,
     /// Lowercase titles, rebuilt on list changes so filtering allocates nothing.
     title_keys: HashMap<ChatId, String>,
+    /// Lowercase form of `query`, so per-frame filtering allocates nothing.
+    query_key: String,
     pub selected: Option<ChatId>,
     pub folders: Vec<Folder>,
     pub active_folder: i64,
@@ -58,6 +60,7 @@ impl Default for State {
             sender_avatars: HashMap::new(),
             sender_avatar_order: VecDeque::new(),
             title_keys: HashMap::new(),
+            query_key: String::new(),
             selected: None,
             folders: Vec::new(),
             search: Vec::new(),
@@ -201,7 +204,10 @@ impl State {
             }
             Delta::ActiveFolder(id) => self.active_folder = id,
             Delta::Search(hits) => self.search = hits,
-            Delta::Query(query) => self.query = query,
+            Delta::Query(query) => {
+                self.query_key = query.to_lowercase();
+                self.query = query;
+            }
             Delta::Draft(draft) => self.draft = draft,
             Delta::Reply(id) => self.reply_to = id,
             Delta::Editing(id) => self.editing = id,
@@ -232,7 +238,7 @@ impl State {
 
     /// Borrow the matching rows so the sidebar can build just its viewport.
     pub fn visible_chat_rows(&self) -> impl Iterator<Item = &Chat> {
-        let query = self.query.to_lowercase();
+        let query = self.query_key.as_str();
         self.chats
             .iter()
             .filter(|chat| match self.active_folder {
@@ -245,7 +251,7 @@ impl State {
                     || self
                         .title_keys
                         .get(&chat.id)
-                        .is_some_and(|title| title.contains(&query))
+                        .is_some_and(|title| title.contains(query))
             })
     }
 
@@ -265,32 +271,34 @@ impl State {
         }
     }
 
-    /// Sum unread counters per folder; cheap enough for every upsert.
+    /// Sum unread counters per folder in one pass over the chat list.
     ///
     /// A manually marked chat counts as one unread message, matching the
     /// server's `unread_mark` semantics and tdesktop's folder badges.
     fn refresh_unread(&mut self) {
-        for folder in &mut self.folders {
-            folder.unread = match folder.id {
-                0 => self
-                    .chats
-                    .iter()
-                    .filter(|chat| !chat.archived)
-                    .map(chat_unread)
-                    .fold(0, u32::saturating_add),
-                1 => self
-                    .chats
-                    .iter()
-                    .filter(|chat| chat.archived)
-                    .map(chat_unread)
-                    .fold(0, u32::saturating_add),
-                id => self
-                    .chats
-                    .iter()
-                    .filter(|chat| chat.folders.contains(&id))
-                    .map(chat_unread)
-                    .fold(0, u32::saturating_add),
-            };
+        let index: HashMap<i64, usize> = self
+            .folders
+            .iter()
+            .enumerate()
+            .map(|(position, folder)| (folder.id, position))
+            .collect();
+        let mut totals = vec![0u32; self.folders.len()];
+        for chat in &self.chats {
+            let unread = chat_unread(chat);
+            if unread == 0 {
+                continue;
+            }
+            let base = if chat.archived { 1 } else { 0 };
+            let folders =
+                std::iter::once(base).chain(chat.folders.iter().copied().filter(|id| *id > 1));
+            for id in folders {
+                if let Some(&position) = index.get(&id) {
+                    totals[position] = totals[position].saturating_add(unread);
+                }
+            }
+        }
+        for (folder, total) in self.folders.iter_mut().zip(totals) {
+            folder.unread = total;
         }
     }
 
