@@ -218,8 +218,13 @@ pub fn largest_thumb(photo: &Photo) -> Option<PhotoSize> {
 }
 
 /// Default media cache directory under the application data directory.
+///
+/// Resolved once per process: every message snapshot asks for it, and
+/// `dirs::data_dir` reaches the OS each time.
 pub fn media_cache_dir() -> Option<PathBuf> {
-    Some(dirs::data_dir()?.join("tg-rs").join("media"))
+    static DIR: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| dirs::data_dir().map(|dir| dir.join("tg-rs").join("media")))
+        .clone()
 }
 
 /// Remove interrupted downloads and enforce cache headroom before use.

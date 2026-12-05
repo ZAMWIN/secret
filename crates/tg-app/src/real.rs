@@ -596,7 +596,10 @@ impl TgClient for RealTg {
         } else {
             Some(i32::try_from(offset_id.max(0)).unwrap_or(i32::MAX))
         };
-        let history = client::get_history(&self.client, &peer, read, limit, offset).await?;
+        let history = {
+            let known_senders = self.sender_peers.lock().await.peers.clone();
+            client::get_history(&self.client, &peer, read, limit, offset, &known_senders).await?
+        };
         {
             let mut cached = self.sender_peers.lock().await;
             for (sender_id, reference) in &history.sender_peers {
@@ -1056,13 +1059,11 @@ mod tests {
             sender: Some(PeerId::user(42).expect("valid user id")),
             sender_name: Some("Ada Lovelace".into()),
             date: 10,
-            date_label: "10:10".into(),
             id: 7,
             random_id: 0,
             reply_to: None,
             reply_preview: None,
             failed: false,
-            sent_at_ms: 0,
             is_read: true,
             edited: false,
             media: None,
@@ -1122,13 +1123,11 @@ mod tests {
             sender: Some(sender),
             sender_name: Some("Test sender".into()),
             date: 10,
-            date_label: "10:10".into(),
             id: 7,
             random_id: 0,
             reply_to: None,
             reply_preview: None,
             failed: false,
-            sent_at_ms: 0,
             is_read: true,
             edited: false,
             media: None,

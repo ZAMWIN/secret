@@ -122,8 +122,6 @@ pub struct MessageInfo {
     pub sender_name: Option<String>,
     /// Unix timestamp of the message, taken from the TL `date` field.
     pub date: i32,
-    /// Localized label for `date` (clock, yesterday, weekday or full date).
-    pub date_label: String,
     /// Server message id; negative for optimistic local messages.
     pub id: i32,
     /// Local nonce correlating an optimistic bubble with its server copy.
@@ -134,8 +132,6 @@ pub struct MessageInfo {
     pub reply_preview: Option<ReplyPreview>,
     /// A pending send can be retried with its original nonce after failure.
     pub failed: bool,
-    /// Unix time in milliseconds when this snapshot was created.
-    pub sent_at_ms: i64,
     /// Whether a read receipt exists (meaningful for outgoing messages only).
     pub is_read: bool,
     /// `true` when the message was edited after it was sent.
@@ -505,12 +501,15 @@ pub struct History {
 ///
 /// When `offset_id` is set, only messages older than that id are returned;
 /// this is the cursor used to extend history upwards without refetching it.
+/// Sender references already in `known_senders` are reused instead of asking
+/// the server again.
 pub async fn get_history(
     client: &Client,
     peer: &PeerRef,
     read_outbox_max_id: i32,
     limit: usize,
     offset_id: Option<i32>,
+    known_senders: &HashMap<i64, PeerRef>,
 ) -> Result<History> {
     let mut messages = client.iter_messages(*peer).limit(limit);
     if let Some(id) = offset_id {
@@ -535,11 +534,15 @@ pub async fn get_history(
             if let std::collections::hash_map::Entry::Vacant(entry) =
                 sender_peers.entry(sender_id.1)
             {
-                let started = crate::perf::start();
-                let reference = message.sender_ref().await;
-                crate::perf::record("history_sender_ref", started);
-                if let Ok(Some(reference)) = reference {
-                    entry.insert(reference);
+                if let Some(known) = known_senders.get(&sender_id.1) {
+                    entry.insert(*known);
+                } else {
+                    let started = crate::perf::start();
+                    let reference = message.sender_ref().await;
+                    crate::perf::record("history_sender_ref", started);
+                    if let Ok(Some(reference)) = reference {
+                        entry.insert(reference);
+                    }
                 }
             }
         }
@@ -702,13 +705,11 @@ fn message_snapshot(parts: SnapshotParts<'_>) -> MessageInfo {
         sender,
         sender_name,
         date,
-        date_label: date_format::format_date(date),
         id,
         random_id: 0,
         reply_to,
         reply_preview: None,
         failed: false,
-        sent_at_ms: chrono::Utc::now().timestamp_millis(),
         is_read,
         edited,
         media,
@@ -720,8 +721,7 @@ fn message_snapshot(parts: SnapshotParts<'_>) -> MessageInfo {
 ///
 /// The same `random_id` identifies the row and the actual Telegram request.
 pub fn optimistic_message(text: &str, random_id: i64) -> MessageInfo {
-    let now = chrono::Utc::now();
-    let date = now.timestamp() as i32;
+    let date = chrono::Utc::now().timestamp() as i32;
     let magnitude = (random_id.unsigned_abs() % u64::from(i32::MAX as u32)).max(1);
     MessageInfo {
         text: text.to_owned(),
@@ -730,13 +730,11 @@ pub fn optimistic_message(text: &str, random_id: i64) -> MessageInfo {
         sender: None,
         sender_name: Some("Me".into()),
         date,
-        date_label: date_format::format_date(date),
         id: -(magnitude as i32),
         random_id,
         reply_to: None,
         reply_preview: None,
         failed: false,
-        sent_at_ms: now.timestamp_millis(),
         is_read: false,
         edited: false,
         media: None,
@@ -977,7 +975,6 @@ mod tests {
         assert_eq!(snapshot.text, "bold text");
         assert_eq!(snapshot.rich_text, "**bold** text");
         assert_eq!(snapshot.id, 7);
-        assert!(!snapshot.date_label.is_empty());
     }
 
     #[test]
