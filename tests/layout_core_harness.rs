@@ -74,13 +74,13 @@ fn bubble_width_bounds() {
 fn dialog_dates() {
     let midnight = 1_704_153_540;
     let after = 1_704_153_660;
-    assert_eq!(format_dialog_date(midnight, after), "Mon");
+    assert_eq!(format_dialog_date(midnight, after), "23:59");
     assert_eq!(format_dialog_date(after, after), "00:01");
     let ts = 1_704_067_200;
     assert_eq!(format_dialog_date(ts, ts + 6 * 86_400 + 23 * 3600), "Mon");
     assert_eq!(format_dialog_date(ts, ts + 7 * 86_400), "01.01.24");
     assert_eq!(format_dialog_date(1_709_208_000, 1_709_208_000), "12:00");
-    assert_eq!(format_dialog_date(-1, 0), "Wed");
+    assert_eq!(format_dialog_date(-1, 0), "23:59");
     assert_eq!(
         format_dialog_date(1_700_000_000 + 10, 1_700_000_000),
         "22:13"

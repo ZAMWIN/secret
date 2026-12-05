@@ -26,9 +26,10 @@ pub(crate) const SCROLL_ID: &str = "dialog-list";
 const ROW_HEIGHT: f32 = layout_core::DIALOG_ROW_HEIGHT as f32;
 const OVERSCAN: usize = 4;
 const PANEL_PADDING: u16 = 6;
-const ROW_PADDING: u16 = 8;
-const AVATAR_WIDTH: u32 = 48;
-const CONTENT_GAP: u32 = 10;
+const ROW_PADDING_H: u16 = 10;
+const ROW_PADDING_V: u16 = 8;
+const AVATAR_WIDTH: u32 = 46;
+const CONTENT_GAP: u32 = 12;
 const UNREAD_BADGE_RESERVED_WIDTH: u32 = 26;
 const PIN_WIDTH: u32 = 12;
 const MEDIA_ICON_WIDTH: u32 = 14;
@@ -140,44 +141,12 @@ fn ellipsis_width(value: &str, max_width: u32, font_size: u16) -> String {
 }
 
 fn measure_text(value: &str, font_size: u16) -> u32 {
-    value.chars().fold(0u32, |width, ch| {
-        let codepoint = ch as u32;
-        let advance = if matches!(
-            codepoint,
-            0x0300..=0x036f
-                | 0x1ab0..=0x1aff
-                | 0x1dc0..=0x1dff
-                | 0x20d0..=0x20ff
-                | 0xfe00..=0xfe0f
-                | 0xfe20..=0xfe2f
-                | 0x1f3fb..=0x1f3ff
-                | 0xe0100..=0xe01ef
-                | 0x200d
-        ) {
-            0
-        } else if matches!(
-            codepoint,
-            0x1100..=0x11ff
-                | 0x2e80..=0xa4cf
-                | 0xac00..=0xd7af
-                | 0xf900..=0xfaff
-                | 0xfe10..=0xfe6f
-                | 0xff01..=0xff60
-                | 0xffe0..=0xffe6
-                | 0x1f300..=0x1faff
-                | 0x20000..=0x3fffd
-        ) {
-            u32::from(font_size)
-        } else {
-            u32::from(font_size.saturating_add(1)) / 2
-        };
-        width.saturating_add(advance)
-    })
+    layout_core::text_width(value, font_size)
 }
 
 fn row_body_width(sidebar_width: u32, has_unread: bool) -> u32 {
     let fixed = u32::from(PANEL_PADDING) * 2
-        + u32::from(ROW_PADDING) * 2
+        + u32::from(ROW_PADDING_H) * 2
         + AVATAR_WIDTH
         + CONTENT_GAP
         + if has_unread {
@@ -195,9 +164,9 @@ fn dialog_row(
     sidebar_width: u32,
     show_unread: bool,
 ) -> Element<'static, Message> {
-    let has_unread = show_unread && chat.unread > 0;
+    let has_unread = show_unread && (chat.unread > 0 || chat.unread_mark);
     let body_width = row_body_width(sidebar_width, has_unread);
-    let date_width = measure_text(&date, 12);
+    let date_width = measure_text(&date, 13);
     let name_width = body_width
         .saturating_sub(date_width)
         .saturating_sub(if chat.pinned { PIN_WIDTH } else { 0 });
@@ -206,16 +175,16 @@ fn dialog_row(
     } else {
         tokens.unread_badge
     };
-    let name = text(ellipsis_width(&chat.title, name_width, 14))
+    let name = text(ellipsis_width(&chat.title, name_width, 13))
         .font(semibold())
-        .size(14)
+        .size(13)
         .color(tokens.text)
         .width(iced::Length::Fixed(name_width as f32))
         .wrapping(Wrapping::None);
     let mut head = row![
         name,
         text(date)
-            .size(12)
+            .size(13)
             .color(tokens.muted)
             .width(iced::Length::Fixed(date_width as f32))
             .wrapping(Wrapping::None)
@@ -228,24 +197,16 @@ fn dialog_row(
                 .height(PIN_WIDTH),
         );
     }
-    let mut body = Column::new()
+    let preview = if chat.draft.is_empty() {
+        preview_row(&chat.preview, body_width, tokens)
+    } else {
+        preview_row(&Preview::Draft(chat.draft.clone()), body_width, tokens)
+    };
+    let body = Column::new()
         .width(iced::Length::Fixed(body_width as f32))
         .spacing(3)
         .push(head)
-        .push(preview_row(&chat.preview, body_width, tokens));
-    if !chat.draft.is_empty() {
-        body = body.push(
-            text(ellipsis_width(
-                &format!("Draft: {}", chat.draft),
-                body_width,
-                12,
-            ))
-            .size(12)
-            .color(tokens.danger)
-            .width(Fill)
-            .wrapping(Wrapping::None),
-        );
-    }
+        .push(preview);
     let avatar: Element<'static, Message> = if let Some(avatar) = &chat.avatar {
         image(crate::avatar::handle(avatar))
             .width(AVATAR_WIDTH)
@@ -261,22 +222,22 @@ fn dialog_row(
     };
     let mut content = row![avatar, body]
         .spacing(CONTENT_GAP)
-        .padding([ROW_PADDING, ROW_PADDING])
+        .padding([ROW_PADDING_V, ROW_PADDING_H])
         .align_y(iced::alignment::Vertical::Center);
     if has_unread {
-        content = content.push(
-            container(
-                text(if chat.unread > 9 {
-                    "9+".into()
-                } else {
-                    chat.unread.to_string()
-                })
-                .size(11)
-                .color(tokens.text),
-            )
-            .style(ThemeTokens::panel(badge))
-            .padding(4),
-        );
+        let badge: Element<'static, Message> = if chat.unread > 0 {
+            container(text(chat.unread.to_string()).size(11).color(tokens.text))
+                .style(ThemeTokens::panel(badge))
+                .padding(4)
+                .into()
+        } else {
+            // A chat marked unread by hand has no counter, only a dot.
+            container(Space::new())
+                .center(8)
+                .style(ThemeTokens::avatar(badge))
+                .into()
+        };
+        content = content.push(badge);
     }
     button(container(content).height(Fill))
         .width(Fill)
@@ -387,7 +348,7 @@ fn archived_row(
         container(
             row![avatar, body]
                 .spacing(CONTENT_GAP)
-                .padding([ROW_PADDING, ROW_PADDING]),
+                .padding([ROW_PADDING_V, ROW_PADDING_H]),
         )
         .height(Fill),
     )

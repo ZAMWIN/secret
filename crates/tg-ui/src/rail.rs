@@ -31,11 +31,16 @@ pub fn view<'a>(state: &'a State, config: &'a LayoutConfig) -> Element<'a, Messa
             "folder"
         };
         let icon = svg(icons::stateful(glyph, active)).width(22).height(22);
-        let caption = text(folder.title.clone()).size(10).color(if active {
-            tokens.text
-        } else {
-            tokens.muted
-        });
+        let caption_width = u32::from(config.rail_width).saturating_sub(10);
+        let caption_text =
+            layout_core::truncate_with_ellipsis(&folder.title, caption_width, |value| {
+                layout_core::text_width(value, 10)
+            });
+        let caption = text(caption_text)
+            .size(10)
+            .color(if active { tokens.text } else { tokens.muted })
+            .width(iced::Length::Fixed(caption_width as f32))
+            .wrapping(iced::widget::text::Wrapping::None);
         let mut cell = column![icon, caption].spacing(2);
         if folder.unread > 0 {
             let badge = text(if folder.unread > 9 {

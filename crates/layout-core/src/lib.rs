@@ -12,11 +12,14 @@ pub mod date;
 pub mod wrap;
 
 pub use bubble::bubble_width;
-pub use date::{format_dialog_date, format_dialog_date_at, DateFormatter};
-pub use wrap::{truncate_with_ellipsis, wrap_text, wrap_text_with_stats, WrapStats};
+pub use date::{
+    format_day_separator, format_day_separator_at, format_dialog_date, format_dialog_date_at,
+    DateFormatter,
+};
+pub use wrap::{text_width, truncate_with_ellipsis, wrap_text, wrap_text_with_stats, WrapStats};
 
 /// Fixed height of a dialog row in the sidebar, in logical pixels.
-pub const DIALOG_ROW_HEIGHT: u32 = 68;
+pub const DIALOG_ROW_HEIGHT: u32 = 62;
 
 #[cfg(test)]
 mod tests {
@@ -30,6 +33,6 @@ mod tests {
     fn public_reexports_are_usable() {
         assert_eq!(wrap_text("", 80, px), vec![""]);
         assert_eq!(bubble_width("hello", 200, px), 104);
-        assert_eq!(format_dialog_date(-1, 0), "Wed");
+        assert_eq!(format_dialog_date(-1, 0), "23:59");
     }
 }

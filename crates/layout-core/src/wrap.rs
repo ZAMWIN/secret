@@ -47,6 +47,49 @@ pub fn wrap_text_with_stats(
     (lines, stats)
 }
 
+/// Approximate rendered width of `text` at `font_size` logical pixels.
+///
+/// A renderer-free estimate for view construction: combining marks and
+/// zero-width joiners take no space, East-Asian and emoji code points take a
+/// full em, and everything else takes roughly half. It is the single width
+/// heuristic shared by the sidebar and the message feed; pixel-exact layout
+/// still requires the real renderer font metrics.
+pub fn text_width(text: &str, font_size: u16) -> u32 {
+    text.chars().fold(0u32, |width, ch| {
+        let codepoint = ch as u32;
+        let advance = if matches!(
+            codepoint,
+            0x0300..=0x036f
+                | 0x1ab0..=0x1aff
+                | 0x1dc0..=0x1dff
+                | 0x20d0..=0x20ff
+                | 0xfe00..=0xfe0f
+                | 0xfe20..=0xfe2f
+                | 0x1f3fb..=0x1f3ff
+                | 0xe0100..=0xe01ef
+                | 0x200d
+        ) {
+            0
+        } else if matches!(
+            codepoint,
+            0x1100..=0x11ff
+                | 0x2e80..=0xa4cf
+                | 0xac00..=0xd7af
+                | 0xf900..=0xfaff
+                | 0xfe10..=0xfe6f
+                | 0xff01..=0xff60
+                | 0xffe0..=0xffe6
+                | 0x1f300..=0x1faff
+                | 0x20000..=0x3fffd
+        ) {
+            u32::from(font_size)
+        } else {
+            u32::from(font_size.saturating_add(1)) / 2
+        };
+        width.saturating_add(advance)
+    })
+}
+
 /// Replace overflowing text with a single-line ellipsis using the supplied width measure.
 ///
 /// Newline characters become spaces. Truncation keeps common combining,
@@ -302,5 +345,16 @@ mod tests {
             truncate_with_ellipsis("first\nsecond", 100, |text| text.len() as u32),
             "first second"
         );
+    }
+
+    #[test]
+    fn text_width_is_em_aware_and_ignores_joins() {
+        assert_eq!(text_width("ab", 14), 14);
+        assert_eq!(text_width("漢字", 14), 28);
+        assert_eq!(text_width("🙂", 14), 14);
+        // A combining mark and a zero-width joiner add no width.
+        assert_eq!(text_width("e\u{0301}", 14), text_width("e", 14));
+        assert_eq!(text_width("👨\u{200d}👩", 14), 28);
+        assert_eq!(text_width("", 14), 0);
     }
 }

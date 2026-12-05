@@ -1240,32 +1240,22 @@ fn action_button(
 }
 
 fn header<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message> {
-    let title = app
-        .state
-        .selected
+    let selected = app.state.selected;
+    let title = selected
         .and_then(|id| app.state.chats.iter().find(|chat| chat.id == id))
         .map(|chat| chat.title.clone())
         .unwrap_or_else(|| "tg-rs".to_owned());
     let presence = header_presence(app);
-    let badge = if app.state.unread_total == 0 || !app.state.settings.show_unread_count {
-        String::new()
-    } else {
-        format!("({}) tg-rs", app.state.unread_total)
+    // The unread count lives in the window title and taskbar overlay, never in
+    // the chat header (tdesktop shows the peer name only).
+    let title_widget: Element<'a, Message> = match selected {
+        Some(id) => button(text(title).size(15).color(tokens.text))
+            .on_press(Message::Action(UserAction::OpenProfile(id)))
+            .style(Tokens::flat_button(tokens.header_bg, tokens.text))
+            .into(),
+        None => text(title).size(15).color(tokens.text).into(),
     };
-    let name = if badge.is_empty() {
-        title
-    } else {
-        format!("{badge} — {title}")
-    };
-    let identity = row![
-        button(text(name).size(15).color(tokens.text))
-            .on_press(Message::Action(UserAction::OpenProfile(
-                app.state.selected.unwrap_or(0)
-            )))
-            .style(Tokens::flat_button(tokens.header_bg, tokens.text)),
-        text(presence).size(11).color(tokens.muted),
-    ]
-    .spacing(10);
+    let identity = row![title_widget, text(presence).size(11).color(tokens.muted)].spacing(10);
     let mut actions = row![button(crate::icons::icon("search", 20))
         .on_press(Message::ToggleSearch)
         .style(Tokens::flat_button(tokens.header_bg, tokens.muted))];

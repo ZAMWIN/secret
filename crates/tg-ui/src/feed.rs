@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use chrono::{Local, NaiveDate, TimeZone as _};
+use chrono::{Local, Offset as _, TimeZone as _};
 use iced::widget::text::Wrapping;
 use iced::widget::{
     button, column, container, image, lazy, mouse_area, operation, rich_text, row, scrollable,
@@ -32,7 +32,6 @@ fn sender_label(name: &str) -> String {
 struct FeedOptions {
     chat_width: u32,
     scale: u16,
-    today: NaiveDate,
     chat_avatar: Option<Arc<RasterImage>>,
     chat_kind: Option<ChatKind>,
     sender_avatars: HashMap<i64, Arc<RasterImage>>,
@@ -88,9 +87,12 @@ pub(crate) fn scroll_to_message(state: &State, message_id: i64) -> Task<UiMessag
 }
 
 /// Approximate rendered width for the bubble's shrink-to-fit calculation.
+///
+/// Uses the shared Unicode-aware estimate at the bubble's 14 px base size
+/// scaled by the user's font percentage.
 pub fn measure_text(text: &str, scale: u16) -> u32 {
-    let per_char = 7.0 * f32::from(scale) / 100.0;
-    (text.chars().count() as f32 * per_char).ceil() as u32
+    let font_size = (14u32.saturating_mul(u32::from(scale)) / 100).max(1);
+    layout_core::text_width(text, u16::try_from(font_size).unwrap_or(u16::MAX))
 }
 
 /// Shrink-to-fit bubble width, constrained by the available chat width.
@@ -141,14 +143,12 @@ pub fn view(
         })
         .collect();
     let selected = state.selected;
-    let today = Local::now().date_naive();
     let rows = lazy(
         (
             state.selected,
             revision,
             chat_width,
             scale,
-            today,
             menu_target,
             pending_delete,
         ),
@@ -158,7 +158,6 @@ pub fn view(
                 FeedOptions {
                     chat_width,
                     scale,
-                    today,
                     chat_avatar: chat_avatar.clone(),
                     chat_kind,
                     sender_avatars: sender_avatars.clone(),
@@ -202,7 +201,6 @@ fn build_rows(messages: &[Message], options: FeedOptions) -> Element<'static, Ui
     let FeedOptions {
         chat_width,
         scale,
-        today,
         chat_avatar,
         chat_kind,
         sender_avatars,
@@ -217,8 +215,8 @@ fn build_rows(messages: &[Message], options: FeedOptions) -> Element<'static, Ui
     let day = |index: usize| times[index].map(|time| time.date_naive());
     let mut feed = Column::new().width(Fill);
     for (index, message) in messages.iter().enumerate() {
-        if let Some(date) = day(index).filter(|&date| index == 0 || day(index - 1) != Some(date)) {
-            feed = feed.push(day_pill(date, today, &tokens));
+        if day(index).is_some() && (index == 0 || day(index) != day(index - 1)) {
+            feed = feed.push(day_pill(messages[index].date, &tokens));
         }
         let same_group = |left: usize, right: usize| {
             messages[left].sender_id == messages[right].sender_id
@@ -305,32 +303,15 @@ fn build_rows(messages: &[Message], options: FeedOptions) -> Element<'static, Ui
     feed.into()
 }
 
-/// Local `Today` / `Yesterday` / `Month day` pill label.
+/// Local day-separator label, matching tdesktop's `langDayOfMonthFull`.
 pub fn day_label(timestamp: i64) -> String {
-    let today = Local::now().date_naive();
-    Local
-        .timestamp_opt(timestamp, 0)
-        .single()
-        .map(|time| label_for_day(time.date_naive(), today))
-        .unwrap_or_default()
+    let now = Local::now();
+    let offset = now.offset().fix().local_minus_utc();
+    layout_core::format_day_separator_at(timestamp, now.timestamp(), offset)
 }
 
-fn label_for_day(date: NaiveDate, today: NaiveDate) -> String {
-    if date == today {
-        "Today".to_owned()
-    } else if Some(date) == today.pred_opt() {
-        "Yesterday".to_owned()
-    } else {
-        date.format("%B %-d").to_string()
-    }
-}
-
-fn day_pill(
-    date: NaiveDate,
-    today: NaiveDate,
-    tokens: &ThemeTokens,
-) -> Element<'static, UiMessage> {
-    container(text(label_for_day(date, today)).size(11).color(tokens.text))
+fn day_pill(timestamp: i64, tokens: &ThemeTokens) -> Element<'static, UiMessage> {
+    container(text(day_label(timestamp)).size(11).color(tokens.text))
         .center_x(Fill)
         .style(ThemeTokens::panel(tokens.header_bg))
         .padding(3)
@@ -738,10 +719,13 @@ mod tests {
     #[test]
     fn day_labels_are_local_and_never_epoch() {
         let now = Local::now();
-        let today = now.date_naive();
-        let yesterday = today.pred_opt().expect("previous date");
-        assert_eq!(day_label(now.timestamp()), "Today");
-        assert_eq!(label_for_day(yesterday, today), "Yesterday");
-        assert!(!day_label(0).contains("01.01.70"));
+        let label = day_label(now.timestamp());
+        assert!(
+            label.contains(&now.format("%B").to_string()),
+            "expected a month name, got {label:?}"
+        );
+        assert!(!label.contains("Today"));
+        // The epoch is a far date, so its year is shown and no DD.MM.YY leaks.
+        assert_eq!(day_label(0), "January 1, 1970");
     }
 }
