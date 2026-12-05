@@ -24,6 +24,13 @@ use crate::state::{State, HISTORY_CAP};
 /// Maximum dialogs held in memory.
 pub const DIALOG_CAP: usize = 1_000;
 
+/// Messages loaded when a chat is first opened.
+///
+/// The retained window is [`HISTORY_CAP`]; a smaller first page paints sooner
+/// and triggers far fewer `getHistory` round trips (and flood waits), while
+/// scrolling up pages the rest.
+const INITIAL_HISTORY: usize = 100;
+
 /// Owns state; the only task allowed to mutate it.
 pub struct Worker<C: TgClient> {
     client: Arc<C>,
@@ -394,7 +401,7 @@ impl<C: TgClient> Worker<C> {
         self.apply(Delta::Typing(None));
         self.apply(Delta::Reply(None));
         self.apply(Delta::Editing(None));
-        let history = self.client.history(id, i64::MAX, HISTORY_CAP).await;
+        let history = self.client.history(id, i64::MAX, INITIAL_HISTORY).await;
         tg_core::perf::record("first_history", first_history_started);
         match history {
             Ok(messages) => {
