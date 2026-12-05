@@ -235,6 +235,19 @@ impl<C: TgClient> Worker<C> {
                     }
                 }
             }
+            UserAction::MarkRead { chat } => {
+                if let Some(newest) = self
+                    .state
+                    .messages
+                    .get(&chat)
+                    .and_then(|feed| feed.iter().rev().find(|row| row.id > 0))
+                    .map(|row| row.id)
+                {
+                    self.queue_read(chat, newest);
+                }
+                self.apply(Delta::ChatRead(chat));
+                self.publish_unread();
+            }
             UserAction::LoadOlder(chat) => self.load_older(chat).await,
             UserAction::RequestMedia { chat, message_ids } => {
                 self.request_media(chat, message_ids).await;
@@ -1257,6 +1270,36 @@ mod tests {
             worker.state.messages.get(&10).map(Vec::len),
             Some(8),
             "a loaded jump must not reload the conversation"
+        );
+    }
+
+    #[tokio::test]
+    async fn marking_a_chat_read_clears_its_badge() {
+        let mock = MockTg::new();
+        let live = mock.subscribe();
+        let (_actions, action_rx) = mpsc::unbounded_channel();
+        let (delta_tx, _deltas) = mpsc::unbounded_channel();
+        let mut worker = Worker::new(mock.clone(), live, action_rx, delta_tx);
+        worker
+            .state
+            .apply(Delta::Chats(mock.chats().await.expect("fixtures")));
+        assert!(worker
+            .state
+            .chats
+            .iter()
+            .find(|chat| chat.id == 11)
+            .is_some_and(|chat| chat.unread > 0));
+
+        worker.handle(UserAction::MarkRead { chat: 11 }).await;
+
+        assert_eq!(
+            worker
+                .state
+                .chats
+                .iter()
+                .find(|chat| chat.id == 11)
+                .map(|chat| chat.unread),
+            Some(0)
         );
     }
 

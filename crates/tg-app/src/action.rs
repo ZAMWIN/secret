@@ -42,6 +42,10 @@ pub enum UserAction {
         chat: ChatId,
         pin: bool,
     },
+    /// Advance the server read cursor to the newest loaded message.
+    MarkRead {
+        chat: ChatId,
+    },
     Archive {
         chat: ChatId,
         archive: bool,

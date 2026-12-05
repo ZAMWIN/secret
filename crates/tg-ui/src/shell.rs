@@ -1338,6 +1338,7 @@ fn chat_menu(
     container(
         row![
             button(text("Profile")).on_press(Message::Action(UserAction::OpenProfile(id))),
+            button(text("Mark read")).on_press(Message::Action(UserAction::MarkRead { chat: id })),
             button(text(if pinned { "Unpin" } else { "Pin" })).on_press(Message::Action(
                 UserAction::Pin {
                     chat: id,
