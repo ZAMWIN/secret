@@ -108,6 +108,16 @@ fn is_media_placeholder(kind: Option<MediaKind>, text: &str) -> bool {
     kind.is_some() && matches!(text, "[Media]" | "[Sticker]")
 }
 
+/// Delivery mark shown after the bubble clock for outgoing messages.
+fn send_mark(state: SendState) -> &'static str {
+    match state {
+        SendState::Sending => "…",
+        SendState::Sent => "✓",
+        SendState::Read => "✓✓",
+        SendState::Failed => "!",
+    }
+}
+
 /// Keep the full native layout on wheel events; Iced draws only visible rows.
 pub fn view(
     state: &State,
@@ -416,11 +426,19 @@ fn bubble(
     if let Some(reply) = &message.reply {
         let sender = sender_label(&reply.sender);
         let snippet = crate::sidebar::ellipsis(&reply.snippet, 48);
+        // tdesktop paints the quote with the bubble's service/date colours, not
+        // the link colour: muted on the dark incoming bubble, light on the
+        // blue outgoing one.
+        let (name_color, text_color) = if message.outgoing {
+            (tokens.text, tokens.text)
+        } else {
+            (tokens.muted, tokens.muted)
+        };
         body = body.push(
             button(
                 text(format!("↩ {sender}: {snippet}"))
                     .size(11)
-                    .color(tokens.link)
+                    .color(text_color)
                     .width(iced::Length::Fixed(text_width as f32))
                     .wrapping(Wrapping::None),
             )
@@ -428,7 +446,10 @@ fn bubble(
                 chat: message.chat_id,
                 id: reply.id,
             }))
-            .style(ThemeTokens::flat_button(tokens.header_bg, tokens.link)),
+            .style(ThemeTokens::flat_button(
+                iced::Color::TRANSPARENT,
+                name_color,
+            )),
         );
     }
     if let Some(kind) = message.media {
@@ -478,18 +499,14 @@ fn bubble(
     if !message.text.is_empty() && !is_media_placeholder(message.media, &message.text) {
         body = body.push(message_body(message, size, text_width, tokens));
     }
-    let mut footer = row![text(clock).size(11).color(tokens.muted)].spacing(4);
+    // tdesktop lays the footer out right-to-left as [edited ][time][check].
+    let mut footer = row![Space::new().width(Fill)].spacing(4);
     if message.edited {
         footer = footer.push(text("edited").size(10).color(tokens.muted));
     }
+    footer = footer.push(text(clock).size(11).color(tokens.muted));
     if message.outgoing {
-        let mark = match message.state {
-            SendState::Sending => "…",
-            SendState::Sent => "✓",
-            SendState::Read => "✓✓",
-            SendState::Failed => "!",
-        };
-        footer = footer.push(text(mark).size(11).color(tokens.link));
+        footer = footer.push(text(send_mark(message.state)).size(11).color(tokens.link));
     }
     body = body.push(footer);
     let content = container(body)
@@ -688,6 +705,19 @@ mod tests {
         assert_eq!(
             media_size(MediaKind::Photo, Some((1_200, 800)), 240),
             (240, 160)
+        );
+    }
+
+    #[test]
+    fn every_send_state_has_a_distinct_mark() {
+        assert_eq!(
+            [
+                send_mark(SendState::Sending),
+                send_mark(SendState::Sent),
+                send_mark(SendState::Read),
+                send_mark(SendState::Failed),
+            ],
+            ["…", "✓", "✓✓", "!"]
         );
     }
 
