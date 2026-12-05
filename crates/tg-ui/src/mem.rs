@@ -86,7 +86,7 @@ fn fixture_message(id: i64, chat_id: i64) -> Message {
 pub fn run() -> anyhow::Result<()> {
     let idle = working_set_bytes();
     let start = Instant::now();
-    let mut state = State::new();
+    let mut state = State::with_history_cap(usize::MAX);
     let chats: Vec<Chat> = (1..=1_000).map(fixture_chat).collect();
     state.apply(Delta::Chats(chats));
     state.apply(Delta::Selected(Some(1)));
@@ -131,7 +131,7 @@ mod tests {
 
     #[test]
     fn fixtures_build_expected_counts() {
-        let mut state = State::new();
+        let mut state = State::with_history_cap(usize::MAX);
         state.apply(Delta::Chats((1..=1_000).map(fixture_chat).collect()));
         state.apply(Delta::Selected(Some(1)));
         state.apply(Delta::Messages {

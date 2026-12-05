@@ -12,6 +12,9 @@ use crate::model::{AvatarTarget, Chat, ChatId, Folder, Message, MsgId, RasterIma
 /// Keep sender photos bounded while sharing one decoded image across messages.
 const SENDER_AVATAR_CAP: usize = 256;
 
+/// Maximum history rows kept per chat. Unsent rows are always retained.
+pub const HISTORY_CAP: usize = 500;
+
 /// Complete client state visible to the Iced shell.
 #[derive(Debug, Clone)]
 pub struct State {
@@ -39,6 +42,8 @@ pub struct State {
     pub status: Status,
     pub loading: bool,
     pub emoji_open: bool,
+    /// Per-chat history bound; the stress workload raises it explicitly.
+    history_cap: usize,
 }
 
 impl Default for State {
@@ -66,6 +71,7 @@ impl Default for State {
             profile: None,
             loading: false,
             emoji_open: false,
+            history_cap: HISTORY_CAP,
         }
     }
 }
@@ -74,6 +80,17 @@ impl State {
     /// Create an empty state with the tdesktop-style defaults.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Create an empty state with a custom history bound.
+    ///
+    /// Only the offline stress workload uses this to measure memory beyond the
+    /// steady-state cap; application code keeps the default [`HISTORY_CAP`].
+    pub fn with_history_cap(history_cap: usize) -> Self {
+        Self {
+            history_cap,
+            ..Self::default()
+        }
     }
 
     /// Apply one incremental change.
@@ -128,12 +145,16 @@ impl State {
                     feed.extend(messages);
                     feed.sort_by_key(message_order);
                     feed.dedup_by_key(|message| message.id);
+                    // Paging upwards should keep the older page and drop the
+                    // newest rows, or loading older messages would be a no-op.
+                    trim_history(feed, false, self.history_cap);
                 } else {
                     let mut messages = messages;
                     messages.extend(feed.drain(..).filter(|message| message.id < 0));
                     messages.sort_by_key(message_order);
                     messages.dedup_by_key(|message| message.id);
                     *feed = messages;
+                    trim_history(feed, true, self.history_cap);
                 }
             }
             Delta::MessageUpsert(message) => {
@@ -147,6 +168,7 @@ impl State {
                     feed.push(message);
                 }
                 feed.sort_by_key(message_order);
+                trim_history(feed, true, self.history_cap);
             }
             Delta::MessagesRemoved { scope, ids } => {
                 for (&chat, feed) in &mut self.messages {
@@ -187,7 +209,13 @@ impl State {
             Delta::Presence(presence) => self.presence = presence,
             Delta::Unread(total) => self.unread_total = total,
             Delta::Login(step) => self.login = step,
-            Delta::SignedOut => *self = Self::new(),
+            Delta::SignedOut => {
+                // Signing out invalidates account data, not the user's
+                // appearance preferences (see DECISIONS.md).
+                let settings = self.settings.clone();
+                *self = Self::new();
+                self.settings = settings;
+            }
             Delta::Profile(profile) => self.profile = profile,
             Delta::Settings(settings) => self.settings = settings,
             Delta::Status(status) => self.status = status,
@@ -238,6 +266,9 @@ impl State {
     }
 
     /// Sum unread counters per folder; cheap enough for every upsert.
+    ///
+    /// A manually marked chat counts as one unread message, matching the
+    /// server's `unread_mark` semantics and tdesktop's folder badges.
     fn refresh_unread(&mut self) {
         for folder in &mut self.folders {
             folder.unread = match folder.id {
@@ -245,19 +276,19 @@ impl State {
                     .chats
                     .iter()
                     .filter(|chat| !chat.archived)
-                    .map(|chat| chat.unread)
+                    .map(chat_unread)
                     .fold(0, u32::saturating_add),
                 1 => self
                     .chats
                     .iter()
                     .filter(|chat| chat.archived)
-                    .map(|chat| chat.unread)
+                    .map(chat_unread)
                     .fold(0, u32::saturating_add),
                 id => self
                     .chats
                     .iter()
                     .filter(|chat| chat.folders.contains(&id))
-                    .map(|chat| chat.unread)
+                    .map(chat_unread)
                     .fold(0, u32::saturating_add),
             };
         }
@@ -341,11 +372,38 @@ fn matches_folder(chat: &Chat, folder: &Folder) -> bool {
         || (folder.broadcasts && chat.kind == crate::model::ChatKind::Channel)
 }
 
+/// Unread weight of one chat for folder and window counters.
+///
+/// A chat marked unread by hand has no message counter but still deserves a
+/// badge, so it counts as one.
+fn chat_unread(chat: &Chat) -> u32 {
+    chat.unread.max(u32::from(chat.unread_mark))
+}
+
 fn message_order(message: &Message) -> (bool, i64, MsgId) {
     if message.id < 0 {
         (true, message.date, message.id)
     } else {
         (false, 0, message.id)
+    }
+}
+
+/// Bound one chat's history to `cap`.
+///
+/// `keep_newest` is true for a fresh page or a live update: the oldest rows go.
+/// For a prepended page the newest rows go instead, so paging upwards makes
+/// progress. Unsent rows (negative ids) are never dropped.
+fn trim_history(feed: &mut Vec<Message>, keep_newest: bool, cap: usize) {
+    if feed.len() <= cap {
+        return;
+    }
+    let excess = feed.len() - cap;
+    if keep_newest {
+        feed.drain(..excess);
+    } else {
+        let positive = feed.iter().take_while(|message| message.id > 0).count();
+        let start = positive.saturating_sub(excess);
+        feed.drain(start..positive);
     }
 }
 
@@ -658,7 +716,8 @@ mod tests {
                 .iter()
                 .find(|folder| folder.id == 2)
                 .map(|folder| folder.unread),
-            Some(3)
+            // The manually marked chat counts as one unread message.
+            Some(4)
         );
         state.apply(Delta::ActiveFolder(3));
         assert_eq!(
@@ -759,5 +818,102 @@ mod tests {
         });
         assert_eq!(state.messages[&other_channel].len(), 2);
         assert_eq!(state.messages[&10][0].id, 43);
+    }
+
+    #[test]
+    fn history_is_bounded_to_the_cap_and_keeps_unsent_rows() {
+        let mut state = State::new();
+        let pending = message(-1, 1, 77);
+        state.apply(Delta::MessageUpsert(pending.clone()));
+        let messages: Vec<_> = (1..=HISTORY_CAP as i64 + 5)
+            .map(|id| message(id, 1, 0))
+            .collect();
+
+        state.apply(Delta::Messages {
+            chat_id: 1,
+            messages,
+            prepend: false,
+        });
+
+        let feed = &state.messages[&1];
+        assert_eq!(feed.len(), HISTORY_CAP);
+        assert_eq!(feed.iter().filter(|row| row.id < 0).count(), 1);
+        assert_eq!(feed.first().map(|row| row.id), Some(7));
+        assert!(feed.contains(&pending));
+    }
+
+    #[test]
+    fn prepending_older_history_drops_the_newest_rows() {
+        let mut state = State::new();
+        let current: Vec<_> = (100..100 + HISTORY_CAP as i64)
+            .map(|id| message(id, 1, 0))
+            .collect();
+        state.apply(Delta::Messages {
+            chat_id: 1,
+            messages: current,
+            prepend: false,
+        });
+        let older: Vec<_> = (1..=10).map(|id| message(id, 1, 0)).collect();
+
+        state.apply(Delta::Messages {
+            chat_id: 1,
+            messages: older,
+            prepend: true,
+        });
+
+        let feed = &state.messages[&1];
+        assert_eq!(feed.len(), HISTORY_CAP);
+        assert_eq!(feed.first().map(|row| row.id), Some(1));
+        assert_eq!(feed.last().map(|row| row.id), Some(589));
+    }
+
+    #[test]
+    fn a_live_upsert_past_the_cap_drops_the_oldest_row() {
+        let mut state = State::new();
+        let messages: Vec<_> = (1..=HISTORY_CAP as i64)
+            .map(|id| message(id, 1, 0))
+            .collect();
+        state.apply(Delta::Messages {
+            chat_id: 1,
+            messages,
+            prepend: false,
+        });
+
+        state.apply(Delta::MessageUpsert(message(HISTORY_CAP as i64 + 1, 1, 0)));
+
+        let feed = &state.messages[&1];
+        assert_eq!(feed.len(), HISTORY_CAP);
+        assert_eq!(feed.first().map(|row| row.id), Some(2));
+        assert_eq!(feed.last().map(|row| row.id), Some(HISTORY_CAP as i64 + 1));
+    }
+
+    #[test]
+    fn an_unread_mark_counts_as_one_in_a_folder_badge() {
+        let mut state = State::new();
+        let mut row = chat(1, 1, false);
+        row.unread_mark = true;
+        state.apply(Delta::Chats(vec![row]));
+        state.apply(Delta::Folders(vec![Folder {
+            id: 2,
+            exclude_read: true,
+            ..Folder::default()
+        }]));
+
+        assert_eq!(state.chats[0].folders, vec![0, 2]);
+        assert_eq!(state.folders[0].unread, 1);
+    }
+
+    #[test]
+    fn signing_out_keeps_appearance_settings() {
+        let mut state = State::new();
+        state.settings.font_percent = 130;
+        state.settings.send_by_enter = false;
+        state.apply(Delta::Chats(vec![chat(1, 1, false)]));
+
+        state.apply(Delta::SignedOut);
+
+        assert!(state.chats.is_empty());
+        assert_eq!(state.settings.font_percent, 130);
+        assert!(!state.settings.send_by_enter);
     }
 }
