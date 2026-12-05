@@ -93,13 +93,13 @@ impl ThemeTokens {
             border: iced::Border {
                 radius: if tail {
                     iced::border::Radius {
-                        top_left: 12.0,
-                        top_right: 12.0,
+                        top_left: 16.0,
+                        top_right: 16.0,
                         bottom_right: 4.0,
-                        bottom_left: 12.0,
+                        bottom_left: 16.0,
                     }
                 } else {
-                    iced::border::Radius::from(12.0)
+                    iced::border::Radius::from(16.0)
                 },
                 ..iced::Border::default()
             },

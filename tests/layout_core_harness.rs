@@ -62,11 +62,11 @@ fn bubble_width_bounds() {
         bubble_width("hello", 200, |s| s.chars().count() as u32 * 10),
         104
     );
-    assert_eq!(bubble_width("hello", 4000, chars), 120);
-    assert_eq!(bubble_width("", 4000, chars), 120);
+    assert_eq!(bubble_width("hello", 4000, chars), 160);
+    assert_eq!(bubble_width("", 4000, chars), 160);
     assert_eq!(
         bubble_width(&"x".repeat(100), 4000, |s| s.chars().count() as u32 * 10),
-        474
+        422
     );
 }
 

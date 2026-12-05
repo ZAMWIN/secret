@@ -101,7 +101,7 @@ pub fn bubble_width_for(text: &str, chat_width: u32, scale: u16) -> u32 {
 }
 
 fn bubble_text_width(width: u32) -> u32 {
-    width.saturating_sub(24)
+    width.saturating_sub(22)
 }
 
 fn is_media_placeholder(kind: Option<MediaKind>, text: &str) -> bool {
@@ -434,23 +434,62 @@ fn bubble(
         } else {
             (tokens.muted, tokens.muted)
         };
-        body = body.push(
-            button(
-                text(format!("↩ {sender}: {snippet}"))
-                    .size(11)
-                    .color(text_color)
-                    .width(iced::Length::Fixed(text_width as f32))
-                    .wrapping(Wrapping::None),
-            )
-            .on_press(UiMessage::Action(tg_app::UserAction::JumpTo {
+        let quote_color = if message.outgoing {
+            tokens.link
+        } else {
+            tokens.accent
+        };
+        let inner_width = text_width.saturating_sub(15);
+        let quote = container(
+            row![
+                container(Space::new())
+                    .width(3)
+                    .height(iced::Length::Fixed(30.0))
+                    .style(ThemeTokens::panel(iced::Color {
+                        a: 0.9,
+                        ..quote_color
+                    })),
+                Column::new()
+                    .spacing(0)
+                    .push(
+                        text(format!("↩ {sender}"))
+                            .size(11)
+                            .color(name_color)
+                            .width(iced::Length::Fixed(inner_width as f32))
+                            .wrapping(Wrapping::None)
+                    )
+                    .push(
+                        text(snippet)
+                            .size(11)
+                            .color(text_color)
+                            .width(iced::Length::Fixed(inner_width as f32))
+                            .wrapping(Wrapping::None)
+                    ),
+            ]
+            .spacing(4),
+        )
+        .padding([2, 4])
+        .width(iced::Length::Fixed(text_width as f32))
+        .style(move |_| iced::widget::container::Style {
+            background: Some(
+                iced::Color {
+                    a: 0.12,
+                    ..quote_color
+                }
+                .into(),
+            ),
+            border: iced::Border {
+                radius: 5.0.into(),
+                ..iced::Border::default()
+            },
+            ..iced::widget::container::Style::default()
+        });
+        body = body.push(mouse_area(quote).on_press(UiMessage::Action(
+            tg_app::UserAction::JumpTo {
                 chat: message.chat_id,
                 id: reply.id,
-            }))
-            .style(ThemeTokens::flat_button(
-                iced::Color::TRANSPARENT,
-                name_color,
-            )),
-        );
+            },
+        )));
     }
     if let Some(kind) = message.media {
         let (media_width, media_height) = media_size(kind, message.media_dimensions, text_width);
@@ -510,7 +549,7 @@ fn bubble(
     }
     body = body.push(footer);
     let content = container(body)
-        .padding([8, 12])
+        .padding([8, 11])
         .style(ThemeTokens::bubble(background, group_last));
     let bubble = container(mouse_area(content).on_press(UiMessage::OpenMenu(
         ContextTarget::Message {
@@ -671,8 +710,8 @@ mod tests {
 
     #[test]
     fn bubble_text_uses_the_inner_width_for_wrapping() {
-        assert_eq!(bubble_text_width(120), 96);
-        assert_eq!(bubble_text_width(480), 456);
+        assert_eq!(bubble_text_width(120), 98);
+        assert_eq!(bubble_text_width(430), 408);
     }
 
     #[test]
@@ -680,8 +719,8 @@ mod tests {
         let short = bubble_width_for("hi", 700, 100);
         let long = bubble_width_for(&"word ".repeat(60), 700, 100);
         assert!(short < long);
-        assert!(long <= 480);
-        assert!(short >= 120);
+        assert!(long <= 430);
+        assert!(short >= 160);
     }
 
     #[test]
