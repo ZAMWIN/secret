@@ -306,12 +306,6 @@ impl RealTg {
             .ok_or_else(|| anyhow!("chat {chat_id} is not loaded"))
     }
 
-    async fn remember(&self, info: &DialogInfo) {
-        let id = chat_id(info.peer.id);
-        self.peers.lock().await.insert(id, info.peer);
-        self.reads.lock().await.insert(id, info.read_outbox_max_id);
-    }
-
     async fn refresh_self_id(&self) -> Result<()> {
         let self_id = self
             .client
@@ -548,22 +542,55 @@ fn translate(event: CoreLiveEvent, self_id: Option<PeerId>) -> Option<LiveEvent>
 impl TgClient for RealTg {
     async fn chats(&self) -> Result<Vec<Chat>> {
         let dialogs_started = tg_core::perf::start();
-        let mut iter = client::new_dialog_iter(&self.client);
-        let mut chats = Vec::new();
-        for page_index in 0..(DIALOG_CAP / DIALOG_PAGE) {
-            let page = client::list_dialogs(&mut iter, DIALOG_PAGE).await?;
-            if page_index == 0 {
-                tg_core::perf::record("first_dialogs", dialogs_started);
+        // The first page returns to the worker; the rest stream as live events
+        // so the window paints the chat list before all dialogs are fetched.
+        let (first_tx, first_rx) = tokio::sync::oneshot::channel();
+        let client = self.client.clone();
+        let live = self.live.clone();
+        let peers = Arc::clone(&self.peers);
+        let reads = Arc::clone(&self.reads);
+        self.spawn_update_task(async move {
+            let mut iter = client::new_dialog_iter(&client);
+            let mut loaded = 0usize;
+            let mut first = Some(first_tx);
+            loop {
+                match client::list_dialogs(&mut iter, DIALOG_PAGE).await {
+                    Ok(page) => {
+                        loaded = loaded.saturating_add(page.dialogs.len());
+                        for info in &page.dialogs {
+                            let id = chat_id(info.peer.id);
+                            peers.lock().await.insert(id, info.peer);
+                            reads.lock().await.insert(id, info.read_outbox_max_id);
+                        }
+                        let chats: Vec<Chat> = page.dialogs.into_iter().map(map_chat).collect();
+                        match first.take() {
+                            Some(tx) => {
+                                let _ = tx.send(Ok(chats));
+                            }
+                            None if !chats.is_empty() => {
+                                let _ = live.send(LiveEvent::DialogPage(chats));
+                            }
+                            None => {}
+                        }
+                        if page.exhausted || loaded >= DIALOG_CAP {
+                            break;
+                        }
+                    }
+                    Err(error) => {
+                        match first.take() {
+                            Some(tx) => {
+                                let _ = tx.send(Err(error));
+                            }
+                            None => tracing::warn!(%error, "dialog paging stopped"),
+                        }
+                        break;
+                    }
+                }
             }
-            for info in page.dialogs {
-                self.remember(&info).await;
-                chats.push(map_chat(info));
-            }
-            if page.exhausted || chats.len() >= DIALOG_CAP {
-                break;
-            }
-        }
-        tg_core::perf::record("dialogs_full", dialogs_started);
+        })
+        .await;
+        let chats = first_rx.await.context("dialog loading stopped")??;
+        tg_core::perf::record("first_dialogs", dialogs_started);
         self.start_updates().await;
         Ok(chats)
     }

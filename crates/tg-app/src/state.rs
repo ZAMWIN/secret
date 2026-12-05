@@ -105,6 +105,17 @@ impl State {
                 self.rebuild_title_keys();
                 self.refresh_folders();
             }
+            Delta::ChatsAppend(chats) => {
+                for chat in chats {
+                    // A live update may already have fresher data for this id.
+                    if !self.chats.iter().any(|row| row.id == chat.id) {
+                        self.chats.push(chat);
+                    }
+                }
+                Self::sort(&mut self.chats);
+                self.rebuild_title_keys();
+                self.refresh_folders();
+            }
             Delta::ChatUpsert(chat) => {
                 self.title_keys.insert(chat.id, chat.title.to_lowercase());
                 let id = chat.id;
@@ -483,6 +494,23 @@ mod tests {
 
         state.apply(Delta::ChatUpsert(chat(2, 1, true)));
         assert_eq!(ids(&state), vec![2, 1, 3]);
+    }
+
+    #[test]
+    fn appended_dialog_pages_extend_the_list_without_replacing_live_rows() {
+        let mut state = State::new();
+        state.apply(Delta::Chats(vec![chat(1, 10, false)]));
+
+        state.apply(Delta::ChatsAppend(vec![
+            chat(2, 20, false),
+            chat(1, 99, false),
+        ]));
+
+        assert_eq!(
+            state.chats.iter().map(|row| row.id).collect::<Vec<_>>(),
+            vec![2, 1]
+        );
+        assert_eq!(state.chats[1].date, 10, "an existing row keeps live data");
     }
 
     #[test]

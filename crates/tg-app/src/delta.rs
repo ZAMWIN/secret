@@ -64,6 +64,8 @@ pub enum Status {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Delta {
     Chats(Vec<Chat>),
+    /// A later dialog page; existing rows win over the server copy.
+    ChatsAppend(Vec<Chat>),
     ChatUpsert(Chat),
     ChatRemoved(ChatId),
     /// A requested chat or sender avatar became available.

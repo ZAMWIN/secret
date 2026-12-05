@@ -24,6 +24,8 @@ pub struct Acknowledgement {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LiveEvent {
     Disconnected(String),
+    /// A later page of dialogs finished loading after the first one.
+    DialogPage(Vec<Chat>),
     NewMessage(Message),
     Edited(Message),
     MediaReady {

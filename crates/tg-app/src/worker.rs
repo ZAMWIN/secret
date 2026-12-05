@@ -703,6 +703,16 @@ impl<C: TgClient> Worker<C> {
     async fn live_event(&mut self, event: LiveEvent) {
         match event {
             LiveEvent::Disconnected(error) => self.apply(Delta::Status(Status::Error(error))),
+            LiveEvent::DialogPage(chats) => {
+                let first = chats.first().map(|chat| chat.id);
+                self.apply(Delta::ChatsAppend(chats));
+                self.publish_unread();
+                if self.state.selected.is_none() {
+                    if let Some(id) = first {
+                        self.select_chat(id).await;
+                    }
+                }
+            }
             LiveEvent::NewMessage(message) => {
                 let mut message = message;
                 resolve_reply(&self.state, &mut message);
@@ -1242,6 +1252,21 @@ mod tests {
             Some(8),
             "a loaded jump must not reload the conversation"
         );
+    }
+
+    #[tokio::test]
+    async fn a_later_dialog_page_is_appended_and_opens_the_first_chat() {
+        let mock = MockTg::new();
+        let live = mock.subscribe();
+        let (_action_tx, action_rx) = mpsc::unbounded_channel();
+        let (delta_tx, _delta_rx) = mpsc::unbounded_channel();
+        let mut worker = Worker::new(mock.clone(), live, action_rx, delta_tx);
+        let page = mock.chats().await.expect("fixture chats");
+
+        worker.live_event(LiveEvent::DialogPage(page)).await;
+
+        assert_eq!(worker.state.chats.len(), 6);
+        assert_eq!(worker.state.selected, Some(10));
     }
 
     #[test]

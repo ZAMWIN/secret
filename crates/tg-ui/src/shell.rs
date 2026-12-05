@@ -262,7 +262,7 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
                 || matches!(&delta, Delta::Query(query) if *query != app.state.query);
             let request_sidebar_avatars = matches!(
                 &delta,
-                Delta::Chats(_) | Delta::ActiveFolder(_) | Delta::Query(_)
+                Delta::Chats(_) | Delta::ChatsAppend(_) | Delta::ActiveFolder(_) | Delta::Query(_)
             );
             let chat_changed = match &delta {
                 Delta::Messages { chat_id, .. } => Some(*chat_id) == selected,
