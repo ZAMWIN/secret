@@ -19,10 +19,8 @@ use crate::client::{Acknowledgement, LiveEvent, TgClient};
 use crate::delta::{Delta, LoginStep, Status};
 use crate::model::{AvatarTarget, ChatKind, DeleteScope, Message, Preview, RasterImage, SendState};
 use crate::reads::ReadQueue;
-use crate::state::State;
+use crate::state::{State, HISTORY_CAP};
 
-/// Maximum history rows held in memory for one chat.
-pub const HISTORY_CAP: usize = 500;
 /// Maximum dialogs held in memory.
 pub const DIALOG_CAP: usize = 1_000;
 
@@ -434,7 +432,7 @@ impl<C: TgClient> Worker<C> {
                 .await;
                 self.request_avatars(avatar_targets).await;
                 if let Some(message_id) = newest {
-                    let _ = self.client.read(id, message_id).await;
+                    self.queue_read(id, message_id);
                     self.apply(Delta::ChatRead(id));
                     self.publish_unread();
                 }
@@ -675,6 +673,15 @@ impl<C: TgClient> Worker<C> {
     }
 
     /// Advance the read cursor without blocking the worker loop.
+    ///
+    /// Targets are coalesced per chat: at most one request is in flight and a
+    /// lower or equal target is never sent after a higher one.
+    fn queue_read(&mut self, chat: i64, id: i64) {
+        if let Some(next) = self.reads.push(chat, id) {
+            self.spawn_read(chat, next);
+        }
+    }
+
     fn spawn_read(&self, chat: i64, id: i64) {
         let client = Arc::clone(&self.client);
         let done = self.reads_done_tx.clone();
@@ -721,7 +728,7 @@ impl<C: TgClient> Worker<C> {
                     self.publish_unread();
                 }
                 if self.state.selected == Some(chat) && !message.outgoing {
-                    let _ = self.client.read(chat, message.id).await;
+                    self.queue_read(chat, message.id);
                     self.apply(Delta::ChatRead(chat));
                     self.publish_unread();
                 }

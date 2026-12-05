@@ -5,23 +5,30 @@
 //! worker loop, so targets are collapsed to the highest id and at most one
 //! request per chat is in flight at a time.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use crate::model::{ChatId, MsgId};
 
-/// Highest pending read target per chat plus the chats with a request in flight.
+/// Highest pending read target per chat plus the id currently in flight.
 #[derive(Debug, Default)]
 pub struct ReadQueue {
     pending: HashMap<ChatId, MsgId>,
-    in_flight: HashSet<ChatId>,
+    in_flight: HashMap<ChatId, MsgId>,
 }
 
 impl ReadQueue {
     /// Record a new target and return the id to send now, if the chat is idle.
+    ///
+    /// A target at or below the highest id already sent or queued for this chat
+    /// is dropped: a read cursor must never move backwards.
     pub fn push(&mut self, chat: ChatId, id: MsgId) -> Option<MsgId> {
-        let pending = self.pending.entry(chat).or_insert(id);
-        if id > *pending {
-            *pending = id;
+        let highest = self
+            .in_flight
+            .get(&chat)
+            .copied()
+            .max(self.pending.get(&chat).copied());
+        if highest.is_none_or(|highest| id > highest) {
+            self.pending.insert(chat, id);
         }
         self.take(chat)
     }
@@ -34,16 +41,12 @@ impl ReadQueue {
     }
 
     fn take(&mut self, chat: ChatId) -> Option<MsgId> {
-        if !self.in_flight.insert(chat) {
+        if self.in_flight.contains_key(&chat) {
             return None;
         }
-        match self.pending.remove(&chat) {
-            Some(id) => Some(id),
-            None => {
-                self.in_flight.remove(&chat);
-                None
-            }
-        }
+        let id = self.pending.remove(&chat)?;
+        self.in_flight.insert(chat, id);
+        Some(id)
     }
 }
 
@@ -79,6 +82,15 @@ mod tests {
 
         assert_eq!(queue.push(10, 8), Some(8));
         assert_eq!(queue.push(10, 3), None);
+        assert_eq!(queue.finished(10), None);
+    }
+
+    #[test]
+    fn an_equal_target_is_not_sent_twice() {
+        let mut queue = ReadQueue::default();
+
+        assert_eq!(queue.push(10, 8), Some(8));
+        assert_eq!(queue.push(10, 8), None);
         assert_eq!(queue.finished(10), None);
     }
 }
