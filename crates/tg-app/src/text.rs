@@ -1,9 +1,14 @@
 //! Lightweight inline entity rendering for bubbles.
 //!
-//! Telegram sends styled ranges as UTF-16 offsets. The worker stores plain
-//! text; this module converts the supported markers into spans that the Iced
-//! shell renders. Spoiler and blockquote are intentionally reduced to plain
-//! spans (see `DECISIONS.md`).
+//! Telegram sends styled ranges as UTF-16 offsets. `tg-core` projects them to a
+//! small Markdown subset (`**bold**`, `_italic_`, `~~strike~~`, `` `code` ``,
+//! `[label](url)`, `<u>underline</u>` and `<font …>spoiler</font>`) and escapes
+//! every Markdown-special character with a backslash. This module parses that
+//! exact subset in one linear pass: escapes are honoured, and the tag-based
+//! underline/spoiler forms never leak as literal text.
+//!
+//! Spoiler and blockquote are intentionally reduced to plain spans (see
+//! `DECISIONS.md`).
 
 /// Visual style of one text run.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,60 +31,42 @@ pub struct Span {
     pub kind: SpanKind,
 }
 
-/// Parse the small inline-markup subset used by fixtures and user drafts.
+/// Parse the inline-markup subset produced by `tg-core` and used by fixtures.
 ///
 /// Supported: `**bold**`, `_italic_`, `~~strike~~`, `` `code` ``,
-/// `[label](url)`, and `@mention`. Unknown markers remain plain text.
+/// `[label](url)`, `@mention`, `<u>underline</u>` and `<font …>text</font>`.
+/// A backslash makes the next character literal. Unknown markers stay plain.
 pub fn parse(text: &str) -> Vec<Span> {
+    let chars: Vec<char> = text.chars().collect();
     let mut spans = Vec::new();
     let mut plain = String::new();
-    let chars: Vec<char> = text.chars().collect();
     let mut index = 0;
 
     while index < chars.len() {
-        let rest: String = chars[index..].iter().collect();
-        if let Some(marker) = ["**", "~~", "`", "[", "@", "_"]
-            .iter()
-            .find(|marker| rest.starts_with(**marker))
-        {
-            if !plain.is_empty() {
-                spans.push(Span {
-                    text: std::mem::take(&mut plain),
-                    kind: SpanKind::Plain,
-                });
+        if chars[index] == '\\' {
+            match chars.get(index + 1) {
+                Some(&escaped) => {
+                    plain.push(escaped);
+                    index += 2;
+                }
+                None => {
+                    plain.push('\\');
+                    index += 1;
+                }
             }
-            let marker = *marker;
-            if marker == "@" {
-                let end = chars[index + 1..]
-                    .iter()
-                    .position(|ch| ch.is_whitespace() || *ch == ' ')
-                    .map(|offset| index + 1 + offset)
-                    .unwrap_or(chars.len());
-                spans.push(Span {
-                    text: chars[index..end].iter().collect(),
-                    kind: SpanKind::Mention,
-                });
-                index = end;
-                continue;
-            }
-            if let Some(consumed) = parse_pair(&chars[index..], marker) {
-                spans.push(consumed);
-                index += consumed_len(&chars[index..], marker);
-                continue;
-            }
-            plain.push(chars[index]);
-            index += 1;
+            continue;
+        }
+        if let Some((span, next)) = marker(&chars, index) {
+            flush(&mut spans, &mut plain);
+            spans.push(span);
+            index = next;
             continue;
         }
         plain.push(chars[index]);
         index += 1;
     }
-    if !plain.is_empty() {
-        spans.push(Span {
-            text: plain,
-            kind: SpanKind::Plain,
-        });
-    }
+
+    flush(&mut spans, &mut plain);
     if spans.is_empty() {
         spans.push(Span {
             text: String::new(),
@@ -89,48 +76,164 @@ pub fn parse(text: &str) -> Vec<Span> {
     spans
 }
 
-fn parse_pair(chars: &[char], marker: &str) -> Option<Span> {
-    let open: Vec<char> = marker.chars().collect();
-    let close: &[char] = if marker == "[" { &[] } else { &open };
-    let start = open.len();
-    let end = if marker == "[" {
-        chars.iter().position(|ch| *ch == ']')?
-    } else {
-        chars[start..].iter().position(|ch| *ch == close[0])? + start
-    };
-    let body: String = chars[start..end].iter().collect();
-    let kind = match marker {
-        "**" => SpanKind::Bold,
-        "~~" => SpanKind::Strike,
-        "`" => SpanKind::Code,
-        "[" => {
-            let after = end + 1;
-            if chars.get(after) != Some(&'(') {
-                return None;
-            }
-            let url_end = chars[after + 1..].iter().position(|ch| *ch == ')')? + after + 1;
-            SpanKind::Link(chars[after + 1..url_end].iter().collect())
-        }
-        "_" => SpanKind::Italic,
-        _ => SpanKind::Plain,
-    };
-    Some(Span { text: body, kind })
+/// Recognise one marker at `index`, returning its span and the next index.
+fn marker(chars: &[char], index: usize) -> Option<(Span, usize)> {
+    let rest = &chars[index..];
+    if rest.starts_with(&['*', '*']) {
+        return pair(chars, index, &['*', '*'], SpanKind::Bold);
+    }
+    if rest.starts_with(&['~', '~']) {
+        return pair(chars, index, &['~', '~'], SpanKind::Strike);
+    }
+    if rest.starts_with(&['<', 'u', '>']) {
+        return wrapped(
+            chars,
+            index,
+            &['<', 'u', '>'],
+            &['<', '/', 'u', '>'],
+            SpanKind::Underline,
+        );
+    }
+    if rest.starts_with(&['<', 'f', 'o', 'n', 't']) {
+        let tag_end = find(chars, index + 5, &['>'])?;
+        return wrapped(
+            chars,
+            tag_end + 1,
+            &[],
+            &['<', '/', 'f', 'o', 'n', 't', '>'],
+            SpanKind::Plain,
+        );
+    }
+    match rest.first()? {
+        '`' => pair_unescaped(chars, index, '`', SpanKind::Code),
+        '_' => pair_unescaped(chars, index, '_', SpanKind::Italic),
+        '[' => link(chars, index),
+        '@' => mention(chars, index),
+        _ => None,
+    }
 }
 
-fn consumed_len(chars: &[char], marker: &str) -> usize {
-    if marker == "[" {
-        chars
-            .iter()
-            .position(|ch| *ch == ')')
-            .map(|i| i + 1)
-            .unwrap_or(chars.len())
-    } else {
-        let open: Vec<char> = marker.chars().collect();
-        let rest = &chars[open.len()..];
-        rest.iter()
-            .position(|ch| *ch == open[0])
-            .map(|i| i + open.len() * 2)
-            .unwrap_or(chars.len())
+fn pair(chars: &[char], index: usize, needle: &[char], kind: SpanKind) -> Option<(Span, usize)> {
+    let start = index + needle.len();
+    let end = find(chars, start, needle)?;
+    Some((
+        Span {
+            text: unescape(&chars[start..end]),
+            kind,
+        },
+        end + needle.len(),
+    ))
+}
+
+fn pair_unescaped(
+    chars: &[char],
+    index: usize,
+    target: char,
+    kind: SpanKind,
+) -> Option<(Span, usize)> {
+    let start = index + 1;
+    let end = find_unescaped(chars, start, target)?;
+    Some((
+        Span {
+            text: unescape(&chars[start..end]),
+            kind,
+        },
+        end + 1,
+    ))
+}
+
+fn wrapped(
+    chars: &[char],
+    index: usize,
+    open: &[char],
+    close: &[char],
+    kind: SpanKind,
+) -> Option<(Span, usize)> {
+    let start = index + open.len();
+    let end = find(chars, start, close)?;
+    Some((
+        Span {
+            text: unescape(&chars[start..end]),
+            kind,
+        },
+        end + close.len(),
+    ))
+}
+
+fn link(chars: &[char], index: usize) -> Option<(Span, usize)> {
+    let label_end = find_unescaped(chars, index + 1, ']')?;
+    if chars.get(label_end + 1) != Some(&'(') {
+        return None;
+    }
+    let url_end = find(chars, label_end + 2, &[')'])?;
+    Some((
+        Span {
+            text: unescape(&chars[index + 1..label_end]),
+            kind: SpanKind::Link(unescape(&chars[label_end + 2..url_end])),
+        },
+        url_end + 1,
+    ))
+}
+
+fn mention(chars: &[char], index: usize) -> Option<(Span, usize)> {
+    let end = chars[index + 1..]
+        .iter()
+        .position(|ch| ch.is_whitespace())
+        .map(|offset| index + 1 + offset)
+        .unwrap_or(chars.len());
+    Some((
+        Span {
+            text: chars[index..end].iter().collect(),
+            kind: SpanKind::Mention,
+        },
+        end,
+    ))
+}
+
+/// First occurrence of `needle` at or after `from`.
+fn find(chars: &[char], from: usize, needle: &[char]) -> Option<usize> {
+    if needle.is_empty() {
+        return Some(from);
+    }
+    (from..=chars.len().checked_sub(needle.len())?)
+        .find(|&start| &chars[start..start + needle.len()] == needle)
+}
+
+/// First unescaped `target` at or after `from`.
+fn find_unescaped(chars: &[char], from: usize, target: char) -> Option<usize> {
+    let mut index = from;
+    while index < chars.len() {
+        match chars[index] {
+            '\\' => index += 2,
+            ch if ch == target => return Some(index),
+            _ => index += 1,
+        }
+    }
+    None
+}
+
+/// Drop the backslash before each escaped character.
+fn unescape(chars: &[char]) -> String {
+    let mut out = String::with_capacity(chars.len());
+    let mut index = 0;
+    while index < chars.len() {
+        if chars[index] == '\\' && index + 1 < chars.len() {
+            out.push(chars[index + 1]);
+            index += 2;
+        } else {
+            out.push(chars[index]);
+            index += 1;
+        }
+    }
+    out
+}
+
+fn flush(spans: &mut Vec<Span>, plain: &mut String) {
+    if !plain.is_empty() {
+        spans.push(Span {
+            text: std::mem::take(plain),
+            kind: SpanKind::Plain,
+        });
     }
 }
 
@@ -172,5 +275,47 @@ mod tests {
                 kind: SpanKind::Plain
             }]
         );
+    }
+
+    #[test]
+    fn underline_and_spoiler_tags_never_leak_as_text() {
+        let spans = parse("<u>under</u> <font color=\"#7f7f7f\">hidden</font>");
+
+        assert!(spans
+            .iter()
+            .any(|span| span.kind == SpanKind::Underline && span.text == "under"));
+        assert!(spans
+            .iter()
+            .any(|span| span.kind == SpanKind::Plain && span.text == "hidden"));
+        assert!(!plain_text(&spans).contains('<'));
+    }
+
+    #[test]
+    fn escaped_markers_stay_literal() {
+        let spans = parse(r"\*not bold\* and \_not italic\_");
+
+        assert_eq!(plain_text(&spans), "*not bold* and _not italic_");
+        assert!(spans.iter().all(|span| span.kind == SpanKind::Plain));
+    }
+
+    #[test]
+    fn an_escaped_closing_marker_does_not_end_a_span() {
+        let spans = parse("**a\\`b**");
+
+        assert_eq!(spans[0].kind, SpanKind::Bold);
+        assert_eq!(spans[0].text, "a`b");
+    }
+
+    #[test]
+    fn an_escaped_bracket_stays_inside_a_link_label() {
+        let spans = parse("[a\\]b](https://example.com)");
+
+        assert_eq!(spans[0].text, "a]b");
+        assert!(matches!(spans[0].kind, SpanKind::Link(ref url) if url == "https://example.com"));
+    }
+
+    #[test]
+    fn an_escaped_backslash_is_one_literal_backslash() {
+        assert_eq!(plain_text(&parse(r"a\\b")), r"a\b");
     }
 }
