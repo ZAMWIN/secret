@@ -167,9 +167,7 @@ fn dialog_row(
     let has_unread = show_unread && (chat.unread > 0 || chat.unread_mark);
     let body_width = row_body_width(sidebar_width, has_unread);
     let date_width = measure_text(&date, 13);
-    let name_width = body_width
-        .saturating_sub(date_width)
-        .saturating_sub(if chat.pinned { PIN_WIDTH } else { 0 });
+    let name_width = body_width.saturating_sub(date_width);
     let badge = if chat.muted {
         tokens.muted
     } else {
@@ -181,7 +179,7 @@ fn dialog_row(
         .color(tokens.text)
         .width(iced::Length::Fixed(name_width as f32))
         .wrapping(Wrapping::None);
-    let mut head = row![
+    let head = row![
         name,
         text(date)
             .size(13)
@@ -190,17 +188,24 @@ fn dialog_row(
             .wrapping(Wrapping::None)
     ]
     .width(iced::Length::Fixed(body_width as f32));
-    if chat.pinned {
-        head = head.push(
+    // tdesktop paints the pin at the end of the preview line, not by the name.
+    let preview_width = body_width.saturating_sub(if chat.pinned { PIN_WIDTH } else { 0 });
+    let preview = if chat.draft.is_empty() {
+        preview_row(&chat.preview, preview_width, tokens)
+    } else {
+        preview_row(&Preview::Draft(chat.draft.clone()), preview_width, tokens)
+    };
+    let preview: Element<'static, Message> = if chat.pinned {
+        row![
+            preview,
             svg(icons::handle("map-pin"))
                 .width(PIN_WIDTH)
-                .height(PIN_WIDTH),
-        );
-    }
-    let preview = if chat.draft.is_empty() {
-        preview_row(&chat.preview, body_width, tokens)
+                .height(PIN_WIDTH)
+        ]
+        .width(iced::Length::Fixed(body_width as f32))
+        .into()
     } else {
-        preview_row(&Preview::Draft(chat.draft.clone()), body_width, tokens)
+        preview
     };
     let body = Column::new()
         .width(iced::Length::Fixed(body_width as f32))

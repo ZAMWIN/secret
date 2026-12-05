@@ -70,6 +70,8 @@ pub struct App {
     closing_window: Option<iced::window::Id>,
     search_timer: Option<iced::task::Handle>,
     last_typing: Option<Instant>,
+    /// When the current typing indicator arrived; it expires like tdesktop's.
+    typing_since: Option<Instant>,
     /// Local settings panel visibility.
     settings_open: bool,
     /// Oldest message id already requested for the open chat.
@@ -117,6 +119,7 @@ impl Default for App {
             closing_window: None,
             search_timer: None,
             last_typing: None,
+            typing_since: None,
             older_request: None,
             search_open: false,
             forwarding: None,
@@ -309,6 +312,11 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
                 if *total != app.state.unread_total {
                     crate::taskbar::set_overlay(*total);
                 }
+            }
+            match &delta {
+                Delta::Typing(Some(_)) => app.typing_since = Some(Instant::now()),
+                Delta::Typing(None) => app.typing_since = None,
+                _ => {}
             }
             let restore_draft = matches!(&delta, Delta::Selected(_))
                 || matches!(&delta, Delta::Editing(None) if app.state.editing.is_some());
@@ -709,9 +717,21 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
                 app.notice.clear();
                 app.notice_since = None;
             }
+            if typing_expired(app.typing_since, Instant::now()) {
+                app.typing_since = None;
+                app.state.apply(Delta::Typing(None));
+            }
             write_preferences(app)
         }
     }
+}
+
+/// How long a typing indicator stays visible, as in tdesktop.
+const TYPING_TIMEOUT: Duration = Duration::from_secs(6);
+
+/// Whether a typing indicator that started at `since` has expired by `now`.
+fn typing_expired(since: Option<Instant>, now: Instant) -> bool {
+    since.is_some_and(|since| now.duration_since(since) >= TYPING_TIMEOUT)
 }
 
 fn finish_drafts(app: &mut App) -> Task<Message> {
@@ -1255,7 +1275,7 @@ fn header<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message> {
             .into(),
         None => text(title).size(15).color(tokens.text).into(),
     };
-    let identity = row![title_widget, text(presence).size(11).color(tokens.muted)].spacing(10);
+    let identity = column![title_widget, text(presence).size(11).color(tokens.muted)].spacing(0);
     let mut actions = row![button(crate::icons::icon("search", 20))
         .on_press(Message::ToggleSearch)
         .style(Tokens::flat_button(tokens.header_bg, tokens.muted))];
@@ -1292,7 +1312,7 @@ fn header<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message> {
 
 fn header_presence(app: &App) -> String {
     if app.state.typing.is_some() {
-        "typing...".to_owned()
+        "typing".to_owned()
     } else if let Some(presence) = &app.state.presence {
         presence.clone()
     } else if app
@@ -1581,6 +1601,14 @@ mod tests {
 
         config.rail_side = Side::Top;
         assert_eq!(panel_order(&config), ["rail", "sidebar", "chat"]);
+    }
+
+    #[test]
+    fn typing_expires_after_six_seconds() {
+        let start = Instant::now();
+        assert!(!typing_expired(Some(start), start + Duration::from_secs(5)));
+        assert!(typing_expired(Some(start), start + Duration::from_secs(6)));
+        assert!(!typing_expired(None, start));
     }
 
     #[test]

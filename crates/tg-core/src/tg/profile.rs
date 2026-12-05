@@ -35,11 +35,11 @@ impl Presence {
     pub fn label(self, now: i64) -> &'static str {
         match self {
             Self::Unknown => "",
-            Self::OnlineUntil(expiry) if i64::from(expiry) > now => "Online",
-            Self::OnlineUntil(_) | Self::Offline => "Offline",
-            Self::Recently => "Last seen recently",
-            Self::LastWeek => "Last seen within a week",
-            Self::LastMonth => "Last seen within a month",
+            Self::OnlineUntil(expiry) if i64::from(expiry) > now => "online",
+            Self::OnlineUntil(_) | Self::Offline => "offline",
+            Self::Recently => "last seen recently",
+            Self::LastWeek => "last seen within a week",
+            Self::LastMonth => "last seen within a month",
         }
     }
 }
@@ -90,7 +90,7 @@ mod tests {
         let online = Presence::from(&UserStatus::Online(types::UserStatusOnline {
             expires: 101,
         }));
-        assert_eq!(online.label(100), "Online");
-        assert_eq!(online.label(101), "Offline");
+        assert_eq!(online.label(100), "online");
+        assert_eq!(online.label(101), "offline");
     }
 }
