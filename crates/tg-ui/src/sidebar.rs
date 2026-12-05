@@ -10,7 +10,7 @@ use std::ops::Range;
 use chrono::Offset;
 use iced::widget::text::Wrapping;
 use iced::widget::{
-    button, container, image, row, scrollable, svg, text, text_input, Column, Space,
+    button, container, image, row, scrollable, stack, svg, text, text_input, Column, Space,
 };
 use iced::{ContentFit, Element, Fill};
 use tg_app::layout_config::LayoutConfig;
@@ -144,6 +144,26 @@ fn measure_text(value: &str, font_size: u16) -> u32 {
     layout_core::text_width(value, font_size)
 }
 
+/// Overlay a small presence dot at the avatar's bottom-right corner.
+fn with_online_dot(
+    avatar: Element<'static, Message>,
+    online: bool,
+    tokens: &ThemeTokens,
+) -> Element<'static, Message> {
+    if !online {
+        return avatar;
+    }
+    let dot = container(Space::new())
+        .center(10)
+        .style(ThemeTokens::avatar(tokens.online));
+    let layer = container(dot)
+        .width(Fill)
+        .height(Fill)
+        .align_x(iced::alignment::Horizontal::Right)
+        .align_y(iced::alignment::Vertical::Bottom);
+    stack![avatar, layer].into()
+}
+
 fn row_body_width(sidebar_width: u32, has_unread: bool) -> u32 {
     let fixed = u32::from(PANEL_PADDING) * 2
         + u32::from(ROW_PADDING_H) * 2
@@ -225,6 +245,7 @@ fn dialog_row(
             .style(ThemeTokens::avatar(rgb(chat.color)))
             .into()
     };
+    let avatar = with_online_dot(avatar, chat.online, tokens);
     let mut content = row![avatar, body]
         .spacing(CONTENT_GAP)
         .padding([ROW_PADDING_V, ROW_PADDING_H])

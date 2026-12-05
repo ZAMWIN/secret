@@ -964,7 +964,9 @@ pub fn view(app: &App) -> Element<'_, Message> {
         chat = chat.push(settings_panel(app, &tokens));
     }
     if let Some(ContextTarget::Chat(id)) = app.menu {
-        chat = chat.push(chat_menu(id, &tokens));
+        if let Some(row) = app.state.chats.iter().find(|row| row.id == id) {
+            chat = chat.push(chat_menu(id, row.pinned, row.archived, &tokens));
+        }
     }
     chat = chat
         .push(container(center).width(Fill).height(Fill))
@@ -1291,13 +1293,13 @@ fn header<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message> {
             .on_press(Message::ToggleSettings)
             .style(Tokens::flat_button(tokens.header_bg, tokens.muted)),
     );
-    actions = actions.push(
-        button(text("⋮").size(16).color(tokens.text))
-            .on_press(Message::OpenMenu(ContextTarget::Chat(
-                app.state.selected.unwrap_or(0),
-            )))
-            .style(Tokens::flat_button(tokens.header_bg, tokens.text)),
-    );
+    if let Some(id) = app.state.selected {
+        actions = actions.push(
+            button(text("⋮").size(16).color(tokens.text))
+                .on_press(Message::OpenMenu(ContextTarget::Chat(id)))
+                .style(Tokens::flat_button(tokens.header_bg, tokens.text)),
+        );
+    }
     let bar = row![identity, Space::new().width(Fill), actions]
         .width(Fill)
         .spacing(10)
@@ -1327,18 +1329,27 @@ fn header_presence(app: &App) -> String {
     }
 }
 
-fn chat_menu(id: i64, tokens: &ThemeTokens) -> Element<'static, Message> {
+fn chat_menu(
+    id: i64,
+    pinned: bool,
+    archived: bool,
+    tokens: &ThemeTokens,
+) -> Element<'static, Message> {
     container(
         row![
             button(text("Profile")).on_press(Message::Action(UserAction::OpenProfile(id))),
-            button(text("Pin")).on_press(Message::Action(UserAction::Pin {
-                chat: id,
-                pin: true,
-            })),
-            button(text("Archive")).on_press(Message::Action(UserAction::Archive {
-                chat: id,
-                archive: true,
-            })),
+            button(text(if pinned { "Unpin" } else { "Pin" })).on_press(Message::Action(
+                UserAction::Pin {
+                    chat: id,
+                    pin: !pinned,
+                }
+            )),
+            button(text(if archived { "Unarchive" } else { "Archive" })).on_press(Message::Action(
+                UserAction::Archive {
+                    chat: id,
+                    archive: !archived,
+                }
+            )),
             button(text("Close")).on_press(Message::CloseMenu),
         ]
         .spacing(6)
