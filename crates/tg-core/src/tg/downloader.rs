@@ -260,6 +260,21 @@ pub async fn media_cache_size() -> Result<u64> {
     Ok(size)
 }
 
+/// A media failure that retrying cannot fix, such as an animated sticker.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub struct UnsupportedMedia(pub String);
+
+/// Reject attachments this client can never render instead of retrying them.
+fn unsupported(media: &Media) -> Option<UnsupportedMedia> {
+    match media {
+        Media::Sticker(sticker) if sticker.is_animated() => {
+            Some(UnsupportedMedia("animated sticker".into()))
+        }
+        _ => None,
+    }
+}
+
 /// Download a message's photo or sticker unless it is already cached.
 ///
 /// # Errors
@@ -268,6 +283,9 @@ pub async fn media_cache_size() -> Result<u64> {
 /// MTProto download.
 pub async fn download_media(client: &Client, msg: &Message, cache_dir: &Path) -> Result<PathBuf> {
     let media = msg.media().context("message has no media")?;
+    if let Some(error) = unsupported(&media) {
+        return Err(error.into());
+    }
     download_from_media(client, &media, cache_dir).await
 }
 
@@ -285,6 +303,9 @@ pub async fn download_media_preview(
     cache_dir: &Path,
 ) -> Result<PathBuf> {
     let media = msg.media().context("message has no media")?;
+    if let Some(error) = unsupported(&media) {
+        return Err(error.into());
+    }
     let reference = media_ref(&media).context("unsupported media kind")?;
     let target = preview_path(cache_dir, reference.file_id);
     if cache::hit(&target) {

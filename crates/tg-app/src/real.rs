@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use anyhow::{anyhow, Context as _, Result};
 use tg_core::tg::auth_session::{AuthSession, AuthStep};
 use tg_core::tg::client::{self, DialogInfo, DialogKind, FolderInfo, MessageInfo as CoreMessage};
-use tg_core::tg::downloader::{DownloadableMessage, MediaKind as CoreMediaKind};
+use tg_core::tg::downloader::{DownloadableMessage, MediaKind as CoreMediaKind, UnsupportedMedia};
 use tg_core::tg::updates::{self, DeleteScope as CoreDeleteScope, LiveEvent as CoreLiveEvent};
 use tg_core::tg::{Client, PeerId, PeerRef};
 use tokio::sync::{broadcast, Mutex, OnceCell, RwLock, Semaphore};
@@ -39,6 +39,8 @@ const SENDER_PEER_CAP: usize = 512;
 const AVATAR_REQUEST_CAP: usize = 32;
 const AVATAR_RETRY_COOLDOWN: Duration = Duration::from_secs(60);
 const MEDIA_RETRY_COOLDOWN: Duration = Duration::from_secs(30);
+/// Retry delay for media that can never decode; the bounded retry cache evicts it.
+const UNSUPPORTED_MEDIA_RETRY: Duration = Duration::from_secs(365 * 24 * 3600);
 static PROXY_BRIDGE: OnceCell<()> = OnceCell::const_new();
 static AVATAR_DOWNLOADS: Semaphore = Semaphore::const_new(3);
 
@@ -48,6 +50,18 @@ type MediaKey = (ChatId, MsgId);
 struct SenderPeerCache {
     peers: HashMap<i64, PeerRef>,
     insertion_order: VecDeque<i64>,
+}
+
+/// How long before a failed media preview is requested again.
+///
+/// A permanent failure (an animated or otherwise unrenderable sticker) is not
+/// retried on the normal cooldown, so it does not flood the log and the network.
+fn retry_delay(error: &anyhow::Error) -> Duration {
+    if error.downcast_ref::<UnsupportedMedia>().is_some() {
+        UNSUPPORTED_MEDIA_RETRY
+    } else {
+        MEDIA_RETRY_COOLDOWN
+    }
 }
 
 fn resolve_replies(messages: &mut [Message]) {
@@ -679,7 +693,7 @@ impl TgClient for RealTg {
                         retries
                             .lock()
                             .await
-                            .failed(key, Instant::now() + MEDIA_RETRY_COOLDOWN);
+                            .failed(key, Instant::now() + retry_delay(&error));
                     }
                 }
                 inflight.lock().await.remove(&key);
@@ -1022,6 +1036,15 @@ mod tests {
         retries.failed(key, now + MEDIA_RETRY_COOLDOWN);
         assert!(retries.is_suppressed(key, now + Duration::from_secs(1)));
         assert!(!retries.is_suppressed(key, now + MEDIA_RETRY_COOLDOWN));
+    }
+
+    #[test]
+    fn unrenderable_media_is_not_retried_on_the_normal_cooldown() {
+        let unsupported = anyhow::Error::new(UnsupportedMedia("animated sticker".into()));
+        let transient = anyhow::anyhow!("download media chunk");
+
+        assert_eq!(retry_delay(&unsupported), UNSUPPORTED_MEDIA_RETRY);
+        assert_eq!(retry_delay(&transient), MEDIA_RETRY_COOLDOWN);
     }
 
     #[test]
