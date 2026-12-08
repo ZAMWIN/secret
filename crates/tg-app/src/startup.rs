@@ -25,11 +25,12 @@ pub enum Backend {
     Tdlib,
 }
 
-/// Select the backend from `TG_BACKEND` (`tdlib` or `grammers`).
+/// Select the backend from `TG_BACKEND`; TDLib is the default and
+/// `grammers` keeps the old adapter available until the live check passes.
 pub fn backend_from(value: Option<&str>) -> Backend {
     match value.map(str::trim) {
-        Some("tdlib") => Backend::Tdlib,
-        _ => Backend::Grammers,
+        Some("grammers") => Backend::Grammers,
+        _ => Backend::Tdlib,
     }
 }
 
@@ -178,11 +179,11 @@ mod tests {
     }
 
     #[test]
-    fn the_backend_defaults_to_grammers_and_accepts_tdlib() {
-        assert_eq!(backend_from(None), Backend::Grammers);
-        assert_eq!(backend_from(Some("grammers")), Backend::Grammers);
+    fn the_backend_defaults_to_tdlib_and_keeps_grammers_available() {
+        assert_eq!(backend_from(None), Backend::Tdlib);
         assert_eq!(backend_from(Some("tdlib")), Backend::Tdlib);
-        assert_eq!(backend_from(Some("other")), Backend::Grammers);
+        assert_eq!(backend_from(Some("grammers")), Backend::Grammers);
+        assert_eq!(backend_from(Some("other")), Backend::Tdlib);
     }
 
     #[test]
