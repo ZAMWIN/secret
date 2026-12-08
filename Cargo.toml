@@ -8,7 +8,7 @@ license = "GPL-3.0-or-later"
 
 [workspace]
 resolver = "2"
-members = ["crates/layout-core", "crates/tg-core", "crates/tg-app", "crates/tg-ui"]
+members = ["crates/layout-core", "crates/tg-core", "crates/tg-app", "crates/tg-ui", "crates/td-core"]
 
 [dependencies]
 tg-ui = { path = "crates/tg-ui" }

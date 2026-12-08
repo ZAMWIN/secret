@@ -11,7 +11,8 @@ tg-rs is a keyboard-first native Telegram client for Windows. Read
   `anyhow` at boundaries; `tracing` for logs (network details at debug level).
 - New dependencies are limited to `iced` (wgpu/tiny-skia/tokio/svg/image/lazy),
   `chrono` (clock/std), `image` (png/jpeg/webp), `arboard`, `rfd`,
-  `serde`/`serde_json` (derive), `toml`, `rand`, and Windows-gated `windows`
+  `serde`/`serde_json` (derive), `toml`, `rand`, `tdlib-rs` (TDLib JSON
+  client, ADR 0009), and Windows-gated `windows`
   (shell/COM/GDI/window/process APIs). Existing tokio, grammers, dirs,
   tracing, thiserror, anyhow, dotenvy, aes/ctr/sha2 may be kept.
 
@@ -21,6 +22,9 @@ tg-rs is a keyboard-first native Telegram client for Windows. Read
 - `crates/tg-core/`: grammers protocol adapter, `SqliteSession`, live update
   stream and the SOCKS5→obfuscated2 proxy bridge. Preserve proxy behaviour and
   session format; no UI types here.
+- `crates/td-core/`: TDLib adapter (ADR 0009). It owns the `tdjson` client and
+  its update stream; the app reaches it only through the `TgClient` seam. No UI
+  types here.
 - `crates/tg-app/`: the ONLY writer of `State`. `Worker` takes `UserAction`
   and `LiveEvent`, emits immutable `Delta` snapshots. UI actions are
   prioritised with a biased `tokio::select!`; no lock is held across an await.

@@ -1,0 +1,16 @@
+[package]
+name = "td-core"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.88"
+license = "GPL-3.0-or-later"
+description = "TDLib adapter for the tg-rs Iced client"
+
+[dependencies]
+tdlib-rs = { version = "1.4", features = ["download-tdlib"] }
+tokio = { version = "1", features = ["sync", "rt", "macros", "time"] }
+anyhow = "1"
+tracing = "0.1"
+
+[build-dependencies]
+tdlib-rs = { version = "1.4", features = ["download-tdlib"] }
