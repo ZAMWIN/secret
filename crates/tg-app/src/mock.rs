@@ -38,6 +38,10 @@ struct MockData {
     #[cfg(test)]
     upload_started: Option<mpsc::UnboundedSender<()>>,
     #[cfg(test)]
+    send_gate: Option<Arc<Semaphore>>,
+    #[cfg(test)]
+    send_started: Option<mpsc::UnboundedSender<()>>,
+    #[cfg(test)]
     media_requests: Vec<(ChatId, Vec<MsgId>)>,
 }
 
@@ -72,6 +76,10 @@ impl MockTg {
                 upload_gate: None,
                 #[cfg(test)]
                 upload_started: None,
+                #[cfg(test)]
+                send_gate: None,
+                #[cfg(test)]
+                send_started: None,
                 #[cfg(test)]
                 media_requests: Vec::new(),
             })),
@@ -118,6 +126,16 @@ impl MockTg {
         let mut data = self.lock();
         data.upload_gate = Some(Arc::clone(&gate));
         data.upload_started = Some(started_tx);
+        (gate, started_rx)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn hold_sends(&self) -> (Arc<Semaphore>, mpsc::UnboundedReceiver<()>) {
+        let gate = Arc::new(Semaphore::new(0));
+        let (started_tx, started_rx) = mpsc::unbounded_channel();
+        let mut data = self.lock();
+        data.send_gate = Some(Arc::clone(&gate));
+        data.send_started = Some(started_tx);
         (gate, started_rx)
     }
 
@@ -421,6 +439,22 @@ impl TgClient for MockTg {
     }
 
     async fn send(&self, message: Message) -> anyhow::Result<Acknowledgement> {
+        #[cfg(test)]
+        {
+            let (gate, started) = {
+                let data = self.lock();
+                (data.send_gate.clone(), data.send_started.clone())
+            };
+            if let Some(started) = started {
+                let _ = started.send(());
+            }
+            if let Some(gate) = gate {
+                gate.acquire()
+                    .await
+                    .map_err(|_| anyhow::anyhow!("fixture send gate was closed"))?
+                    .forget();
+            }
+        }
         let mut accepted = message;
         {
             let mut data = self.lock();

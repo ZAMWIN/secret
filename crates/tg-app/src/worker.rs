@@ -47,12 +47,21 @@ pub struct Worker<C: TgClient> {
     /// Background attachment uploads; the worker loop stays responsive.
     uploads: mpsc::UnboundedReceiver<UploadOutcome>,
     uploads_tx: mpsc::UnboundedSender<UploadOutcome>,
+    /// Background text sends; a FLOOD_WAIT must not freeze the loop.
+    sends: mpsc::UnboundedReceiver<SendOutcome>,
+    sends_tx: mpsc::UnboundedSender<SendOutcome>,
 }
 
 /// Result of one background read request.
 struct ReadOutcome {
     chat: i64,
     ok: bool,
+}
+
+/// Result of one background text send.
+struct SendOutcome {
+    message: Message,
+    result: anyhow::Result<Acknowledgement>,
 }
 
 /// Result of one background attachment upload.
@@ -72,6 +81,7 @@ impl<C: TgClient> Worker<C> {
     ) -> Self {
         let (reads_done_tx, reads_done) = mpsc::unbounded_channel();
         let (uploads_tx, uploads) = mpsc::unbounded_channel();
+        let (sends_tx, sends) = mpsc::unbounded_channel();
         Self {
             client: Arc::new(client),
             state: State::new(),
@@ -84,6 +94,8 @@ impl<C: TgClient> Worker<C> {
             read_restore: HashMap::new(),
             uploads,
             uploads_tx,
+            sends,
+            sends_tx,
         }
     }
 
@@ -104,6 +116,11 @@ impl<C: TgClient> Worker<C> {
                 done = self.uploads.recv() => {
                     if let Some(outcome) = done {
                         self.finish_upload(outcome).await;
+                    }
+                }
+                done = self.sends.recv() => {
+                    if let Some(outcome) = done {
+                        self.finish_send(outcome);
                     }
                 }
                 done = self.reads_done.recv() => {
@@ -160,7 +177,7 @@ impl<C: TgClient> Worker<C> {
                 text,
                 reply_to,
             } => {
-                self.send_to(chat, text, reply_to).await;
+                self.send_to(chat, text, reply_to);
             }
             UserAction::Edit { chat, id, text } => {
                 if self.state.selected != Some(chat)
@@ -366,7 +383,7 @@ impl<C: TgClient> Worker<C> {
                     .cloned()
                 {
                     message.state = SendState::Sending;
-                    self.deliver(message).await;
+                    self.deliver(message);
                 }
             }
             UserAction::DismissFailed { chat, id } => {
@@ -603,7 +620,7 @@ impl<C: TgClient> Worker<C> {
         }
     }
 
-    async fn send_to(&mut self, chat_id: i64, text: String, reply_to: Option<i64>) {
+    fn send_to(&mut self, chat_id: i64, text: String, reply_to: Option<i64>) {
         if text.trim().is_empty() {
             return;
         }
@@ -638,21 +655,32 @@ impl<C: TgClient> Worker<C> {
             reactions: Vec::new(),
             random_id,
         };
-        self.deliver(message).await;
+        self.deliver(message);
     }
 
-    async fn deliver(&mut self, message: Message) {
+    /// Publish the optimistic row and send in the background.
+    fn deliver(&mut self, message: Message) {
         self.apply(Delta::MessageUpsert(message.clone()));
-        match self.client.send(message.clone()).await {
+        let client = Arc::clone(&self.client);
+        let out = self.sends_tx.clone();
+        tokio::spawn(async move {
+            let result = client.send(message.clone()).await;
+            let _ = out.send(SendOutcome { message, result });
+        });
+    }
+
+    /// Apply the result of a background send to the optimistic row.
+    fn finish_send(&mut self, outcome: SendOutcome) {
+        match outcome.result {
             Ok(Acknowledgement { id, date }) => {
-                let mut accepted = message;
+                let mut accepted = outcome.message;
                 accepted.id = id;
                 accepted.state = SendState::Sent;
                 accepted.date = date;
                 self.apply(Delta::MessageUpsert(accepted));
             }
             Err(error) => {
-                let mut failed = message;
+                let mut failed = outcome.message;
                 failed.state = SendState::Failed;
                 self.apply(Delta::MessageUpsert(failed));
                 self.report_error("Send failed", &error);
@@ -1201,6 +1229,67 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn worker_processes_actions_while_a_send_is_blocked() {
+        let mock = MockTg::new();
+        let (gate, mut started) = mock.hold_sends();
+        let (action_tx, action_rx) = mpsc::unbounded_channel();
+        let (delta_tx, mut delta_rx) = mpsc::unbounded_channel();
+        let mut worker = Worker::new(mock.clone(), mock.subscribe(), action_rx, delta_tx);
+        let worker_task = tokio::spawn(async move { worker.run().await });
+
+        action_tx
+            .send(UserAction::Send {
+                chat: 10,
+                text: "hello".into(),
+                reply_to: None,
+            })
+            .expect("send queued");
+        let pending = tokio::time::timeout(std::time::Duration::from_secs(2), delta_rx.recv())
+            .await
+            .expect("optimistic row is published")
+            .expect("optimistic delta");
+        let Delta::MessageUpsert(ref message) = pending else {
+            panic!("a send starts by publishing its row");
+        };
+        assert_eq!(message.state, SendState::Sending);
+        started
+            .recv()
+            .await
+            .expect("mock send started and is waiting");
+
+        action_tx
+            .send(UserAction::ToggleEmoji)
+            .expect("second action queued during send");
+        let during = tokio::time::timeout(std::time::Duration::from_secs(2), delta_rx.recv())
+            .await
+            .expect("worker remains responsive during a send")
+            .expect("worker emits the second action");
+        assert_eq!(during, Delta::EmojiToggle);
+
+        gate.add_permits(1);
+        let mut visible = State::new();
+        visible.apply(pending);
+        visible.apply(during);
+        loop {
+            let delta = tokio::time::timeout(std::time::Duration::from_secs(2), delta_rx.recv())
+                .await
+                .expect("send result is processed")
+                .expect("worker emits the send result");
+            let settled =
+                matches!(&delta, Delta::MessageUpsert(message) if message.state == SendState::Sent);
+            visible.apply(delta);
+            if settled {
+                break;
+            }
+        }
+
+        drop(action_tx);
+        worker_task
+            .await
+            .expect("worker exits after its action channel closes");
+    }
+
+    #[tokio::test]
     async fn worker_processes_actions_while_an_attachment_upload_is_blocked() {
         let mock = MockTg::new();
         let (gate, mut started) = mock.hold_uploads();
@@ -1672,6 +1761,11 @@ mod tests {
                 reply_to: None,
             })
             .await;
+        let outcome = tokio::time::timeout(std::time::Duration::from_secs(2), worker.sends.recv())
+            .await
+            .expect("send completes")
+            .expect("send outcome");
+        worker.finish_send(outcome);
         let failed = worker
             .state
             .open_messages()
@@ -1695,6 +1789,11 @@ mod tests {
                 id: failed.id,
             })
             .await;
+        let outcome = tokio::time::timeout(std::time::Duration::from_secs(2), worker.sends.recv())
+            .await
+            .expect("retry completes")
+            .expect("retry outcome");
+        worker.finish_send(outcome);
         let sent = worker.state.open_messages().last().expect("accepted row");
         let id = sent.id;
         assert!(id > 0);
