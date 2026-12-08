@@ -36,7 +36,7 @@ struct FeedOptions {
     scale: u16,
     chat_avatar: Option<Arc<RasterImage>>,
     chat_kind: Option<ChatKind>,
-    sender_avatars: HashMap<i64, Arc<RasterImage>>,
+    sender_avatars: Arc<HashMap<i64, Arc<RasterImage>>>,
     menu_target: Option<ContextTarget>,
     pending_delete: Option<(i64, i64)>,
 }

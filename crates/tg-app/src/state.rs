@@ -21,7 +21,10 @@ pub struct State {
     pub chats: Vec<Chat>,
     pub messages: BTreeMap<ChatId, Vec<Message>>,
     /// Bounded, shared sender photos used by visible group messages.
-    pub sender_avatars: HashMap<i64, Arc<RasterImage>>,
+    ///
+    /// Behind an `Arc` so a view clones one pointer instead of the whole map
+    /// every frame; updates copy it on write (`Arc::make_mut`).
+    pub sender_avatars: Arc<HashMap<i64, Arc<RasterImage>>>,
     sender_avatar_order: VecDeque<i64>,
     /// Lowercase titles, rebuilt on list changes so filtering allocates nothing.
     title_keys: HashMap<ChatId, String>,
@@ -57,8 +60,8 @@ impl Default for State {
             active_folder: 0,
             chats: Vec::new(),
             messages: BTreeMap::new(),
-            sender_avatars: HashMap::new(),
             sender_avatar_order: VecDeque::new(),
+            sender_avatars: Arc::new(HashMap::new()),
             title_keys: HashMap::new(),
             query_key: String::new(),
             selected: None,
@@ -135,15 +138,16 @@ impl State {
                     }
                 }
                 AvatarTarget::Sender(id) => {
-                    if !self.sender_avatars.contains_key(&id) {
+                    let avatars = Arc::make_mut(&mut self.sender_avatars);
+                    if !avatars.contains_key(&id) {
                         self.sender_avatar_order.push_back(id);
                     }
-                    self.sender_avatars.insert(id, image);
-                    while self.sender_avatars.len() > SENDER_AVATAR_CAP {
+                    avatars.insert(id, image);
+                    while avatars.len() > SENDER_AVATAR_CAP {
                         let Some(oldest) = self.sender_avatar_order.pop_front() else {
                             break;
                         };
-                        self.sender_avatars.remove(&oldest);
+                        avatars.remove(&oldest);
                     }
                 }
             },
@@ -179,9 +183,15 @@ impl State {
                 if let Some(old) = feed.iter_mut().find(|m| m.id == message.id) {
                     *old = message;
                 } else {
+                    // Live messages arrive newest-last, so the common case is
+                    // an append; only sort when the row lands out of order.
+                    let order = message_order(&message);
+                    let append = feed.last().is_none_or(|last| message_order(last) <= order);
                     feed.push(message);
+                    if !append {
+                        feed.sort_by_key(message_order);
+                    }
                 }
-                feed.sort_by_key(message_order);
                 trim_history(feed, true, self.history_cap);
             }
             Delta::MessagesRemoved { scope, ids } => {
@@ -219,7 +229,7 @@ impl State {
                         message.media_path = None;
                     }
                 }
-                self.sender_avatars.clear();
+                self.sender_avatars = Arc::new(HashMap::new());
                 self.sender_avatar_order.clear();
             }
             Delta::Folders(folders) => {
@@ -777,6 +787,26 @@ mod tests {
                 .map(|chat| chat.id)
                 .collect::<Vec<_>>(),
             vec![7, 4, 1]
+        );
+    }
+
+    #[test]
+    fn an_older_upsert_is_inserted_in_order() {
+        let mut state = State::new();
+        state.apply(Delta::Messages {
+            chat_id: 1,
+            messages: vec![message(5, 1, 0), message(9, 1, 0)],
+            prepend: false,
+        });
+
+        state.apply(Delta::MessageUpsert(message(7, 1, 0)));
+
+        assert_eq!(
+            state.messages[&1]
+                .iter()
+                .map(|row| row.id)
+                .collect::<Vec<_>>(),
+            vec![5, 7, 9]
         );
     }
 
