@@ -113,7 +113,10 @@ pub enum Delta {
     CacheCleared,
     Folders(Vec<Folder>),
     ActiveFolder(i64),
-    Search(Vec<SearchHit>),
+    Search {
+        query: String,
+        hits: Vec<SearchHit>,
+    },
     Query(String),
     Draft(String),
     Reply(Option<MsgId>),

@@ -148,12 +148,12 @@ impl<C: TgClient> Worker<C> {
                     }
                 };
                 if let Some(chat) = self.state.selected {
-                    match self.client.search_in_chat(chat, query).await {
+                    match self.client.search_in_chat(chat, query.clone()).await {
                         Ok(local) => hits = crate::search::merge(local, hits),
                         Err(error) => self.report_error("Chat search failed", &error),
                     }
                 }
-                self.apply(Delta::Search(hits));
+                self.apply(Delta::Search { query, hits });
             }
             UserAction::Send {
                 chat,
@@ -446,6 +446,7 @@ impl<C: TgClient> Worker<C> {
         first_history_started: Option<std::time::Instant>,
     ) {
         self.apply(Delta::Selected(Some(id)));
+        self.apply(Delta::Profile(None));
         self.apply(Delta::Typing(None));
         self.apply(Delta::Reply(None));
         self.apply(Delta::Editing(None));
@@ -1488,7 +1489,7 @@ mod tests {
 
         let mut hits = Vec::new();
         while let Ok(delta) = deltas.try_recv() {
-            if let Delta::Search(found) = delta {
+            if let Delta::Search { hits: found, .. } = delta {
                 hits = found;
             }
         }

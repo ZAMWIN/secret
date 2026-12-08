@@ -237,10 +237,17 @@ impl State {
                 self.refresh_folders();
             }
             Delta::ActiveFolder(id) => self.active_folder = id,
-            Delta::Search(hits) => self.search = hits,
+            Delta::Search { query, hits } => {
+                // Late results are dropped once the query has moved on.
+                if query == self.query {
+                    self.search = hits;
+                }
+            }
             Delta::Query(query) => {
                 self.query_key = query.to_lowercase();
                 self.query = query;
+                // Results for the previous query must not appear under the new one.
+                self.search.clear();
             }
             Delta::Draft(draft) => self.draft = draft,
             Delta::Reply(id) => self.reply_to = id,
@@ -452,7 +459,9 @@ fn trim_history(feed: &mut Vec<Message>, keep_newest: bool, cap: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{AvatarTarget, ChatKind, DeleteScope, Preview, RasterImage, SendState};
+    use crate::model::{
+        AvatarTarget, ChatKind, DeleteScope, Preview, RasterImage, SearchHit, SendState,
+    };
 
     fn chat(id: i64, date: i64, pinned: bool) -> Chat {
         Chat {
@@ -535,6 +544,33 @@ mod tests {
             vec![2, 1]
         );
         assert_eq!(state.chats[1].date, 10, "an existing row keeps live data");
+    }
+
+    #[test]
+    fn a_late_search_result_for_an_old_query_is_ignored() {
+        let mut state = State::new();
+        state.apply(Delta::Query("new".into()));
+        let hit = SearchHit {
+            chat_id: 1,
+            message_id: Some(2),
+            title: "Old".into(),
+            snippet: "old".into(),
+        };
+
+        state.apply(Delta::Search {
+            query: "old".into(),
+            hits: vec![hit.clone()],
+        });
+        assert!(state.search.is_empty());
+
+        state.apply(Delta::Search {
+            query: "new".into(),
+            hits: vec![hit.clone()],
+        });
+        assert_eq!(state.search, vec![hit]);
+
+        state.apply(Delta::Query("newer".into()));
+        assert!(state.search.is_empty());
     }
 
     #[test]
