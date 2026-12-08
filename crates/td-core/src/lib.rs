@@ -3,10 +3,28 @@
 //! TDLib delivers everything as JSON updates, so one [`TdClient`] owns a
 //! `tdjson` instance and republishes its update stream to the application.
 
+mod auth;
+pub use auth::AuthStep;
+
+use std::path::PathBuf;
+
 use tdlib_rs::enums::Update;
 
 /// Update buffer for slow subscribers; TDLib updates are small but frequent.
 const UPDATE_BUFFER: usize = 256;
+
+/// Everything TDLib needs before it can talk to Telegram.
+#[derive(Debug, Clone)]
+pub struct TdlibParameters {
+    /// TDLib's own database directory (not the grammers session).
+    pub database_directory: PathBuf,
+    /// Where downloaded files are stored.
+    pub files_directory: PathBuf,
+    /// Telegram application id.
+    pub api_id: i32,
+    /// Telegram application hash.
+    pub api_hash: String,
+}
 
 /// One TDLib client with its update fan-out.
 ///
@@ -16,6 +34,10 @@ const UPDATE_BUFFER: usize = 256;
 pub struct TdClient {
     id: i32,
     updates: tokio::sync::broadcast::Sender<Update>,
+}
+
+fn td_error(error: tdlib_rs::types::Error) -> anyhow::Error {
+    anyhow::anyhow!("TDLib error {}: {}", error.code, error.message)
 }
 
 impl TdClient {
@@ -41,6 +63,84 @@ impl TdClient {
     /// Subscribe to the update stream.
     pub fn subscribe(&self) -> tokio::sync::broadcast::Receiver<Update> {
         self.updates.subscribe()
+    }
+
+    /// Submit TDLib parameters; call once the state is [`AuthStep::Parameters`].
+    pub async fn configure(&self, parameters: &TdlibParameters) -> anyhow::Result<()> {
+        tdlib_rs::functions::set_tdlib_parameters(
+            false,
+            parameters.database_directory.to_string_lossy().into_owned(),
+            parameters.files_directory.to_string_lossy().into_owned(),
+            String::new(),
+            true,
+            true,
+            true,
+            false,
+            parameters.api_id,
+            parameters.api_hash.clone(),
+            "en".to_owned(),
+            "tg-rs".to_owned(),
+            std::env::consts::OS.to_owned(),
+            env!("CARGO_PKG_VERSION").to_owned(),
+            self.id,
+        )
+        .await
+        .map_err(td_error)?;
+        Ok(())
+    }
+
+    /// Send the phone number and request the login code.
+    pub async fn submit_phone(&self, phone: &str) -> anyhow::Result<()> {
+        tdlib_rs::functions::set_authentication_phone_number(phone.to_owned(), None, self.id)
+            .await
+            .map_err(td_error)?;
+        Ok(())
+    }
+
+    /// Submit the login code.
+    pub async fn submit_code(&self, code: &str) -> anyhow::Result<()> {
+        tdlib_rs::functions::check_authentication_code(code.to_owned(), self.id)
+            .await
+            .map_err(td_error)?;
+        Ok(())
+    }
+
+    /// Submit the 2FA password.
+    pub async fn submit_password(&self, password: &str) -> anyhow::Result<()> {
+        tdlib_rs::functions::check_authentication_password(password.to_owned(), self.id)
+            .await
+            .map_err(td_error)?;
+        Ok(())
+    }
+
+    /// Route traffic through a SOCKS5 proxy (the local MTProto bridge).
+    pub async fn set_socks5_proxy(
+        &self,
+        server: &str,
+        port: u16,
+        username: &str,
+        password: &str,
+    ) -> anyhow::Result<()> {
+        let proxy = tdlib_rs::types::Proxy {
+            server: server.to_owned(),
+            port: i32::from(port),
+            r#type: tdlib_rs::enums::ProxyType::Socks5(tdlib_rs::types::ProxyTypeSocks5 {
+                username: username.to_owned(),
+                password: password.to_owned(),
+            }),
+        };
+        tdlib_rs::functions::add_proxy(proxy, true, self.id)
+            .await
+            .map_err(td_error)?;
+        Ok(())
+    }
+
+    /// Sign out and destroy the local TDLib data.
+    pub async fn log_out(&self) -> anyhow::Result<()> {
+        tdlib_rs::functions::log_out(self.id)
+            .await
+            .map_err(td_error)?;
+        Ok(())
     }
 }
 
