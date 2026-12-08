@@ -209,17 +209,18 @@ impl<C: TgClient> Worker<C> {
                     Err(error) => self.apply(Delta::Toast(format!("Delete failed: {error}"))),
                 }
             }
-            UserAction::Reply(id) => self.apply(Delta::Reply(Some(id))),
+            UserAction::Reply { chat, id } => {
+                if self.state.selected == Some(chat) {
+                    self.apply(Delta::Reply(Some(id)));
+                }
+            }
             UserAction::React { chat, id, emoji } => {
                 if let Err(error) = self.client.react(chat, id, emoji).await {
                     self.apply(Delta::Toast(format!("Reaction failed: {error}")));
                 }
             }
             UserAction::CancelReply => self.apply(Delta::Reply(None)),
-            UserAction::Forward { ids, to } => {
-                let Some(from) = self.state.selected else {
-                    return;
-                };
+            UserAction::Forward { from, ids, to } => {
                 match self.client.forward(from, ids, to).await {
                     Ok(messages) => {
                         for message in messages {
@@ -316,8 +317,8 @@ impl<C: TgClient> Worker<C> {
                 draft.push_str(&emoji);
                 self.apply(Delta::Draft(draft));
             }
-            UserAction::SetTyping => {
-                if let Some(chat) = self.state.selected {
+            UserAction::SetTyping { chat } => {
+                if self.state.selected == Some(chat) {
                     let _ = self.client.typing(chat).await;
                 }
             }
@@ -355,23 +356,24 @@ impl<C: TgClient> Worker<C> {
                     }
                 }
             }
-            UserAction::Retry(id) => {
+            UserAction::Retry { chat, id } => {
                 if let Some(mut message) = self
                     .state
-                    .open_messages()
-                    .iter()
-                    .find(|m| m.id == id && m.state == SendState::Failed)
+                    .messages
+                    .get(&chat)
+                    .and_then(|feed| {
+                        feed.iter()
+                            .find(|m| m.id == id && m.state == SendState::Failed)
+                    })
                     .cloned()
                 {
                     message.state = SendState::Sending;
                     self.deliver(message).await;
                 }
             }
-            UserAction::DismissFailed(id) => {
-                if let Some(chat) = self.state.selected.filter(|_| {
-                    self.state
-                        .open_messages()
-                        .iter()
+            UserAction::DismissFailed { chat, id } => {
+                if self.state.messages.get(&chat).is_some_and(|feed| {
+                    feed.iter()
                         .any(|row| row.id == id && row.state == SendState::Failed)
                 }) {
                     self.apply(Delta::MessagesRemoved {
@@ -1482,6 +1484,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_reply_for_another_chat_is_ignored() {
+        let mock = MockTg::new();
+        let live = mock.subscribe();
+        let (_actions, action_rx) = mpsc::unbounded_channel();
+        let (delta_tx, mut deltas) = mpsc::unbounded_channel();
+        let mut worker = Worker::new(mock.clone(), live, action_rx, delta_tx);
+        worker.handle(UserAction::SelectChat(10)).await;
+        while deltas.try_recv().is_ok() {}
+
+        worker.handle(UserAction::Reply { chat: 11, id: 5 }).await;
+        assert_eq!(worker.state.reply_to, None);
+
+        worker.handle(UserAction::Reply { chat: 10, id: 5 }).await;
+        assert_eq!(worker.state.reply_to, Some(5));
+    }
+
+    #[tokio::test]
     async fn a_later_dialog_page_is_appended_and_opens_the_first_chat() {
         let mock = MockTg::new();
         let live = mock.subscribe();
@@ -1655,7 +1674,12 @@ mod tests {
             .handle(UserAction::RestoreUnsent(vec![failed.clone()]))
             .await;
         worker.handle(UserAction::SelectChat(10)).await;
-        worker.handle(UserAction::Retry(failed.id)).await;
+        worker
+            .handle(UserAction::Retry {
+                chat: 10,
+                id: failed.id,
+            })
+            .await;
         let sent = worker.state.open_messages().last().expect("accepted row");
         let id = sent.id;
         assert!(id > 0);
@@ -1707,6 +1731,7 @@ mod tests {
 
         worker
             .handle(UserAction::Forward {
+                from: 10,
                 ids: vec![source.id],
                 to: 11,
             })

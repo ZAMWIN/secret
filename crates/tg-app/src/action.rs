@@ -32,7 +32,10 @@ pub enum UserAction {
         id: MsgId,
         revoke: bool,
     },
-    Reply(MsgId),
+    Reply {
+        chat: ChatId,
+        id: MsgId,
+    },
     /// Add or remove the account's reaction on one message.
     React {
         chat: ChatId,
@@ -41,6 +44,7 @@ pub enum UserAction {
     },
     CancelReply,
     Forward {
+        from: ChatId,
         ids: Vec<MsgId>,
         to: ChatId,
     },
@@ -80,7 +84,9 @@ pub enum UserAction {
     CancelEdit,
     ToggleEmoji,
     InsertEmoji(String),
-    SetTyping,
+    SetTyping {
+        chat: ChatId,
+    },
     OpenProfile(ChatId),
     CloseProfile,
     ClearCache,
@@ -90,8 +96,14 @@ pub enum UserAction {
     LoginPassword(String),
     /// Give a reconnected worker the previous worker's unresolved sends.
     RestoreUnsent(Vec<Message>),
-    Retry(MsgId),
-    DismissFailed(MsgId),
+    Retry {
+        chat: ChatId,
+        id: MsgId,
+    },
+    DismissFailed {
+        chat: ChatId,
+        id: MsgId,
+    },
 }
 
 #[cfg(test)]
@@ -100,7 +112,17 @@ mod tests {
 
     #[test]
     fn actions_are_comparable_for_queue_tests() {
-        assert_eq!(UserAction::Reply(7), UserAction::Reply(7));
-        assert_ne!(UserAction::Reply(7), UserAction::CancelReply);
+        assert_eq!(
+            UserAction::Reply { chat: 1, id: 7 },
+            UserAction::Reply { chat: 1, id: 7 }
+        );
+        assert_ne!(
+            UserAction::Reply { chat: 1, id: 7 },
+            UserAction::Reply { chat: 2, id: 7 }
+        );
+        assert_ne!(
+            UserAction::Reply { chat: 1, id: 7 },
+            UserAction::CancelReply
+        );
     }
 }

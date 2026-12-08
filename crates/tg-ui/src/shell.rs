@@ -389,7 +389,14 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
                         app.photo_viewer = None;
                         app.menu = None;
                         app.pending_delete = None;
-                        let sent = send(app, UserAction::Forward { ids: vec![id], to });
+                        let sent = send(
+                            app,
+                            UserAction::Forward {
+                                from: chat,
+                                ids: vec![id],
+                                to,
+                            },
+                        );
                         app.notice = if sent {
                             "Forwarded".into()
                         } else {
@@ -418,14 +425,15 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             app.state.apply(Delta::Draft(text));
             let task = save_draft(app);
             let now = Instant::now();
-            if app.state.selected.is_some()
-                && !app.state.draft.is_empty()
-                && app
-                    .last_typing
-                    .is_none_or(|last| now.duration_since(last) >= Duration::from_secs(5))
-            {
-                app.last_typing = Some(now);
-                send(app, UserAction::SetTyping);
+            if let Some(chat) = app.state.selected {
+                if !app.state.draft.is_empty()
+                    && app
+                        .last_typing
+                        .is_none_or(|last| now.duration_since(last) >= Duration::from_secs(5))
+                {
+                    app.last_typing = Some(now);
+                    send(app, UserAction::SetTyping { chat });
+                }
             }
             task
         }
@@ -1763,6 +1771,7 @@ mod tests {
         assert_eq!(
             rx.try_recv().expect("forward"),
             UserAction::Forward {
+                from: 10,
                 ids: vec![7],
                 to: 20
             }
@@ -1848,7 +1857,10 @@ mod tests {
             menu: Some(target),
             ..App::default()
         };
-        let _ = update(&mut app, Message::Action(UserAction::Reply(42)));
+        let _ = update(
+            &mut app,
+            Message::Action(UserAction::Reply { chat: 10, id: 42 }),
+        );
         assert_eq!(app.menu, None);
 
         app.menu = Some(target);

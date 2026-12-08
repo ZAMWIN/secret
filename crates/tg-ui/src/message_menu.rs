@@ -49,7 +49,10 @@ pub(crate) fn view(
         let mut actions = vec![
             action_button(
                 "Reply",
-                UiMessage::Action(tg_app::UserAction::Reply(message.id)),
+                UiMessage::Action(tg_app::UserAction::Reply {
+                    chat: message.chat_id,
+                    id: message.id,
+                }),
                 tokens,
             ),
             action_button("Copy", UiMessage::Copy(message.text.clone()), tokens),
@@ -93,12 +96,18 @@ pub(crate) fn view(
         } else if message.state == SendState::Failed {
             actions.push(action_button(
                 "Retry send",
-                UiMessage::Action(tg_app::UserAction::Retry(message.id)),
+                UiMessage::Action(tg_app::UserAction::Retry {
+                    chat: message.chat_id,
+                    id: message.id,
+                }),
                 tokens,
             ));
             actions.push(action_button(
                 "Dismiss",
-                UiMessage::Action(tg_app::UserAction::DismissFailed(message.id)),
+                UiMessage::Action(tg_app::UserAction::DismissFailed {
+                    chat: message.chat_id,
+                    id: message.id,
+                }),
                 tokens,
             ));
         }
