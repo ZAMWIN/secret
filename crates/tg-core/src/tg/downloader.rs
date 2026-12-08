@@ -331,7 +331,7 @@ pub async fn download_media_preview(
             // help. Drop the file and let a much later, explicit retry get
             // fresh bytes.
             if let Err(remove) = tokio::fs::remove_file(&source).await {
-                tracing::debug!(path = ?source, %remove, "could not drop undecodable media");
+                tracing::debug!(%remove, "could not drop undecodable media");
             }
             return Err(UndecodableMedia.into());
         }
@@ -359,7 +359,7 @@ fn encode_preview(pixels: Pixels) -> Result<Vec<u8>> {
 async fn download_from_media(client: &Client, media: &Media, cache_dir: &Path) -> Result<PathBuf> {
     let reference = media_ref(media).context("unsupported media kind")?;
     if let Some(path) = cached_media_path(cache_dir, reference.file_id, reference.kind) {
-        tracing::debug!(path = ?path, "media cache hit");
+        tracing::debug!(file_id = reference.file_id, "media cache hit");
         return Ok(path);
     }
     let thumb = match media {
@@ -375,7 +375,7 @@ async fn download_from_media(client: &Client, media: &Media, cache_dir: &Path) -
         Some(thumb) => fetch_to_cache(client, &thumb, &path).await?,
         None => fetch_to_cache(client, media, &path).await?,
     }
-    tracing::debug!(path = ?path, file_id = reference.file_id, "downloaded media");
+    tracing::debug!(file_id = reference.file_id, "downloaded media");
     Ok(path)
 }
 
@@ -400,12 +400,12 @@ pub async fn download_full_photo(
     let id = photo.id();
     let path = full_path(cache_dir, id);
     if cache::hit(&path) {
-        tracing::debug!(path = ?path, "full photo cache hit");
+        tracing::debug!(file_id = id, "full photo cache hit");
         return Ok(path);
     }
     let size = largest_thumb(photo).context("photo has no usable size")?;
     fetch_to_cache(client, &size, &path).await?;
-    tracing::debug!(path = ?path, file_id = id, "downloaded full photo");
+    tracing::debug!(file_id = id, "downloaded full photo");
     Ok(path)
 }
 

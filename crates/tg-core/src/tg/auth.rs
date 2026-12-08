@@ -32,8 +32,7 @@ pub fn resolve_session_path(env_path: Option<&str>, data_dir: &Path) -> PathBuf 
 /// from the `%LOCALAPPDATA%` ACL, so no explicit permission bits are set.
 pub(crate) fn prepare_session_file(path: &Path) -> Result<()> {
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .with_context(|| format!("create session directory {}", parent.display()))?;
+        std::fs::create_dir_all(parent).context("create session directory")?;
     }
 
     #[cfg(unix)]
@@ -44,7 +43,7 @@ pub(crate) fn prepare_session_file(path: &Path) -> Result<()> {
             .write(true)
             .mode(0o600)
             .open(path)
-            .with_context(|| format!("create session file {}", path.display()))?;
+            .context("create session file")?;
     }
 
     Ok(())
