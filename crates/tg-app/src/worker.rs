@@ -143,16 +143,14 @@ impl<C: TgClient> Worker<C> {
                 let mut hits = match self.client.search(query.clone()).await {
                     Ok(hits) => hits,
                     Err(error) => {
-                        self.apply(Delta::Toast(format!("Search failed: {error}")));
+                        self.report_error("Search failed", &error);
                         Vec::new()
                     }
                 };
                 if let Some(chat) = self.state.selected {
                     match self.client.search_in_chat(chat, query).await {
                         Ok(local) => hits = crate::search::merge(local, hits),
-                        Err(error) => {
-                            self.apply(Delta::Toast(format!("Chat search failed: {error}")))
-                        }
+                        Err(error) => self.report_error("Chat search failed", &error),
                     }
                 }
                 self.apply(Delta::Search(hits));
@@ -187,7 +185,7 @@ impl<C: TgClient> Worker<C> {
                         self.apply(Delta::Editing(None));
                         self.state.apply(Delta::Draft(String::new()));
                     }
-                    Err(error) => self.apply(Delta::Toast(format!("Edit failed: {error}"))),
+                    Err(error) => self.report_error("Edit failed", &error),
                 }
             }
             UserAction::Attach { chat, path } => self.attach(chat, path),
@@ -206,7 +204,7 @@ impl<C: TgClient> Worker<C> {
                         scope: DeleteScope::Chat(chat),
                         ids: vec![id],
                     }),
-                    Err(error) => self.apply(Delta::Toast(format!("Delete failed: {error}"))),
+                    Err(error) => self.report_error("Delete failed", &error),
                 }
             }
             UserAction::Reply { chat, id } => {
@@ -216,7 +214,7 @@ impl<C: TgClient> Worker<C> {
             }
             UserAction::React { chat, id, emoji } => {
                 if let Err(error) = self.client.react(chat, id, emoji).await {
-                    self.apply(Delta::Toast(format!("Reaction failed: {error}")));
+                    self.report_error("Reaction failed", &error);
                 }
             }
             UserAction::CancelReply => self.apply(Delta::Reply(None)),
@@ -227,7 +225,7 @@ impl<C: TgClient> Worker<C> {
                             self.apply(Delta::MessageUpsert(message));
                         }
                     }
-                    Err(error) => self.apply(Delta::Toast(format!("Forward failed: {error}"))),
+                    Err(error) => self.report_error("Forward failed", &error),
                 }
             }
             UserAction::Pin { chat, pin } => {
@@ -324,7 +322,7 @@ impl<C: TgClient> Worker<C> {
             }
             UserAction::OpenProfile(chat) => match self.client.profile(chat).await {
                 Ok(profile) => self.apply(Delta::Profile(Some(profile))),
-                Err(error) => self.apply(Delta::Toast(format!("Profile failed: {error}"))),
+                Err(error) => self.report_error("Profile failed", &error),
             },
             UserAction::CloseProfile => self.apply(Delta::Profile(None)),
             UserAction::ClearCache => match self.client.clear_cache().await {
@@ -332,11 +330,11 @@ impl<C: TgClient> Worker<C> {
                     self.apply(Delta::CacheCleared);
                     self.apply(Delta::Toast(format!("Cache cleared: {count} files")));
                 }
-                Err(error) => self.apply(Delta::Toast(format!("Could not clear cache: {error}"))),
+                Err(error) => self.report_error("Could not clear cache", &error),
             },
             UserAction::Logout => match self.client.sign_out().await {
                 Ok(()) => self.apply(Delta::SignedOut),
-                Err(error) => self.apply(Delta::Toast(format!("Sign out failed: {error}"))),
+                Err(error) => self.report_error("Sign out failed", &error),
             },
             UserAction::LoginPhone(phone) => {
                 self.login_step(self.client.login_phone(phone).await).await
@@ -383,6 +381,22 @@ impl<C: TgClient> Worker<C> {
                 }
             }
         }
+    }
+
+    /// Show a failure unless the server asked for silence (code 406).
+    fn report_error(&mut self, action: &str, error: &anyhow::Error) {
+        if tg_core::tg::errors::is_ignored(error) {
+            return;
+        }
+        self.apply(Delta::Toast(format!("{action}: {error}")));
+    }
+
+    /// Publish a connection/status failure unless it should stay silent.
+    fn report_status_error(&mut self, error: &anyhow::Error) {
+        if tg_core::tg::errors::is_ignored(error) {
+            return;
+        }
+        self.apply(Delta::Status(Status::Error(error.to_string())));
     }
 
     async fn login_step(&mut self, result: anyhow::Result<LoginStep>) {
@@ -479,7 +493,7 @@ impl<C: TgClient> Worker<C> {
                     self.publish_unread();
                 }
             }
-            Err(error) => self.apply(Delta::Status(Status::Error(error.to_string()))),
+            Err(error) => self.report_status_error(&error),
         }
     }
 
@@ -544,7 +558,7 @@ impl<C: TgClient> Worker<C> {
                 self.request_avatars(avatar_targets).await;
             }
             Ok(_) => self.select_chat(chat).await,
-            Err(error) => self.apply(Delta::Status(Status::Error(error.to_string()))),
+            Err(error) => self.report_status_error(&error),
         }
     }
 
@@ -584,7 +598,7 @@ impl<C: TgClient> Worker<C> {
                 self.request_avatars(avatar_targets).await;
             }
             Ok(_) => {}
-            Err(error) => self.apply(Delta::Status(Status::Error(error.to_string()))),
+            Err(error) => self.report_status_error(&error),
         }
     }
 
@@ -640,7 +654,7 @@ impl<C: TgClient> Worker<C> {
                 let mut failed = message;
                 failed.state = SendState::Failed;
                 self.apply(Delta::MessageUpsert(failed));
-                self.apply(Delta::Toast(format!("Send failed: {error}")));
+                self.report_error("Send failed", &error);
             }
         }
     }
@@ -711,7 +725,7 @@ impl<C: TgClient> Worker<C> {
                     failed.state = SendState::Failed;
                     self.apply(Delta::MessageUpsert(failed));
                 }
-                self.apply(Delta::Toast(format!("Attachment failed: {error}")));
+                self.report_error("Attachment failed", &error);
             }
         }
     }
@@ -948,7 +962,7 @@ impl<C: TgClient> Worker<C> {
         }
         if let Err(error) = self.client.request_media(chat, message_ids).await {
             tracing::warn!(chat_id = chat, %error, "could not queue visible media");
-            self.apply(Delta::Toast(format!("Media request failed: {error}")));
+            self.report_error("Media request failed", &error);
         }
     }
 
