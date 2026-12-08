@@ -1,9 +1,7 @@
 # AGENTS.md
 
 tg-rs is a keyboard-first native Telegram client for Windows. Read
-[ARCHITECTURE.md](ARCHITECTURE.md) before starting a feature. Phase A replaced
-the Slint UI/app with Iced; the legacy lives on branch `slint-version` at tag
-`slint-final` and was removed from this tree at S12.
+[ARCHITECTURE.md](docs/ARCHITECTURE.md) before starting a feature.
 
 ## Stack
 
@@ -15,8 +13,7 @@ the Slint UI/app with Iced; the legacy lives on branch `slint-version` at tag
   `chrono` (clock/std), `image` (png/jpeg/webp), `arboard`, `rfd`,
   `serde`/`serde_json` (derive), `toml`, `rand`, and Windows-gated `windows`
   (shell/COM/GDI/window/process APIs). Existing tokio, grammers, dirs,
-  tracing, thiserror, anyhow, dotenvy, aes/ctr/sha2 may be kept. Tantivy and
-  Slint are legacy-only and are removed at S12.
+  tracing, thiserror, anyhow, dotenvy, aes/ctr/sha2 may be kept.
 
 ## Architecture
 
@@ -51,7 +48,7 @@ the Slint UI/app with Iced; the legacy lives on branch `slint-version` at tag
    in the source and [PORTING.md](PORTING.md).
 6. Keep `SqliteSession`; protect it with mode `0600` on Unix. Preserve grammers
    `stream_updates`, pts/qts/seq persistence, `FLOOD_WAIT` backoff and SRP.
-7. Record stage evidence in [PROGRESS.md](PROGRESS.md) and design trade-offs in
+7. Record stage evidence in [PROGRESS.md](docs/PROGRESS.md) and design trade-offs in
    [DECISIONS.md](docs/decisions/DECISIONS.md). Mark live checks Manual-pending.
 
 ## Working principles
@@ -64,3 +61,10 @@ the Slint UI/app with Iced; the legacy lives on branch `slint-version` at tag
 - Persisted JSON: new fields get #[serde(default)]; keep a version field; old files must still load.
 - Commits: one plain subject line, no assistant trailers, no backup branches before history rewrites.
 - Process levels: trivial (UI-only) / normal (tests first) / risky (tg-core, read state, session: the owner reviews the diff).
+
+## Feature gate
+
+- No new feature slice while any High finding in [docs/AUDIT.md](docs/AUDIT.md) is open, unless the owner has marked it "deferred" in that file.
+- Each slice: tests first, one commit, a [docs/PROGRESS.md](docs/PROGRESS.md) entry with a "Manual-pending" line listing what the owner must check live.
+- The agent never picks the next slice; it takes the top item of [docs/BACKLOG.md](docs/BACKLOG.md) (owner-ordered).
+- Slices touching tg-core, read state, session or the update stream are "risky": stop after the tests and wait for owner review of the diff.
