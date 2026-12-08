@@ -456,7 +456,7 @@ impl<C: TgClient> Worker<C> {
                                 && message.media.is_some()
                                 && message.media_path.is_none()
                         })
-                        .take(32)
+                        .take(8)
                         .map(|message| message.id)
                         .collect(),
                 )

@@ -574,10 +574,14 @@ impl TgClient for RealTg {
                 match client::list_dialogs(&mut iter, DIALOG_PAGE).await {
                     Ok(page) => {
                         loaded = loaded.saturating_add(page.dialogs.len());
-                        for info in &page.dialogs {
-                            let id = chat_id(info.peer.id);
-                            peers.lock().await.insert(id, info.peer);
-                            reads.lock().await.insert(id, info.read_outbox_max_id);
+                        {
+                            let mut peers = peers.lock().await;
+                            let mut reads = reads.lock().await;
+                            for info in &page.dialogs {
+                                let id = chat_id(info.peer.id);
+                                peers.insert(id, info.peer);
+                                reads.insert(id, info.read_outbox_max_id);
+                            }
                         }
                         let chats: Vec<Chat> = page.dialogs.into_iter().map(map_chat).collect();
                         match first.take() {

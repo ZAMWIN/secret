@@ -1,6 +1,8 @@
 //! Chat feed with stable, renderer-measured scroll geometry.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::sync::Arc;
 
 use chrono::{Local, Offset as _, TimeZone as _};
@@ -98,6 +100,37 @@ pub fn measure_text(text: &str, scale: u16) -> u32 {
 /// Shrink-to-fit bubble width, constrained by the available chat width.
 pub fn bubble_width_for(text: &str, chat_width: u32, scale: u16) -> u32 {
     layout_core::bubble_width(text, chat_width, |s| measure_text(s, scale))
+}
+
+/// Upper bound on memoized bubble widths, cleared wholesale when exceeded.
+const WIDTH_CACHE_CAP: usize = 4_096;
+
+thread_local! {
+    static WIDTH_CACHE: RefCell<HashMap<(i64, u64, u32, u16), u32>> =
+        RefCell::new(HashMap::new());
+}
+
+/// Memoized [`bubble_width_for`] keyed by message content and layout inputs.
+///
+/// A rebuild after one new message would otherwise re-wrap the whole open
+/// history; unchanged rows now reuse their width.
+fn cached_bubble_width(message: &Message, chat_width: u32, scale: u16) -> u32 {
+    let mut hasher = DefaultHasher::new();
+    message.text.hash(&mut hasher);
+    message.rich_text.hash(&mut hasher);
+    let key = (message.id, hasher.finish(), chat_width, scale);
+    WIDTH_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if let Some(width) = cache.get(&key) {
+            return *width;
+        }
+        if cache.len() >= WIDTH_CACHE_CAP {
+            cache.clear();
+        }
+        let width = bubble_width_for(&message.text, chat_width, scale);
+        cache.insert(key, width);
+        width
+    })
 }
 
 fn bubble_text_width(width: u32) -> u32 {
@@ -238,7 +271,7 @@ fn build_rows(messages: &[Message], options: FeedOptions) -> Element<'static, Ui
         let clock = times[index]
             .map(|time| time.format("%H:%M").to_string())
             .unwrap_or_default();
-        let text_width = bubble_width_for(&message.text, chat_width, scale);
+        let text_width = cached_bubble_width(message, chat_width, scale);
         let sender_width = if !grouped && !message.outgoing {
             let name = sender_label(&message.sender_name);
             measure_text(&name, scale).saturating_add(24)
@@ -738,6 +771,21 @@ mod tests {
     fn bubble_text_uses_the_inner_width_for_wrapping() {
         assert_eq!(bubble_text_width(120), 98);
         assert_eq!(bubble_text_width(430), 408);
+    }
+
+    #[test]
+    fn cached_bubble_width_matches_the_uncached_result() {
+        let mut message = sample_message();
+        message.text = "hello world".into();
+        let first = cached_bubble_width(&message, 700, 100);
+        assert_eq!(cached_bubble_width(&message, 700, 100), first);
+        assert_eq!(first, bubble_width_for(&message.text, 700, 100));
+
+        message.text = "word ".repeat(60);
+        assert_eq!(
+            cached_bubble_width(&message, 700, 100),
+            bubble_width_for(&message.text, 700, 100)
+        );
     }
 
     #[test]

@@ -49,8 +49,8 @@ pub fn view<'a>(
         .padding(8)
         .width(Fill);
     let archived = usize::from(state.active_folder == 1);
-    let chats: Vec<_> = state.visible_chat_rows().collect();
-    let count = archived + chats.len();
+    let visible = state.visible_chat_rows().count();
+    let count = archived + visible;
     let window = row_window(count, offset, viewport);
     let sidebar_width = u32::from(config.clamp_sidebar(config.sidebar_width));
     let mut list = Column::new().width(Fill);
@@ -60,7 +60,13 @@ pub fn view<'a>(
     }
     let now = chrono::Local::now();
     let utc_offset = now.offset().fix().local_minus_utc();
-    for chat in &chats[window.start.saturating_sub(archived)..window.end.saturating_sub(archived)] {
+    let start = window.start.saturating_sub(archived).min(visible);
+    let end = window.end.saturating_sub(archived).min(visible);
+    for chat in state
+        .visible_chat_rows()
+        .skip(start)
+        .take(end.saturating_sub(start))
+    {
         let date = layout_core::format_dialog_date_at(chat.date, now.timestamp(), utc_offset);
         list = list.push(dialog_row(
             chat,
