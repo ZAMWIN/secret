@@ -247,16 +247,75 @@ impl TgClient for TdTg {
         bail!("TDLib backend: file uploads are not migrated yet")
     }
 
-    async fn forward(&self, _from: ChatId, _ids: Vec<MsgId>, _to: ChatId) -> Result<Vec<Message>> {
-        bail!("TDLib backend: forwarding is not migrated yet")
+    async fn forward(&self, from: ChatId, ids: Vec<MsgId>, to: ChatId) -> Result<Vec<Message>> {
+        let response = tdlib_rs::functions::forward_messages(
+            to,
+            None,
+            from,
+            ids,
+            None,
+            false,
+            false,
+            self.client.id(),
+        )
+        .await
+        .map_err(td_error)?;
+        let tdlib_rs::enums::Messages::Messages(messages) = response;
+        Ok(messages
+            .messages
+            .into_iter()
+            .flatten()
+            .map(|message| map_message(&message))
+            .collect())
     }
 
-    async fn react(&self, _chat_id: ChatId, _id: MsgId, _emoji: String) -> Result<()> {
-        bail!("TDLib backend: reactions are not migrated yet")
+    async fn react(&self, chat_id: ChatId, id: MsgId, emoji: String) -> Result<()> {
+        let tdlib_rs::enums::Message::Message(message) =
+            tdlib_rs::functions::get_message(chat_id, id, self.client.id())
+                .await
+                .map_err(td_error)?;
+        let chosen = message
+            .interaction_info
+            .and_then(|info| info.reactions)
+            .is_some_and(|reactions| {
+                reactions.reactions.iter().any(|row| {
+                    row.is_chosen
+                        && matches!(
+                            &row.r#type,
+                            tdlib_rs::enums::ReactionType::Emoji(emoji_type)
+                                if emoji_type.emoji == emoji
+                        )
+                })
+            });
+        let reaction =
+            tdlib_rs::enums::ReactionType::Emoji(tdlib_rs::types::ReactionTypeEmoji { emoji });
+        if chosen {
+            tdlib_rs::functions::remove_message_reaction(chat_id, id, reaction, self.client.id())
+                .await
+                .map_err(td_error)
+        } else {
+            tdlib_rs::functions::add_message_reaction(
+                chat_id,
+                id,
+                reaction,
+                false,
+                true,
+                self.client.id(),
+            )
+            .await
+            .map_err(td_error)
+        }
     }
 
-    async fn pin(&self, _chat_id: ChatId, _pin: bool) -> Result<()> {
-        bail!("TDLib backend: pinning is not migrated yet")
+    async fn pin(&self, chat_id: ChatId, pin: bool) -> Result<()> {
+        tdlib_rs::functions::toggle_chat_is_pinned(
+            tdlib_rs::enums::ChatList::Main,
+            chat_id,
+            pin,
+            self.client.id(),
+        )
+        .await
+        .map_err(td_error)
     }
 
     async fn archive(&self, _chat_id: ChatId, _archive: bool) -> Result<()> {
@@ -420,9 +479,32 @@ pub fn map_message(message: &TdMessage) -> Message {
         media_dimensions,
         media_path: None,
         edited: message.edit_date > 0,
-        reactions: Vec::new(),
+        reactions: message
+            .interaction_info
+            .as_ref()
+            .and_then(|info| info.reactions.as_ref())
+            .map(map_reactions)
+            .unwrap_or_default(),
         random_id: 0,
     }
+}
+
+/// Map TDLib reaction counters, skipping kinds the client cannot draw.
+fn map_reactions(reactions: &tdlib_rs::types::MessageReactions) -> Vec<Reaction> {
+    reactions
+        .reactions
+        .iter()
+        .filter_map(|row| {
+            let tdlib_rs::enums::ReactionType::Emoji(emoji) = &row.r#type else {
+                return None;
+            };
+            Some(Reaction {
+                emoji: emoji.emoji.clone(),
+                count: row.total_count,
+                chosen: row.is_chosen,
+            })
+        })
+        .collect()
 }
 
 /// Text, media kind and dimensions of one message content.
@@ -461,6 +543,49 @@ mod tests {
 
     use super::{chat_kind, content_text, preview_of};
     use crate::model::{ChatKind, MediaKind, Preview};
+
+    #[test]
+    fn unknown_reaction_kinds_are_skipped() {
+        let reactions = tdlib_rs::types::MessageReactions {
+            reactions: vec![
+                tdlib_rs::types::MessageReaction {
+                    r#type: tdlib_rs::enums::ReactionType::Emoji(
+                        tdlib_rs::types::ReactionTypeEmoji {
+                            emoji: "👍".into()
+                        },
+                    ),
+                    total_count: 2,
+                    is_chosen: true,
+                    used_sender_id: None,
+                    recent_sender_ids: Vec::new(),
+                },
+                tdlib_rs::types::MessageReaction {
+                    r#type: tdlib_rs::enums::ReactionType::CustomEmoji(
+                        tdlib_rs::types::ReactionTypeCustomEmoji { custom_emoji_id: 5 },
+                    ),
+                    total_count: 1,
+                    is_chosen: false,
+                    used_sender_id: None,
+                    recent_sender_ids: Vec::new(),
+                },
+            ],
+            are_tags: false,
+            paid_reactors: Vec::new(),
+            can_get_added_reactions: false,
+        };
+
+        let mapped = super::map_reactions(&reactions);
+
+        assert_eq!(mapped.len(), 1);
+        assert_eq!(
+            mapped[0],
+            crate::model::Reaction {
+                emoji: "👍".into(),
+                count: 2,
+                chosen: true
+            }
+        );
+    }
 
     #[test]
     fn chat_types_map_to_the_sidebar_kinds() {
