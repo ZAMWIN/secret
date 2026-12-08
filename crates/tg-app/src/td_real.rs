@@ -317,7 +317,7 @@ impl TgClient for TdTg {
     }
 
     async fn send(&self, message: Message) -> Result<Acknowledgement> {
-        let content = text_content(message.text);
+        let content = text_content(outgoing_text(message.text));
         let reply = message.reply.map(|reply| {
             tdlib_rs::enums::InputMessageReplyTo::Message(
                 tdlib_rs::types::InputMessageReplyToMessage {
@@ -345,9 +345,14 @@ impl TgClient for TdTg {
     }
 
     async fn edit(&self, chat_id: ChatId, id: MsgId, text: String) -> Result<()> {
-        tdlib_rs::functions::edit_message_text(chat_id, id, text_content(text), self.client.id())
-            .await
-            .map_err(td_error)?;
+        tdlib_rs::functions::edit_message_text(
+            chat_id,
+            id,
+            text_content(outgoing_text(text)),
+            self.client.id(),
+        )
+        .await
+        .map_err(td_error)?;
         Ok(())
     }
 
@@ -705,15 +710,50 @@ impl TdTg {
     }
 }
 
-fn text_content(text: String) -> tdlib_rs::enums::InputMessageContent {
+fn text_content(text: tdlib_rs::types::FormattedText) -> tdlib_rs::enums::InputMessageContent {
     tdlib_rs::enums::InputMessageContent::InputMessageText(tdlib_rs::types::InputMessageText {
-        text: tdlib_rs::types::FormattedText {
-            text,
-            entities: Vec::new(),
-        },
+        text,
         link_preview_options: None,
         clear_draft: false,
     })
+}
+
+/// Convert the app's inline markup into TDLib text and entities.
+///
+/// Offsets are UTF-16 code units, matching TDLib's convention.
+fn outgoing_text(markup: String) -> tdlib_rs::types::FormattedText {
+    let mut text = String::new();
+    let mut entities = Vec::new();
+    let mut offset = 0i32;
+    for span in crate::text::parse(&markup) {
+        let length = i32::try_from(span.text.encode_utf16().count()).unwrap_or(i32::MAX);
+        let r#type = match &span.kind {
+            crate::text::SpanKind::Bold => Some(tdlib_rs::enums::TextEntityType::Bold),
+            crate::text::SpanKind::Italic => Some(tdlib_rs::enums::TextEntityType::Italic),
+            crate::text::SpanKind::Underline => Some(tdlib_rs::enums::TextEntityType::Underline),
+            crate::text::SpanKind::Strike => Some(tdlib_rs::enums::TextEntityType::Strikethrough),
+            crate::text::SpanKind::Code | crate::text::SpanKind::Pre => {
+                Some(tdlib_rs::enums::TextEntityType::Code)
+            }
+            crate::text::SpanKind::Mention => Some(tdlib_rs::enums::TextEntityType::Mention),
+            crate::text::SpanKind::Link(url) => Some(tdlib_rs::enums::TextEntityType::TextUrl(
+                tdlib_rs::types::TextEntityTypeTextUrl { url: url.clone() },
+            )),
+            crate::text::SpanKind::Plain => None,
+        };
+        if let Some(r#type) = r#type {
+            if length > 0 {
+                entities.push(tdlib_rs::types::TextEntity {
+                    offset,
+                    length,
+                    r#type,
+                });
+            }
+        }
+        offset = offset.saturating_add(length);
+        text.push_str(&span.text);
+    }
+    tdlib_rs::types::FormattedText { text, entities }
 }
 
 /// Map one TDLib chat into the sidebar model.
@@ -1072,6 +1112,23 @@ mod tests {
                 chosen: true
             }
         );
+    }
+
+    #[test]
+    fn outgoing_markup_becomes_plain_text_with_entities() {
+        let formatted = super::outgoing_text("hi **bold** @ada".into());
+
+        assert_eq!(formatted.text, "hi bold @ada");
+        let bold = formatted
+            .entities
+            .iter()
+            .find(|entity| matches!(entity.r#type, tdlib_rs::enums::TextEntityType::Bold))
+            .expect("a bold entity");
+        assert_eq!((bold.offset, bold.length), (3, 4));
+        assert!(formatted
+            .entities
+            .iter()
+            .any(|entity| matches!(entity.r#type, tdlib_rs::enums::TextEntityType::Mention)));
     }
 
     #[test]
