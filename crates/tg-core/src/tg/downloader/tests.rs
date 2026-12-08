@@ -54,6 +54,12 @@ fn vector_path(bytes: usize) -> tl::enums::PhotoSize {
 }
 
 #[test]
+fn a_regular_photo_is_not_classified_as_unsupported() {
+    let media = photo(1);
+    assert!(super::unsupported(&media).is_none());
+}
+
+#[test]
 fn vector_path_thumbnails_are_never_chosen() {
     // "j" is the smallest entry, but its bytes are a vector outline rather
     // than a decodable image, so the raster size must win.

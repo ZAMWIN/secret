@@ -17,7 +17,9 @@ use std::time::{Duration, Instant};
 use anyhow::{anyhow, Context as _, Result};
 use tg_core::tg::auth_session::{AuthSession, AuthStep};
 use tg_core::tg::client::{self, DialogInfo, DialogKind, FolderInfo, MessageInfo as CoreMessage};
-use tg_core::tg::downloader::{DownloadableMessage, MediaKind as CoreMediaKind, UnsupportedMedia};
+use tg_core::tg::downloader::{
+    DownloadableMessage, MediaKind as CoreMediaKind, UndecodableMedia, UnsupportedMedia,
+};
 use tg_core::tg::updates::{self, DeleteScope as CoreDeleteScope, LiveEvent as CoreLiveEvent};
 use tg_core::tg::{Client, PeerId, PeerRef};
 use tokio::sync::{broadcast, Mutex, OnceCell, RwLock, Semaphore};
@@ -57,7 +59,9 @@ struct SenderPeerCache {
 /// A permanent failure (an animated or otherwise unrenderable sticker) is not
 /// retried on the normal cooldown, so it does not flood the log and the network.
 fn retry_delay(error: &anyhow::Error) -> Duration {
-    if error.downcast_ref::<UnsupportedMedia>().is_some() {
+    if error.downcast_ref::<UnsupportedMedia>().is_some()
+        || error.downcast_ref::<UndecodableMedia>().is_some()
+    {
         UNSUPPORTED_MEDIA_RETRY
     } else {
         MEDIA_RETRY_COOLDOWN
@@ -332,9 +336,15 @@ impl RealTg {
 }
 
 /// Stable numeric id for a peer reference.
+///
+/// grammers represents the logged-in account's own peer with a sentinel that
+/// has no Bot API dialog id. Passing it to `bot_api_dialog_id_unchecked()`
+/// trips a debug assertion in grammers-session, so use a stable id instead.
+const SELF_CHAT_ID: ChatId = 1 << 40;
+
+/// Stable numeric id for a peer reference.
 pub fn chat_id(peer: PeerId) -> ChatId {
-    peer.bot_api_dialog_id()
-        .unwrap_or_else(|| peer.bot_api_dialog_id_unchecked())
+    peer.bot_api_dialog_id().unwrap_or(SELF_CHAT_ID)
 }
 
 fn map_kind(kind: DialogKind) -> ChatKind {
@@ -494,10 +504,7 @@ fn map_step(step: AuthStep) -> LoginStep {
 }
 
 fn translate(event: CoreLiveEvent, self_id: Option<PeerId>) -> Option<LiveEvent> {
-    let id_of = |peer: PeerId| -> ChatId {
-        peer.bot_api_dialog_id()
-            .unwrap_or_else(|| peer.bot_api_dialog_id_unchecked())
-    };
+    let id_of = chat_id;
     match event {
         CoreLiveEvent::NewMessage { peer, message, .. } => {
             // Peers are registered by `chats()`; an unknown chat still gets a
@@ -1113,6 +1120,12 @@ mod tests {
     }
 
     #[test]
+    fn undecodable_media_is_not_retried_on_the_normal_cooldown() {
+        let error = anyhow::Error::new(tg_core::tg::downloader::UndecodableMedia);
+        assert_eq!(retry_delay(&error), UNSUPPORTED_MEDIA_RETRY);
+    }
+
+    #[test]
     fn failed_media_requests_wait_for_the_retry_cooldown() {
         let key = (10, 20);
         let now = Instant::now();
@@ -1250,6 +1263,12 @@ mod tests {
     fn chat_id_is_stable_for_a_peer() {
         let peer = PeerId::user(42).expect("valid user id");
         assert_eq!(chat_id(peer), 42);
+    }
+
+    #[test]
+    fn self_user_is_mapped_without_panicking() {
+        let id = chat_id(PeerId::self_user());
+        assert_eq!(id, 1 << 40);
     }
 
     #[test]

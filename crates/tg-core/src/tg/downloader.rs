@@ -18,6 +18,29 @@ use super::pixels::{self, MediaSize, Pixels};
 
 mod cache;
 
+/// Media this client can never render, such as an animated sticker.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub struct UnsupportedMedia(pub String);
+
+/// A cached attachment whose bytes cannot be decoded into a preview.
+///
+/// Retrying the same file cannot fix this, so callers must not use the normal
+/// short retry cooldown.
+#[derive(Debug, thiserror::Error)]
+#[error("media preview could not be decoded")]
+pub struct UndecodableMedia;
+
+/// Reject attachments that will never produce a decodable preview.
+fn unsupported(media: &Media) -> Option<UnsupportedMedia> {
+    match media {
+        Media::Sticker(sticker) if sticker.is_animated() => {
+            Some(UnsupportedMedia("animated sticker".into()))
+        }
+        _ => None,
+    }
+}
+
 /// Maximum number of media files downloaded at the same time.
 pub const MAX_CONCURRENT_DOWNLOADS: usize = 3;
 const MAX_FILE_BYTES: u64 = 16 * 1024 * 1024;
@@ -260,21 +283,6 @@ pub async fn media_cache_size() -> Result<u64> {
     Ok(size)
 }
 
-/// A media failure that retrying cannot fix, such as an animated sticker.
-#[derive(Debug, thiserror::Error)]
-#[error("{0}")]
-pub struct UnsupportedMedia(pub String);
-
-/// Reject attachments this client can never render instead of retrying them.
-fn unsupported(media: &Media) -> Option<UnsupportedMedia> {
-    match media {
-        Media::Sticker(sticker) if sticker.is_animated() => {
-            Some(UnsupportedMedia("animated sticker".into()))
-        }
-        _ => None,
-    }
-}
-
 /// Download a message's photo or sticker unless it is already cached.
 ///
 /// # Errors
@@ -315,13 +323,14 @@ pub async fn download_media_preview(
     let source = download_from_media(client, &media, cache_dir).await?;
     let decoded = match pixels::load_media(source.clone(), MediaSize::Preview).await {
         Ok(decoded) => decoded,
-        Err(error) => {
-            // A truncated or legacy-format cache entry must not poison every
-            // retry: drop it so the next attempt downloads the bytes again.
+        Err(_) => {
+            // The bytes are not decodable, so re-downloading them cannot
+            // help. Drop the file and let a much later, explicit retry get
+            // fresh bytes.
             if let Err(remove) = tokio::fs::remove_file(&source).await {
                 tracing::debug!(path = ?source, %remove, "could not drop undecodable media");
             }
-            return Err(error).context("decode media preview");
+            return Err(UndecodableMedia.into());
         }
     };
     let encoded = tokio::task::spawn_blocking(move || encode_preview(decoded.into_pixels()))
