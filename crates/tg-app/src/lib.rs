@@ -17,6 +17,7 @@ pub mod real;
 pub mod search;
 pub mod startup;
 pub mod state;
+pub mod td_real;
 pub mod text;
 pub mod worker;
 

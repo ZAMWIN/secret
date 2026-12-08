@@ -19,4 +19,6 @@ tracing = "0.1"
 rand = "0.8"
 layout-core = { path = "../layout-core" }
 tg-core = { path = "../tg-core" }
+td-core = { path = "../td-core" }
+tdlib-rs = "1.4"
 dotenvy = "0.15"
