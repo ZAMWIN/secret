@@ -460,7 +460,7 @@ fn trim_history(feed: &mut Vec<Message>, keep_newest: bool, cap: usize) {
 mod tests {
     use super::*;
     use crate::model::{
-        AvatarTarget, ChatKind, DeleteScope, Preview, RasterImage, SearchHit, SendState,
+        AvatarTarget, ChatKind, DeleteScope, Preview, RasterImage, Reaction, SearchHit, SendState,
     };
 
     fn chat(id: i64, date: i64, pinned: bool) -> Chat {
@@ -906,6 +906,40 @@ mod tests {
         });
         let ids: Vec<_> = state.messages[&1].iter().map(|row| row.id).collect();
         assert_eq!(ids, [1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn reaction_updates_replace_instead_of_accumulating() {
+        let mut state = State::new();
+        state.apply(Delta::Messages {
+            chat_id: 1,
+            messages: vec![message(7, 1, 0)],
+            prepend: false,
+        });
+        let reactions = vec![Reaction {
+            emoji: "👍".into(),
+            count: 2,
+            chosen: false,
+        }];
+
+        state.apply(Delta::Reactions {
+            chat_id: 1,
+            message_id: 7,
+            reactions: reactions.clone(),
+        });
+        state.apply(Delta::Reactions {
+            chat_id: 1,
+            message_id: 7,
+            reactions: reactions.clone(),
+        });
+        assert_eq!(state.messages[&1][0].reactions, reactions);
+
+        state.apply(Delta::Reactions {
+            chat_id: 1,
+            message_id: 7,
+            reactions: Vec::new(),
+        });
+        assert!(state.messages[&1][0].reactions.is_empty());
     }
 
     #[test]

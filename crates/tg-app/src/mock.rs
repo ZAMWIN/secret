@@ -32,6 +32,8 @@ struct MockData {
     #[cfg(test)]
     fail_reads: bool,
     #[cfg(test)]
+    fail_reacts: bool,
+    #[cfg(test)]
     fail_uploads: bool,
     #[cfg(test)]
     upload_gate: Option<Arc<Semaphore>>,
@@ -70,6 +72,8 @@ impl MockTg {
                 fail_dialogs: false,
                 #[cfg(test)]
                 fail_reads: false,
+                #[cfg(test)]
+                fail_reacts: false,
                 #[cfg(test)]
                 fail_uploads: false,
                 #[cfg(test)]
@@ -117,6 +121,11 @@ impl MockTg {
     #[cfg(test)]
     pub(crate) fn fail_reads(&self) {
         self.lock().fail_reads = true;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fail_reacts(&self) {
+        self.lock().fail_reacts = true;
     }
 
     #[cfg(test)]
@@ -615,6 +624,10 @@ impl TgClient for MockTg {
     }
 
     async fn react(&self, chat_id: ChatId, id: MsgId, emoji: String) -> anyhow::Result<()> {
+        #[cfg(test)]
+        if self.lock().fail_reacts {
+            anyhow::bail!("fixture reaction failed");
+        }
         let reactions = {
             let mut data = self.lock();
             let Some(message) = data

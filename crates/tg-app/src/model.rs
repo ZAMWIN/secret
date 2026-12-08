@@ -207,6 +207,26 @@ impl From<tg_core::tg::client::ReactionInfo> for Reaction {
     }
 }
 
+/// Toggle the account's reaction with `emoji`, keeping counters consistent.
+pub fn toggle_reaction(reactions: &mut Vec<Reaction>, emoji: &str) {
+    if let Some(row) = reactions.iter_mut().find(|row| row.emoji == emoji) {
+        if row.chosen {
+            row.chosen = false;
+            row.count = row.count.saturating_sub(1);
+        } else {
+            row.chosen = true;
+            row.count = row.count.saturating_add(1);
+        }
+    } else {
+        reactions.push(Reaction {
+            emoji: emoji.to_owned(),
+            count: 1,
+            chosen: true,
+        });
+    }
+    reactions.retain(|row| row.count > 0);
+}
+
 /// One feed message. Text spans are resolved by `crate::text`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Message {
@@ -303,6 +323,26 @@ pub fn sender_color(sender_id: i64) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn toggling_keeps_one_entry_per_emoji() {
+        let mut reactions = Vec::new();
+        toggle_reaction(&mut reactions, "👍");
+        assert_eq!(
+            reactions,
+            vec![Reaction {
+                emoji: "👍".into(),
+                count: 1,
+                chosen: true
+            }]
+        );
+        toggle_reaction(&mut reactions, "👍");
+        assert!(reactions.is_empty());
+
+        toggle_reaction(&mut reactions, "❤️");
+        toggle_reaction(&mut reactions, "👍");
+        assert_eq!(reactions.len(), 2);
+    }
 
     #[test]
     fn sender_colors_are_stable_and_spread_across_the_palette() {

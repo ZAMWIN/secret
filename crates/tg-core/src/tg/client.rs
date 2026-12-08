@@ -1073,6 +1073,33 @@ mod tests {
     }
 
     #[test]
+    fn unknown_reaction_kinds_are_skipped_without_panicking() {
+        let reactions = tl::enums::MessageReactions::Reactions(tl::types::MessageReactions {
+            min: false,
+            can_see_list: false,
+            reactions_as_tags: false,
+            results: vec![
+                tl::types::ReactionCount {
+                    chosen_order: None,
+                    reaction: tl::types::ReactionCustomEmoji { document_id: 5 }.into(),
+                    count: 2,
+                }
+                .into(),
+                tl::types::ReactionCount {
+                    chosen_order: None,
+                    reaction: tl::types::ReactionPaid {}.into(),
+                    count: 1,
+                }
+                .into(),
+            ],
+            recent_reactions: None,
+            top_reactors: None,
+        });
+
+        assert!(super::reactions_from(&reactions).is_empty());
+    }
+
+    #[test]
     fn an_edited_message_keeps_the_flag_in_its_snapshot() {
         let snapshot = message_snapshot(SnapshotParts {
             text: "fixed typo".into(),

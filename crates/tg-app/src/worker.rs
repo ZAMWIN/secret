@@ -230,7 +230,29 @@ impl<C: TgClient> Worker<C> {
                 }
             }
             UserAction::React { chat, id, emoji } => {
-                if let Err(error) = self.client.react(chat, id, emoji).await {
+                let previous = self
+                    .state
+                    .messages
+                    .get(&chat)
+                    .and_then(|feed| feed.iter().find(|row| row.id == id))
+                    .map(|row| row.reactions.clone());
+                if let Some(previous) = previous {
+                    let mut optimistic = previous.clone();
+                    crate::model::toggle_reaction(&mut optimistic, &emoji);
+                    self.apply(Delta::Reactions {
+                        chat_id: chat,
+                        message_id: id,
+                        reactions: optimistic,
+                    });
+                    if let Err(error) = self.client.react(chat, id, emoji).await {
+                        self.apply(Delta::Reactions {
+                            chat_id: chat,
+                            message_id: id,
+                            reactions: previous,
+                        });
+                        self.report_error("Reaction failed", &error);
+                    }
+                } else if let Err(error) = self.client.react(chat, id, emoji).await {
                     self.report_error("Reaction failed", &error);
                 }
             }
@@ -1448,6 +1470,45 @@ mod tests {
             Some(8),
             "a loaded jump must not reload the conversation"
         );
+    }
+
+    #[tokio::test]
+    async fn a_failed_reaction_rolls_back_the_optimistic_chip() {
+        let mock = MockTg::new();
+        mock.fail_reacts();
+        let live = mock.subscribe();
+        let (_actions, action_rx) = mpsc::unbounded_channel();
+        let (delta_tx, mut deltas) = mpsc::unbounded_channel();
+        let mut worker = Worker::new(mock.clone(), live, action_rx, delta_tx);
+        worker.handle(UserAction::SelectChat(10)).await;
+        while deltas.try_recv().is_ok() {}
+        let id = worker.state.open_messages()[0].id;
+
+        worker
+            .handle(UserAction::React {
+                chat: 10,
+                id,
+                emoji: "👍".into(),
+            })
+            .await;
+
+        let mut updates = Vec::new();
+        while let Ok(delta) = deltas.try_recv() {
+            if let Delta::Reactions { reactions, .. } = delta {
+                updates.push(reactions);
+            }
+        }
+        assert_eq!(updates.len(), 2, "optimistic then rollback");
+        assert_eq!(updates[0].len(), 1);
+        assert!(updates[1].is_empty());
+        assert!(worker
+            .state
+            .open_messages()
+            .iter()
+            .find(|message| message.id == id)
+            .expect("reacted row")
+            .reactions
+            .is_empty());
     }
 
     #[tokio::test]
