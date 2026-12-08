@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 
 /// Window geometry with the tdesktop minimum enforced on load.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct WindowGeometry {
     pub width: u32,
     pub height: u32,
@@ -44,24 +45,26 @@ impl WindowGeometry {
     }
 }
 
+/// Current schema version of the preferences file.
+const PREFERENCES_VERSION: u32 = 1;
+
 /// Persisted user preferences.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Preferences {
+    /// Schema version; files written before versioning load as version 1.
+    pub version: u32,
     pub font_percent: u16,
     pub send_by_enter: bool,
     /// Older preference files predate this switch and keep counters on.
-    #[serde(default = "counters_on")]
     pub show_unread_count: bool,
     pub window: WindowGeometry,
-}
-
-fn counters_on() -> bool {
-    true
 }
 
 impl Default for Preferences {
     fn default() -> Self {
         Self {
+            version: PREFERENCES_VERSION,
             font_percent: 100,
             send_by_enter: true,
             show_unread_count: true,
@@ -106,11 +109,26 @@ pub fn save_drafts(drafts: &BTreeMap<i64, String>) -> anyhow::Result<()> {
 }
 
 fn load_preferences_from(dir: &Path) -> Preferences {
-    std::fs::read_to_string(dir.join("preferences.json"))
-        .ok()
-        .and_then(|text| serde_json::from_str::<Preferences>(&text).ok())
-        .map(Preferences::sanitized)
-        .unwrap_or_default()
+    let path = dir.join("preferences.json");
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return Preferences::default();
+    };
+    match serde_json::from_str::<Preferences>(&text) {
+        Ok(preferences) => preferences.sanitized(),
+        Err(error) => {
+            tracing::warn!(%error, "preferences file is unreadable; keeping it");
+            keep_unreadable(&path);
+            Preferences::default()
+        }
+    }
+}
+
+/// Move an unreadable file aside instead of letting the next save overwrite it.
+fn keep_unreadable(path: &Path) {
+    let backup = path.with_extension("invalid");
+    if let Err(error) = std::fs::rename(path, &backup) {
+        tracing::warn!(%error, "could not keep the unreadable file");
+    }
 }
 
 fn save_preferences_from(dir: &Path, preferences: &Preferences) -> anyhow::Result<()> {
@@ -118,24 +136,48 @@ fn save_preferences_from(dir: &Path, preferences: &Preferences) -> anyhow::Resul
     atomic_write(dir, "preferences.json", &bytes)
 }
 
+/// Current schema version of the drafts file.
+const DRAFTS_VERSION: u32 = 1;
+
+/// Versioned wrapper around the per-chat draft map.
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct DraftsFile {
+    version: u32,
+    drafts: BTreeMap<String, String>,
+}
+
 fn load_drafts_from(dir: &Path) -> BTreeMap<i64, String> {
-    std::fs::read_to_string(dir.join("drafts.json"))
-        .ok()
-        .and_then(|text| serde_json::from_str::<BTreeMap<String, String>>(&text).ok())
-        .map(|raw| {
-            raw.into_iter()
-                .filter_map(|(key, value)| key.parse::<i64>().ok().map(|id| (id, value)))
-                .collect()
-        })
-        .unwrap_or_default()
+    let path = dir.join("drafts.json");
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return BTreeMap::new();
+    };
+    // Legacy files were a bare map; the versioned file has a `drafts` object.
+    let raw = match serde_json::from_str::<BTreeMap<String, String>>(&text) {
+        Ok(map) => map,
+        Err(_) => match serde_json::from_str::<DraftsFile>(&text) {
+            Ok(file) => file.drafts,
+            Err(error) => {
+                tracing::warn!(%error, "drafts file is unreadable; keeping it");
+                keep_unreadable(&path);
+                return BTreeMap::new();
+            }
+        },
+    };
+    raw.into_iter()
+        .filter_map(|(key, value)| key.parse::<i64>().ok().map(|id| (id, value)))
+        .collect()
 }
 
 fn save_drafts_from(dir: &Path, drafts: &BTreeMap<i64, String>) -> anyhow::Result<()> {
-    let raw: BTreeMap<String, &str> = drafts
-        .iter()
-        .map(|(id, text)| (id.to_string(), text.as_str()))
-        .collect();
-    atomic_write(dir, "drafts.json", &serde_json::to_vec_pretty(&raw)?)
+    let file = DraftsFile {
+        version: DRAFTS_VERSION,
+        drafts: drafts
+            .iter()
+            .map(|(id, text)| (id.to_string(), text.clone()))
+            .collect(),
+    };
+    atomic_write(dir, "drafts.json", &serde_json::to_vec_pretty(&file)?)
 }
 
 fn atomic_write(dir: &Path, name: &str, bytes: &[u8]) -> anyhow::Result<()> {
@@ -201,6 +243,37 @@ mod tests {
     }
 
     #[test]
+    fn a_partial_preferences_file_uses_defaults() {
+        let dir = temp_dir("prefs-partial");
+        std::fs::create_dir_all(&dir).expect("dir");
+        std::fs::write(
+            dir.join("preferences.json"),
+            r#"{"font_percent":120,"window":{"width":1000}}"#,
+        )
+        .expect("partial file");
+        let loaded = load_preferences_from(&dir);
+        assert_eq!(loaded.version, PREFERENCES_VERSION);
+        assert_eq!(loaded.font_percent, 120);
+        assert_eq!(loaded.window.width, 1_000);
+        assert_eq!(loaded.window.height, WindowGeometry::default().height);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn an_unreadable_preferences_file_is_kept() {
+        let dir = temp_dir("prefs-broken");
+        std::fs::create_dir_all(&dir).expect("dir");
+        std::fs::write(dir.join("preferences.json"), b"{ not json").expect("broken file");
+
+        let loaded = load_preferences_from(&dir);
+
+        assert_eq!(loaded, Preferences::default());
+        assert!(!dir.join("preferences.json").exists());
+        assert!(dir.join("preferences.invalid").exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn drafts_round_trip() {
         let dir = temp_dir("drafts");
         let mut drafts = BTreeMap::new();
@@ -210,6 +283,34 @@ mod tests {
             load_drafts_from(&dir).get(&10).map(String::as_str),
             Some("hello")
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_legacy_draft_map_still_loads() {
+        let dir = temp_dir("drafts-legacy");
+        std::fs::create_dir_all(&dir).expect("dir");
+        std::fs::write(
+            dir.join("drafts.json"),
+            r#"{"10":"hello","not-a-chat":"x"}"#,
+        )
+        .expect("legacy drafts");
+        let loaded = load_drafts_from(&dir);
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded.get(&10).map(String::as_str), Some("hello"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn an_unreadable_drafts_file_is_kept() {
+        let dir = temp_dir("drafts-broken");
+        std::fs::create_dir_all(&dir).expect("dir");
+        std::fs::write(dir.join("drafts.json"), b"not json").expect("broken drafts");
+
+        assert!(load_drafts_from(&dir).is_empty());
+
+        assert!(!dir.join("drafts.json").exists());
+        assert!(dir.join("drafts.invalid").exists());
         let _ = std::fs::remove_dir_all(dir);
     }
 
