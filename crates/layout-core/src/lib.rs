@@ -1,7 +1,7 @@
 //! Pure, dependency-free layout primitives shared by the Iced UI and the app
 //! core. The wrapping and bubble helpers are a cleaned-up port of the
-//! `bakeoff/hy4flash.rs` winner, with the long-word flow semantics from
-//! `bakeoff/iceman.rs`. Date labels are a port of Telegram Desktop's
+//! `docs/history/bakeoff/hy4flash.rs` winner, with the long-word flow semantics from
+//! `docs/history/bakeoff/iceman.rs`. Date labels are a port of Telegram Desktop's
 //! `Ui::FormatDialogsDate` (see `PORTING.md`).
 //!
 //! Every function is deterministic, side-effect free and safe on extreme

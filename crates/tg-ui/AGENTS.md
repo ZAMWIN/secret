@@ -10,7 +10,6 @@ Iced shell and rendering of app snapshots; converts UI input into `UserAction`.
 - `src/feed.rs`
 - `src/icons.rs`
 - `src/links.rs`
-- `src/main.rs`
 - `src/mem.rs`
 - `src/message.rs`
 - `src/message_menu.rs`
@@ -28,13 +27,13 @@ Iced shell and rendering of app snapshots; converts UI input into `UserAction`.
 
 ## Invariants
 - Views render `State`; callbacks emit `Message`/`UserAction` and do no I/O, decoding, or network calls ([../../AGENTS.md](../../AGENTS.md), Architecture).
-- Keep the UI as Iced rendering only ([../../ARCHITECTURE.md](../../ARCHITECTURE.md), Workspace).
-- Unsafe code belongs only in the Windows module (requested constraint; see the owner decision below).
+- Keep the UI as Iced rendering only ([../../docs/ARCHITECTURE.md](../../docs/ARCHITECTURE.md), Workspace).
+- Unsafe code is Windows-gated in `src/links.rs`, `src/mem.rs`, and `src/taskbar.rs`. Every unsafe block needs a `// SAFETY:` comment explaining its invariants.
 
 ## Leave alone
 - Do not move protocol, async network, file decoding, or blocking work into views or callbacks.
-- `unsafe` is currently in Windows-gated code in `src/links.rs`, `src/mem.rs`, and `src/taskbar.rs`; no module named `windows` exists in this crate.
-OWNER DECISION: confirm whether to consolidate those Windows-specific blocks into one `windows` module before treating that boundary as enforced.
+
+OWNER DECISION: Consolidate these calls into a single `windows` module later?
 
 ## How to test this crate
 `cargo test -p tg-ui`

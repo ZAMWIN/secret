@@ -6,6 +6,6 @@
     "target/",
     ".agents/",
     ".git/",
-    "bakeoff/"
+    "docs/history/bakeoff/"
   ]
 }

@@ -1,8 +1,8 @@
 //! Greedy text wrapping with cached measurements and safe long-word breaking.
 //!
-//! Ported from `bakeoff/hy4flash.rs` (bake-off winner). The last segment of a
+//! Ported from `docs/history/bakeoff/hy4flash.rs` (bake-off winner). The last segment of a
 //! broken long word starts the current line and following words stick to it,
-//! as in `bakeoff/iceman.rs`. All widths are in abstract "measure pixels".
+//! as in `docs/history/bakeoff/iceman.rs`. All widths are in abstract "measure pixels".
 
 use std::collections::HashMap;
 

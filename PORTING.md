@@ -10,8 +10,8 @@ behavioral comparisons and tests of the original ports.
 | `crates/tg-core/src/utils/text_parser.rs` | `export/data/export_data_types.cpp` (`ParseText`) | Parsing Telegram UTF-16 ranges and text parts (preserved) |
 | `crates/tg-core/src/utils/text_parser/markdown.rs` | `export/output/export_output_html.cpp` (`FormatText`) | Entity-to-markup projection; the Slint-specific renderer lives only on `slint-version` |
 | `crates/layout-core/src/date.rs` | `ui/text/format_values.cpp` (`Ui::FormatDialogsDate`) | UTC thresholds, weekday table and `DD.MM.YY` fallback; extended with an explicit local UTC offset |
-| `crates/layout-core/src/wrap.rs` | `bakeoff/hy4flash.rs` (bake-off winner) + `bakeoff/iceman.rs` (long-word flow) | Greedy wrap, cached word widths, char-boundary breaking |
-| `crates/layout-core/src/bubble.rs` | `bakeoff/hy4flash.rs` (`bubble_width`) | Bubble cap/floor, padding and saturating arithmetic |
+| `crates/layout-core/src/wrap.rs` | `docs/history/bakeoff/hy4flash.rs` (bake-off winner) + `docs/history/bakeoff/iceman.rs` (long-word flow) | Greedy wrap, cached word widths, char-boundary breaking |
+| `crates/layout-core/src/bubble.rs` | `docs/history/bakeoff/hy4flash.rs` (`bubble_width`) | Bubble cap/floor, padding and saturating arithmetic |
 
 | Existing raw Telegram calls | Adapter | Purpose |
 | --- | --- | --- |
