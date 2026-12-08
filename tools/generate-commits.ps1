@@ -57,7 +57,12 @@ foreach ($record in $records) {
     $files = $lines | Select-Object -Skip 1 | Where-Object { $_.Trim() } | ForEach-Object { $_.Trim() }
     $areas = Get-Areas $files
 
-    $name = "$date-$short.md"
+    $safe = ($subject -replace '[\\/:*?"<>|]', ' ') -replace '\s+', ' '
+    $name = "$short $($safe.Trim())"
+    if ($name.Length -gt 100) {
+        $name = $name.Substring(0, 100).TrimEnd()
+    }
+    $name += '.md'
     $noteByShort[$short] = $name
     $note = [System.Collections.Generic.List[string]]::new()
     $note.Add('---')
