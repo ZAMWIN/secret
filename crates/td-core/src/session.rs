@@ -1,0 +1,142 @@
+//! Sign-in driver over one TDLib client.
+//!
+//! TDLib reports authorization as an update stream. [`TdSession`] consumes it,
+//! submits the TDLib parameters automatically, and exposes one UI step at a
+//! time; the phone, code and password calls just forward to TDLib.
+
+use tdlib_rs::enums::Update;
+
+use crate::auth::AuthStep;
+use crate::{TdClient, TdlibParameters};
+
+/// One TDLib client plus its authorization progress.
+pub struct TdSession {
+    client: TdClient,
+    updates: tokio::sync::broadcast::Receiver<Update>,
+    parameters: TdlibParameters,
+    step: AuthStep,
+    proxy: Option<(String, u16)>,
+    requested: bool,
+}
+
+impl TdSession {
+    /// Create the TDLib client. Nothing is submitted until [`Self::next_step`].
+    pub fn new(parameters: TdlibParameters) -> Self {
+        let client = TdClient::new();
+        let updates = client.subscribe();
+        Self {
+            client,
+            updates,
+            parameters,
+            step: AuthStep::Parameters,
+            proxy: None,
+            requested: false,
+        }
+    }
+
+    /// Route the connection through a SOCKS5 proxy (the local bridge).
+    pub fn set_proxy(&mut self, server: impl Into<String>, port: u16) {
+        self.proxy = Some((server.into(), port));
+    }
+
+    /// The TDLib client, for requests that do not belong to sign-in.
+    pub fn client(&self) -> &TdClient {
+        &self.client
+    }
+
+    /// The last reported step.
+    pub fn step(&self) -> &AuthStep {
+        &self.step
+    }
+
+    /// Wait for the next authorization step, submitting parameters once.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the update stream closes or TDLib rejects a call.
+    pub async fn next_step(&mut self) -> anyhow::Result<AuthStep> {
+        // TDLib only starts sending updates after the first request. The
+        // response is not awaited: the state arrives as an update.
+        if !self.requested {
+            self.requested = true;
+            let id = self.client.id();
+            tokio::spawn(async move {
+                let _ = tdlib_rs::functions::get_authorization_state(id).await;
+            });
+        }
+        loop {
+            let update = match self.updates.recv().await {
+                Ok(update) => update,
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                    anyhow::bail!("TDLib update stream closed")
+                }
+            };
+            let Update::AuthorizationState(update) = update else {
+                continue;
+            };
+            let step = AuthStep::from_state(&update.authorization_state);
+            if step == AuthStep::Parameters {
+                if let Some((server, port)) = &self.proxy {
+                    self.client.set_socks5_proxy(server, *port, "", "").await?;
+                }
+                self.client.configure(&self.parameters).await?;
+            }
+            self.step = step.clone();
+            return Ok(step);
+        }
+    }
+
+    /// Send the phone number and request the login code.
+    pub async fn submit_phone(&self, phone: &str) -> anyhow::Result<()> {
+        self.client.submit_phone(phone).await
+    }
+
+    /// Submit the login code.
+    pub async fn submit_code(&self, code: &str) -> anyhow::Result<()> {
+        self.client.submit_code(code).await
+    }
+
+    /// Submit the 2FA password.
+    pub async fn submit_password(&self, password: &str) -> anyhow::Result<()> {
+        self.client.submit_password(password).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    use super::{AuthStep, TdSession, TdlibParameters};
+
+    #[tokio::test]
+    #[ignore = "starts a real TDLib instance; run with --ignored --test-threads=1"]
+    async fn a_session_moves_from_parameters_to_the_phone_step() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_nanos())
+            .unwrap_or_default();
+        let directory = std::env::temp_dir().join(format!("td-core-{stamp}"));
+        let parameters = TdlibParameters {
+            database_directory: directory.join("db"),
+            files_directory: directory.join("files"),
+            api_id: 1,
+            api_hash: "0".repeat(32),
+        };
+        let mut session = TdSession::new(parameters);
+
+        let parameters_step = tokio::time::timeout(Duration::from_secs(30), session.next_step())
+            .await
+            .expect("the parameters state arrives")
+            .expect("TDLib accepts the parameters");
+        assert_eq!(parameters_step, AuthStep::Parameters);
+
+        let phone_step = tokio::time::timeout(Duration::from_secs(30), session.next_step())
+            .await
+            .expect("the phone state arrives")
+            .expect("the update stream stays open");
+        assert_eq!(phone_step, AuthStep::Phone);
+
+        let _ = std::fs::remove_dir_all(directory);
+    }
+}

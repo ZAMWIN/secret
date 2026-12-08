@@ -4,7 +4,9 @@
 //! `tdjson` instance and republishes its update stream to the application.
 
 mod auth;
+mod session;
 pub use auth::AuthStep;
+pub use session::TdSession;
 
 use std::path::PathBuf;
 
@@ -159,6 +161,7 @@ mod tests {
     use super::TdClient;
 
     #[tokio::test]
+    #[ignore = "starts a real TDLib instance; run with --ignored"]
     async fn a_fresh_client_reports_the_parameters_state() {
         let client = TdClient::new();
         let mut updates = client.subscribe();

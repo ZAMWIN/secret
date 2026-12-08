@@ -6,6 +6,8 @@ update fan-out that the application consumes through `TgClient`.
 
 ## Real modules
 - `src/lib.rs`
+- `src/auth.rs` (authorization state mapping)
+- `src/session.rs` (sign-in driver over one client)
 - `build.rs` (runs `tdlib_rs::build::build`, which downloads `tdjson`)
 
 ## Where new code goes
