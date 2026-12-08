@@ -120,6 +120,9 @@ impl DownloadableMessage {
 /// Identify a supported attachment in a media object.
 pub fn media_ref(media: &Media) -> Option<MediaRef> {
     match media {
+        // A photo without usable sizes has no id to cache and `Photo::id()`
+        // would unwrap a missing raw photo in grammers.
+        Media::Photo(photo) if photo.thumbs().is_empty() => None,
         Media::Photo(photo) => Some(MediaRef {
             file_id: photo.id(),
             kind: MediaKind::Photo,

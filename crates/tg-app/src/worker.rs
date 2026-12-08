@@ -40,11 +40,19 @@ pub struct Worker<C: TgClient> {
     out: mpsc::UnboundedSender<Delta>,
     /// Coalesced read cursor requests, one in flight per chat.
     reads: ReadQueue,
-    reads_done: mpsc::UnboundedReceiver<i64>,
-    reads_done_tx: mpsc::UnboundedSender<i64>,
+    reads_done: mpsc::UnboundedReceiver<ReadOutcome>,
+    reads_done_tx: mpsc::UnboundedSender<ReadOutcome>,
+    /// Unread state saved before an optimistic clear, restored if the RPC fails.
+    read_restore: HashMap<i64, (u32, bool)>,
     /// Background attachment uploads; the worker loop stays responsive.
     uploads: mpsc::UnboundedReceiver<UploadOutcome>,
     uploads_tx: mpsc::UnboundedSender<UploadOutcome>,
+}
+
+/// Result of one background read request.
+struct ReadOutcome {
+    chat: i64,
+    ok: bool,
 }
 
 /// Result of one background attachment upload.
@@ -73,6 +81,7 @@ impl<C: TgClient> Worker<C> {
             reads: ReadQueue::default(),
             reads_done,
             reads_done_tx,
+            read_restore: HashMap::new(),
             uploads,
             uploads_tx,
         }
@@ -98,10 +107,8 @@ impl<C: TgClient> Worker<C> {
                     }
                 }
                 done = self.reads_done.recv() => {
-                    if let Some(chat) = done {
-                        if let Some(id) = self.reads.finished(chat) {
-                            self.spawn_read(chat, id);
-                        }
+                    if let Some(outcome) = done {
+                        self.finish_read(outcome);
                     }
                 }
             }
@@ -250,6 +257,7 @@ impl<C: TgClient> Worker<C> {
                 {
                     self.queue_read(chat, newest);
                 }
+                self.remember_unread(chat);
                 self.apply(Delta::ChatRead(chat));
                 self.publish_unread();
             }
@@ -464,6 +472,7 @@ impl<C: TgClient> Worker<C> {
                 self.request_avatars(avatar_targets).await;
                 if let Some(message_id) = newest {
                     self.queue_read(id, message_id);
+                    self.remember_unread(id);
                     self.apply(Delta::ChatRead(id));
                     self.publish_unread();
                 }
@@ -715,14 +724,57 @@ impl<C: TgClient> Worker<C> {
         }
     }
 
+    /// Save a chat's unread state before clearing its badge optimistically.
+    fn remember_unread(&mut self, chat: i64) {
+        if let Some(row) = self.state.chats.iter().find(|row| row.id == chat) {
+            self.read_restore
+                .entry(chat)
+                .or_insert((row.unread, row.unread_mark));
+        }
+    }
+
+    /// Reconcile a finished read request with the optimistic UI update.
+    ///
+    /// A failed request restores the badge, so the list never claims a chat is
+    /// read when the server did not accept it.
+    fn finish_read(&mut self, outcome: ReadOutcome) {
+        if outcome.ok {
+            self.read_restore.remove(&outcome.chat);
+            if self.state.selected == Some(outcome.chat) {
+                self.apply(Delta::ChatRead(outcome.chat));
+                self.publish_unread();
+            }
+        } else if let Some((unread, unread_mark)) = self.read_restore.remove(&outcome.chat) {
+            if let Some(mut found) = self
+                .state
+                .chats
+                .iter()
+                .find(|row| row.id == outcome.chat)
+                .cloned()
+            {
+                found.unread = unread;
+                found.unread_mark = unread_mark;
+                self.apply(Delta::ChatUpsert(found));
+                self.publish_unread();
+            }
+        }
+        if let Some(id) = self.reads.finished(outcome.chat) {
+            self.spawn_read(outcome.chat, id);
+        }
+    }
+
     fn spawn_read(&self, chat: i64, id: i64) {
         let client = Arc::clone(&self.client);
         let done = self.reads_done_tx.clone();
         tokio::spawn(async move {
-            if let Err(error) = client.read(chat, id).await {
+            let result = client.read(chat, id).await;
+            if let Err(error) = &result {
                 tracing::warn!(chat_id = chat, message_id = id, %error, "could not mark the chat as read");
             }
-            let _ = done.send(chat);
+            let _ = done.send(ReadOutcome {
+                chat,
+                ok: result.is_ok(),
+            });
         });
     }
 
@@ -772,6 +824,7 @@ impl<C: TgClient> Worker<C> {
                 }
                 if self.state.selected == Some(chat) && !message.outgoing {
                     self.queue_read(chat, message.id);
+                    self.remember_unread(chat);
                     self.apply(Delta::ChatRead(chat));
                     self.publish_unread();
                 }
@@ -1328,6 +1381,51 @@ mod tests {
         assert_eq!(reactions[0].emoji, "👍");
         assert_eq!(reactions[0].count, 1);
         assert!(reactions[0].chosen);
+    }
+
+    #[tokio::test]
+    async fn a_failed_read_restores_the_unread_badge() {
+        let mock = MockTg::new();
+        mock.fail_reads();
+        let live = mock.subscribe();
+        let (_actions, action_rx) = mpsc::unbounded_channel();
+        let (delta_tx, _deltas) = mpsc::unbounded_channel();
+        let mut worker = Worker::new(mock.clone(), live, action_rx, delta_tx);
+        worker
+            .state
+            .apply(Delta::Chats(mock.chats().await.expect("fixtures")));
+        let before = worker
+            .state
+            .chats
+            .iter()
+            .find(|chat| chat.id == 11)
+            .map(|chat| chat.unread)
+            .expect("fixture chat");
+        assert!(before > 0);
+
+        worker.handle(UserAction::SelectChat(11)).await;
+        assert_eq!(
+            worker
+                .state
+                .chats
+                .iter()
+                .find(|chat| chat.id == 11)
+                .map(|chat| chat.unread),
+            Some(0)
+        );
+        let outcome = worker.reads_done.recv().await.expect("read outcome");
+        assert!(!outcome.ok);
+        worker.finish_read(outcome);
+
+        assert_eq!(
+            worker
+                .state
+                .chats
+                .iter()
+                .find(|chat| chat.id == 11)
+                .map(|chat| chat.unread),
+            Some(before)
+        );
     }
 
     #[tokio::test]

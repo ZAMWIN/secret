@@ -30,6 +30,8 @@ struct MockData {
     #[cfg(test)]
     fail_dialogs: bool,
     #[cfg(test)]
+    fail_reads: bool,
+    #[cfg(test)]
     fail_uploads: bool,
     #[cfg(test)]
     upload_gate: Option<Arc<Semaphore>>,
@@ -62,6 +64,8 @@ impl MockTg {
                 flood: false,
                 #[cfg(test)]
                 fail_dialogs: false,
+                #[cfg(test)]
+                fail_reads: false,
                 #[cfg(test)]
                 fail_uploads: false,
                 #[cfg(test)]
@@ -100,6 +104,11 @@ impl MockTg {
     #[cfg(test)]
     pub(crate) fn fail_uploads(&self) {
         self.lock().fail_uploads = true;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fail_reads(&self) {
+        self.lock().fail_reads = true;
     }
 
     #[cfg(test)]
@@ -560,6 +569,10 @@ impl TgClient for MockTg {
     }
 
     async fn read(&self, chat_id: ChatId, id: MsgId) -> anyhow::Result<()> {
+        #[cfg(test)]
+        if self.lock().fail_reads {
+            anyhow::bail!("fixture read failed");
+        }
         self.emit(LiveEvent::Read { chat_id, id });
         Ok(())
     }

@@ -60,6 +60,12 @@ fn a_regular_photo_is_not_classified_as_unsupported() {
 }
 
 #[test]
+fn a_photo_without_usable_sizes_has_no_media_reference() {
+    // `Photo::id()` would unwrap a missing raw photo inside grammers.
+    assert!(media_ref(&photo(1)).is_none());
+}
+
+#[test]
 fn vector_path_thumbnails_are_never_chosen() {
     // "j" is the smallest entry, but its bytes are a vector outline rather
     // than a decodable image, so the raster size must win.
@@ -209,7 +215,8 @@ fn sticker(id: i64) -> Media {
 
 #[test]
 fn photo_id_and_jpg_cache_path() {
-    let reference = media_ref(&photo(42)).expect("photo reference");
+    let reference =
+        media_ref(&photo_with_sizes(42, vec![size("m", 400)])).expect("photo reference");
     assert_eq!(reference.file_id, 42);
     assert_eq!(reference.kind, MediaKind::Photo);
     assert_eq!(
