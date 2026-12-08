@@ -1,0 +1,324 @@
+//! TDLib update translation: live app events and file-download completion.
+//!
+//! [`LiveBridge`] subscribes to the client's update fan-out, keeps the small
+//! shared state the [`crate::td_real::TdTg`] methods need (pending downloads and
+//! chat folders) and republishes what the worker understands as
+//! [`LiveEvent`]s. Downloads become `MediaReady`, `FullPhotoReady` or
+//! `AvatarReady` once TDLib reports the file as locally complete.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use td_core::TdClient;
+use tdlib_rs::enums::{ConnectionState, Update};
+use tokio::sync::{broadcast, Mutex};
+
+use crate::client::LiveEvent;
+use crate::model::{AvatarTarget, ChatId, MsgId, RasterImage};
+use crate::td_real::{map_message, map_reactions};
+
+/// Decoded long edge for a lightbox photo.
+const LIGHTBOX_EDGE: u32 = 1440;
+
+/// What a pending file download should become when TDLib completes it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Download {
+    Media { chat_id: ChatId, message_id: MsgId },
+    FullPhoto { chat_id: ChatId, message_id: MsgId },
+    Avatar(AvatarTarget),
+}
+
+/// Pending downloads keyed by TDLib file id.
+///
+/// Shared between the client methods, which register a request, and the
+/// update loop, which consumes it when the file is complete.
+#[derive(Default)]
+pub struct Pending {
+    files: HashMap<i32, Download>,
+}
+
+impl Pending {
+    /// Remember the target of a file id, replacing an older request.
+    pub fn insert(&mut self, file_id: i32, download: Download) {
+        self.files.insert(file_id, download);
+    }
+
+    /// Remove and return the target of a finished file id.
+    pub fn take(&mut self, file_id: i32) -> Option<Download> {
+        self.files.remove(&file_id)
+    }
+}
+
+/// Live-event bridge shared by the TDLib adapter and the worker.
+pub struct LiveBridge {
+    live: broadcast::Sender<LiveEvent>,
+    pending: Arc<Mutex<Pending>>,
+    folders: Arc<Mutex<Vec<tdlib_rs::types::ChatFolderInfo>>>,
+    folders_ready: Arc<tokio::sync::Notify>,
+}
+
+impl Default for LiveBridge {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl LiveBridge {
+    /// Create the bridge; nothing is subscribed until [`Self::spawn`].
+    pub fn new() -> Self {
+        let (live, _) = broadcast::channel(256);
+        Self {
+            live,
+            pending: Arc::default(),
+            folders: Arc::default(),
+            folders_ready: Arc::default(),
+        }
+    }
+
+    /// Receiver for app-level live events.
+    pub fn subscribe(&self) -> broadcast::Receiver<LiveEvent> {
+        self.live.subscribe()
+    }
+
+    /// Publish an event immediately (for files TDLib already has locally).
+    pub fn emit(&self, event: LiveEvent) {
+        let _ = self.live.send(event);
+    }
+
+    /// The shared pending-download map.
+    pub fn pending(&self) -> Arc<Mutex<Pending>> {
+        Arc::clone(&self.pending)
+    }
+
+    /// Chat folder summaries from the latest `updateChatFolders`.
+    ///
+    /// TDLib announces folders asynchronously after login, so wait briefly for
+    /// the first announcement; an empty list falls back to All/Archived only.
+    pub async fn folder_infos(
+        &self,
+        wait: std::time::Duration,
+    ) -> Vec<tdlib_rs::types::ChatFolderInfo> {
+        if self.folders.lock().await.is_empty() {
+            let _ = tokio::time::timeout(wait, self.folders_ready.notified()).await;
+        }
+        self.folders.lock().await.clone()
+    }
+
+    /// Forward updates from `client` into live events until the stream closes.
+    pub fn spawn(self: &Arc<Self>, client: &TdClient) {
+        let bridge = Arc::clone(self);
+        let client = client.clone();
+        tokio::spawn(async move {
+            let mut updates = client.subscribe();
+            while let Ok(update) = updates.recv().await {
+                bridge.handle(update, &client).await;
+            }
+        });
+    }
+
+    async fn handle(&self, update: Update, client: &TdClient) {
+        match update {
+            Update::NewMessage(update) => {
+                let message = named(map_message(&update.message), client).await;
+                self.emit(LiveEvent::NewMessage(message));
+            }
+            Update::MessageContent(update) => {
+                self.emit_edited(update.chat_id, update.message_id, client)
+                    .await;
+            }
+            Update::MessageEdited(update) => {
+                self.emit_edited(update.chat_id, update.message_id, client)
+                    .await;
+            }
+            Update::DeleteMessages(update) => {
+                if update.from_cache {
+                    return;
+                }
+                self.emit(LiveEvent::Deleted {
+                    scope: crate::model::DeleteScope::Chat(update.chat_id),
+                    ids: update.message_ids,
+                });
+            }
+            Update::ChatReadOutbox(update) => {
+                self.emit(LiveEvent::Read {
+                    chat_id: update.chat_id,
+                    id: update.last_read_outbox_message_id,
+                });
+            }
+            Update::MessageInteractionInfo(update) => {
+                let reactions = update
+                    .interaction_info
+                    .and_then(|info| info.reactions)
+                    .map(|reactions| map_reactions(&reactions))
+                    .unwrap_or_default();
+                self.emit(LiveEvent::Reactions {
+                    chat_id: update.chat_id,
+                    message_id: update.message_id,
+                    reactions,
+                });
+            }
+            Update::ChatAction(update) => {
+                if !matches!(update.action, tdlib_rs::enums::ChatAction::Typing) {
+                    return;
+                }
+                let name = match tdlib_rs::functions::get_chat(update.chat_id, client.id()).await {
+                    Ok(tdlib_rs::enums::Chat::Chat(chat)) => chat.title,
+                    _ => "Peer".into(),
+                };
+                self.emit(LiveEvent::Typing {
+                    chat_id: update.chat_id,
+                    name,
+                });
+            }
+            Update::UserStatus(update) => {
+                self.emit(LiveEvent::Presence {
+                    chat_id: update.user_id,
+                    online: matches!(update.status, tdlib_rs::enums::UserStatus::Online(_)),
+                });
+            }
+            Update::ConnectionState(update) => {
+                if matches!(update.state, ConnectionState::WaitingForNetwork) {
+                    self.emit(LiveEvent::Disconnected("network unavailable".into()));
+                }
+            }
+            Update::File(update) => self.file(update.file).await,
+            Update::ChatFolders(update) => {
+                *self.folders.lock().await = update.chat_folders;
+                self.folders_ready.notify_one();
+            }
+            _ => {}
+        }
+    }
+
+    /// Re-read one edited message and forward its new snapshot.
+    async fn emit_edited(&self, chat_id: ChatId, message_id: MsgId, client: &TdClient) {
+        let Ok(tdlib_rs::enums::Message::Message(message)) =
+            tdlib_rs::functions::get_message(chat_id, message_id, client.id()).await
+        else {
+            return;
+        };
+        let message = named(map_message(&message), client).await;
+        self.emit(LiveEvent::Edited(message));
+    }
+
+    /// Track a requested file; deliver it now when TDLib already has it.
+    pub async fn expect(&self, file: &tdlib_rs::types::File, download: Download) {
+        self.pending.lock().await.insert(file.id, download);
+        if file.local.is_downloading_completed && !file.local.path.is_empty() {
+            let path = PathBuf::from(&file.local.path);
+            self.finish(file.id, path).await;
+        }
+    }
+
+    async fn file(&self, file: tdlib_rs::types::File) {
+        let local = &file.local;
+        if local.is_downloading_completed && !local.path.is_empty() {
+            self.finish(file.id, PathBuf::from(&local.path)).await;
+        } else if !local.is_downloading_active && !local.path.is_empty() {
+            // The download stopped without completing; report only what the
+            // worker can act on.
+            let target = self.pending.lock().await.take(file.id);
+            if let Some(Download::FullPhoto {
+                chat_id,
+                message_id,
+            }) = target
+            {
+                self.emit(LiveEvent::FullPhotoFailed {
+                    chat_id,
+                    message_id,
+                    error: "photo download failed".into(),
+                });
+            }
+        }
+    }
+
+    /// Deliver a completed file to the event its request asked for.
+    async fn finish(&self, file_id: i32, path: PathBuf) {
+        let Some(target) = self.pending.lock().await.take(file_id) else {
+            return;
+        };
+        match target {
+            Download::Media {
+                chat_id,
+                message_id,
+            } => self.emit(LiveEvent::MediaReady {
+                chat_id,
+                message_id,
+                path,
+            }),
+            Download::FullPhoto {
+                chat_id,
+                message_id,
+            } => match tg_core::tg::pixels::load(path, LIGHTBOX_EDGE).await {
+                Ok(pixels) => self.emit(LiveEvent::FullPhotoReady {
+                    chat_id,
+                    message_id,
+                    image: Arc::new(raster(pixels)),
+                }),
+                Err(error) => self.emit(LiveEvent::FullPhotoFailed {
+                    chat_id,
+                    message_id,
+                    error: format!("{error:#}"),
+                }),
+            },
+            Download::Avatar(target) => {
+                let edge = tg_core::tg::pixels::AVATAR_EDGE;
+                if let Ok(pixels) = tg_core::tg::pixels::load(path, edge).await {
+                    self.emit(LiveEvent::AvatarReady {
+                        target,
+                        image: Arc::new(raster(pixels)),
+                    });
+                }
+            }
+        }
+    }
+}
+
+/// Convert decoded pixels into the UI's shared RGBA snapshot.
+fn raster(pixels: tg_core::tg::pixels::Pixels) -> RasterImage {
+    RasterImage {
+        width: pixels.width,
+        height: pixels.height,
+        rgba: Arc::from(pixels.bytes),
+    }
+}
+
+/// Fill a live message's sender name, which TDLib does not include.
+async fn named(mut message: crate::model::Message, client: &TdClient) -> crate::model::Message {
+    if !message.outgoing && message.sender_name.is_empty() {
+        message.sender_name = crate::td_real::resolve_sender(message.sender_id, client).await;
+    }
+    message
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Download, Pending};
+
+    #[test]
+    fn a_pending_download_is_consumed_once() {
+        let mut pending = Pending::default();
+        let target = Download::Media {
+            chat_id: 10,
+            message_id: 20,
+        };
+
+        pending.insert(7, target);
+
+        assert_eq!(pending.take(7), Some(target));
+        assert_eq!(pending.take(7), None);
+    }
+
+    #[test]
+    fn a_newer_request_replaces_the_older_one() {
+        let mut pending = Pending::default();
+        pending.insert(7, Download::Avatar(crate::model::AvatarTarget::Sender(1)));
+        pending.insert(7, Download::Avatar(crate::model::AvatarTarget::Chat(2)));
+
+        assert_eq!(
+            pending.take(7),
+            Some(Download::Avatar(crate::model::AvatarTarget::Chat(2)))
+        );
+    }
+}

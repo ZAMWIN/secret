@@ -9,11 +9,56 @@ pub use auth::AuthStep;
 pub use session::TdSession;
 
 use std::path::PathBuf;
+use std::sync::OnceLock;
 
 use tdlib_rs::enums::Update;
+use tokio::sync::broadcast;
 
 /// Update buffer for slow subscribers; TDLib updates are small but frequent.
 const UPDATE_BUFFER: usize = 256;
+
+/// The process-wide TDLib update fan-out.
+///
+/// `td_receive` is global and blocking, so exactly one thread drains it and
+/// every client filters the stream by its own client id. Starting a second
+/// client (for example after a reconnect) cannot steal another's updates.
+fn updates() -> &'static broadcast::Sender<(Update, i32)> {
+    static UPDATES: OnceLock<broadcast::Sender<(Update, i32)>> = OnceLock::new();
+    UPDATES.get_or_init(|| {
+        let (sender, _) = broadcast::channel(UPDATE_BUFFER);
+        let forward = sender.clone();
+        std::thread::spawn(move || loop {
+            let Some((update, client)) = tdlib_rs::receive() else {
+                continue;
+            };
+            let _ = forward.send((update, client));
+        });
+        sender
+    })
+}
+
+/// Updates addressed to one TDLib client.
+pub struct UpdateStream {
+    client_id: i32,
+    updates: broadcast::Receiver<(Update, i32)>,
+}
+
+impl UpdateStream {
+    /// Next update for this client, skipping the other clients' updates.
+    ///
+    /// A lagging subscriber only misses updates; the stream stays open until
+    /// the forwarding thread ends.
+    pub async fn recv(&mut self) -> Result<Update, broadcast::error::RecvError> {
+        loop {
+            match self.updates.recv().await {
+                Ok((update, client)) if client == self.client_id => return Ok(update),
+                Ok(_) => continue,
+                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(error) => return Err(error),
+            }
+        }
+    }
+}
 
 /// Everything TDLib needs before it can talk to Telegram.
 #[derive(Debug, Clone)]
@@ -32,29 +77,44 @@ pub struct TdlibParameters {
 ///
 /// The blocking `td_receive` loop runs on its own thread; subscribers consume
 /// updates on the async side. Dropping the client does not stop the loop, which
-/// ends with the process.
+/// ends with the process. Clones share the same client id and update stream.
+#[derive(Clone)]
 pub struct TdClient {
     id: i32,
-    updates: tokio::sync::broadcast::Sender<Update>,
 }
+
+/// The client reused across reconnects: one TDLib instance per process keeps
+/// the database lock while the app is running.
+static SHARED: tokio::sync::Mutex<Option<TdClient>> = tokio::sync::Mutex::const_new(None);
 
 fn td_error(error: tdlib_rs::types::Error) -> anyhow::Error {
     anyhow::anyhow!("TDLib error {}: {}", error.code, error.message)
 }
 
 impl TdClient {
-    /// Create a TDLib client and start forwarding its updates.
+    /// Create a TDLib client and join the update fan-out.
     pub fn new() -> Self {
-        let id = tdlib_rs::create_client();
-        let (updates, _) = tokio::sync::broadcast::channel(UPDATE_BUFFER);
-        let sender = updates.clone();
-        std::thread::spawn(move || loop {
-            let Some((update, _client)) = tdlib_rs::receive() else {
-                continue;
-            };
-            let _ = sender.send(update);
-        });
-        Self { id, updates }
+        Self {
+            id: tdlib_rs::create_client(),
+        }
+    }
+
+    /// The process-wide client, created once and reused by reconnects.
+    pub async fn shared() -> Self {
+        let mut shared = SHARED.lock().await;
+        match shared.as_ref() {
+            Some(client) => client.clone(),
+            None => {
+                let client = Self::new();
+                *shared = Some(client.clone());
+                client
+            }
+        }
+    }
+
+    /// Forget the shared client once TDLib has closed it (after logout).
+    pub async fn reset_shared() {
+        *SHARED.lock().await = None;
     }
 
     /// The TDLib client id used by every request.
@@ -62,9 +122,12 @@ impl TdClient {
         self.id
     }
 
-    /// Subscribe to the update stream.
-    pub fn subscribe(&self) -> tokio::sync::broadcast::Receiver<Update> {
-        self.updates.subscribe()
+    /// Subscribe to this client's updates.
+    pub fn subscribe(&self) -> UpdateStream {
+        UpdateStream {
+            client_id: self.id,
+            updates: updates().subscribe(),
+        }
     }
 
     /// Submit TDLib parameters; call once the state is [`AuthStep::Parameters`].

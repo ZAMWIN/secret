@@ -1,63 +1,232 @@
 //! TDLib implementation of the app client boundary.
 //!
-//! This is the migration target for [`crate::real::RealTg`]. The sign-in
-//! driver lives in `td-core`; this adapter only runs after authorization and
-//! translates TDLib objects into the plain app models.
+//! This is the migration target for [`crate::real::RealTg`]. It drives the
+//! sign-in session from `td-core` and then translates TDLib objects into the
+//! plain app models.
 
-use anyhow::{bail, Result};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use anyhow::Result;
 use td_core::TdClient;
-use tdlib_rs::enums::{ChatType, MessageContent, MessageSender};
-use tdlib_rs::types::{Chat as TdChat, Message as TdMessage};
+use tdlib_rs::enums::{ChatList, ChatType, MessageContent, MessageSender};
+use tdlib_rs::types::{Chat as TdChat, File as TdFile, Message as TdMessage};
 
-use crate::client::{Acknowledgement, TgClient};
+use crate::client::{Acknowledgement, LiveEvent, TgClient};
 use crate::delta::{LoginStep, Profile};
 use crate::model::{
-    initials, sender_color, Chat, ChatId, ChatKind, DeleteScope, Folder, MediaKind, Message, MsgId,
-    Preview, RasterImage, Reaction, SearchHit, SendState,
+    initials, sender_color, AvatarTarget, Chat, ChatId, ChatKind, DeleteScope, Folder, MediaKind,
+    Message, MsgId, Preview, RasterImage, Reaction, SearchHit, SendState,
 };
+use crate::td_live::{Download, LiveBridge};
 
 /// Upper bound for one dialog fetch, matching the app's dialog cap.
 const DIALOG_LIMIT: i32 = 1_000;
 /// Page size for search results.
 const SEARCH_LIMIT: i32 = 50;
+/// Custom folders are offset past the reserved ids 0 (All) and 1 (Archived).
+const FOLDER_OFFSET: i64 = 1_000;
 
 /// TDLib-backed [`TgClient`].
 pub struct TdTg {
     client: TdClient,
+    session: tokio::sync::Mutex<td_core::TdSession>,
+    bridge: Arc<LiveBridge>,
 }
 
 impl TdTg {
-    /// Wrap an authorized TDLib client.
-    pub fn new(client: TdClient) -> Self {
-        Self { client }
+    /// Wrap a sign-in session; the adapter drives login and then the account.
+    ///
+    /// Must be constructed inside a Tokio runtime: the update bridge starts
+    /// immediately so no live event is missed during sign-in.
+    pub fn from_session(session: td_core::TdSession) -> Self {
+        let client = session.client().clone();
+        let bridge = Arc::new(LiveBridge::new());
+        bridge.spawn(&client);
+        Self {
+            client,
+            session: tokio::sync::Mutex::new(session),
+            bridge,
+        }
     }
+
+    /// Receiver for app-level live events.
+    pub fn subscribe(&self) -> tokio::sync::broadcast::Receiver<LiveEvent> {
+        self.bridge.subscribe()
+    }
+
+    /// Current sign-in step, submitting TDLib parameters first if needed.
+    pub async fn current_step(&self) -> Result<td_core::AuthStep> {
+        let mut session = self.session.lock().await;
+        loop {
+            let step = next_step(&mut session).await?;
+            if step != td_core::AuthStep::Parameters {
+                return Ok(step);
+            }
+        }
+    }
+
+    /// Chat ids of one list, loading the list first when needed.
+    async fn chat_ids(&self, list: Option<ChatList>) -> Result<Vec<i64>> {
+        // TDLib reports an error once every chat is loaded; ignore it.
+        let _ = tdlib_rs::functions::load_chats(list.clone(), DIALOG_LIMIT, self.client.id()).await;
+        match tdlib_rs::functions::get_chats(list, DIALOG_LIMIT, self.client.id())
+            .await
+            .map_err(td_error)?
+        {
+            tdlib_rs::enums::Chats::Chats(chats) => Ok(chats.chat_ids),
+        }
+    }
+
+    /// Ask TDLib for one file and route its completion to `target`.
+    async fn start_download(&self, file_id: i32, target: Download) -> Result<()> {
+        // Register before the request so a fast completion update is not lost.
+        self.bridge.pending().lock().await.insert(file_id, target);
+        let tdlib_rs::enums::File::File(file) =
+            tdlib_rs::functions::download_file(file_id, 1, 0, 0, false, self.client.id())
+                .await
+                .map_err(td_error)?;
+        if file.local.is_downloading_completed {
+            self.bridge.expect(&file, target).await;
+        }
+        Ok(())
+    }
+
+    /// The sign-in screen for the current state, or `None` when signed in.
+    pub async fn login_prompt(&self) -> Result<Option<LoginStep>> {
+        match self.current_step().await? {
+            td_core::AuthStep::Ready => Ok(None),
+            step => Ok(Some(login_step(step))),
+        }
+    }
+}
+
+/// Wait for one sign-in step, giving TDLib time to answer.
+async fn next_step(session: &mut td_core::TdSession) -> Result<td_core::AuthStep> {
+    tokio::time::timeout(std::time::Duration::from_secs(60), session.next_step())
+        .await
+        .map_err(|_| anyhow::anyhow!("TDLib did not report a sign-in state"))?
+}
+
+/// Start the shared SOCKS5 bridge once; reconnects reuse it.
+static PROXY_BRIDGE: tokio::sync::OnceCell<()> = tokio::sync::OnceCell::const_new();
+
+/// Build a TDLib adapter for `startup`, routed through the proxy if configured.
+pub async fn connect(
+    startup: &crate::startup::Startup,
+    api_id: i32,
+    api_hash: &str,
+) -> Result<TdTg> {
+    PROXY_BRIDGE
+        .get_or_try_init(|| async {
+            if let Some(config) = tg_core::proxy_bridge::from_env()? {
+                tg_core::proxy_bridge::spawn(config).await?;
+            }
+            Ok::<(), anyhow::Error>(())
+        })
+        .await?;
+    let mut session = td_core::TdSession::shared(td_core::TdlibParameters {
+        database_directory: startup.tdlib_path.join("db"),
+        files_directory: startup.tdlib_path.join("files"),
+        api_id,
+        api_hash: api_hash.to_owned(),
+    })
+    .await;
+    if let Some((server, port)) = std::env::var("TG_PROXY_URL")
+        .ok()
+        .as_deref()
+        .and_then(socks5_addr)
+    {
+        session.set_proxy(server, port);
+    }
+    Ok(TdTg::from_session(session))
+}
+
+/// Host and port of a SOCKS5 URL such as `socks5://127.0.0.1:1081`.
+fn socks5_addr(raw: &str) -> Option<(String, u16)> {
+    let raw = raw.trim();
+    let authority = raw.strip_prefix("socks5://").unwrap_or(raw);
+    let authority = authority.rsplit('@').next()?;
+    let (host, port) = authority.rsplit_once(':')?;
+    let host = host.trim_matches(['[', ']']);
+    let port = port.parse().ok()?;
+    (!host.is_empty()).then(|| (host.to_owned(), port))
 }
 
 fn td_error(error: tdlib_rs::types::Error) -> anyhow::Error {
     anyhow::anyhow!("TDLib error {}: {}", error.code, error.message)
 }
 
+/// Display name for a sender id (TDLib users are positive, chats negative).
+pub(crate) async fn resolve_sender(id: i64, client: &TdClient) -> String {
+    if id > 0 {
+        match tdlib_rs::functions::get_user(id, client.id()).await {
+            Ok(tdlib_rs::enums::User::User(user)) => {
+                let name = format!("{} {}", user.first_name, user.last_name);
+                let name = name.trim();
+                if name.is_empty() {
+                    "User".into()
+                } else {
+                    name.to_owned()
+                }
+            }
+            _ => "User".into(),
+        }
+    } else {
+        match tdlib_rs::functions::get_chat(id, client.id()).await {
+            Ok(tdlib_rs::enums::Chat::Chat(chat)) => chat.title,
+            _ => "Chat".into(),
+        }
+    }
+}
+
+/// Map a TDLib sign-in step to the login screen.
+fn login_step(step: td_core::AuthStep) -> LoginStep {
+    match step {
+        td_core::AuthStep::Parameters | td_core::AuthStep::Phone => LoginStep::Phone,
+        td_core::AuthStep::Code => LoginStep::Code {
+            hint: "code".into(),
+        },
+        td_core::AuthStep::Password => LoginStep::Password { hint: "2FA".into() },
+        td_core::AuthStep::Ready => LoginStep::LoggedIn,
+        td_core::AuthStep::Closed => LoginStep::Failed("TDLib closed the session".into()),
+        td_core::AuthStep::Other(state) => {
+            LoginStep::Failed(format!("unsupported sign-in state: {state}"))
+        }
+    }
+}
+
 impl TgClient for TdTg {
     async fn chats(&self) -> Result<Vec<Chat>> {
-        let chat_ids = match tdlib_rs::functions::get_chats(None, DIALOG_LIMIT, self.client.id())
-            .await
-            .map_err(td_error)?
-        {
-            tdlib_rs::enums::Chats::Chats(chats) => chats.chat_ids,
-        };
-        let mut result = Vec::with_capacity(chat_ids.len());
-        for id in chat_ids {
+        let mut ids = self.chat_ids(None).await?;
+        // Archived chats live in their own list; the sidebar shows both.
+        if let Ok(archived) = self.chat_ids(Some(ChatList::Archive)).await {
+            let mut seen: std::collections::HashSet<i64> = ids.iter().copied().collect();
+            ids.extend(archived.into_iter().filter(|id| seen.insert(*id)));
+        }
+        let mut result = Vec::with_capacity(ids.len());
+        for id in ids {
             let tdlib_rs::enums::Chat::Chat(chat) =
                 tdlib_rs::functions::get_chat(id, self.client.id())
                     .await
                     .map_err(td_error)?;
-            result.push(map_chat(&chat));
+            let mut mapped = map_chat(&chat);
+            if let ChatType::Private(private) = &chat.r#type {
+                if let Ok(tdlib_rs::enums::User::User(user)) =
+                    tdlib_rs::functions::get_user(private.user_id, self.client.id()).await
+                {
+                    mapped.is_contact = user.is_contact;
+                    mapped.is_bot = matches!(user.r#type, tdlib_rs::enums::UserType::Bot(_));
+                    mapped.online = matches!(user.status, tdlib_rs::enums::UserStatus::Online(_));
+                }
+            }
+            result.push(mapped);
         }
         Ok(result)
     }
 
     async fn folders(&self) -> Result<Vec<Folder>> {
-        Ok(vec![
+        let mut folders = vec![
             Folder {
                 id: 0,
                 title: "All Chats".into(),
@@ -71,7 +240,34 @@ impl TgClient for TdTg {
                 archived: true,
                 ..Folder::default()
             },
-        ])
+        ];
+        for info in self
+            .bridge
+            .folder_infos(std::time::Duration::from_secs(2))
+            .await
+        {
+            let tdlib_rs::enums::ChatFolder::ChatFolder(folder) =
+                tdlib_rs::functions::get_chat_folder(info.id, self.client.id())
+                    .await
+                    .map_err(td_error)?;
+            folders.push(Folder {
+                id: FOLDER_OFFSET + i64::from(info.id),
+                title: info.name.text.text,
+                icon: "folder".into(),
+                include_peers: folder.included_chat_ids,
+                exclude_peers: folder.excluded_chat_ids,
+                contacts: folder.include_contacts,
+                non_contacts: folder.include_non_contacts,
+                bots: folder.include_bots,
+                groups: folder.include_groups,
+                broadcasts: folder.include_channels,
+                exclude_muted: folder.exclude_muted,
+                exclude_read: folder.exclude_read,
+                exclude_archived: folder.exclude_archived,
+                ..Folder::default()
+            });
+        }
+        Ok(folders)
     }
 
     async fn history(
@@ -96,10 +292,27 @@ impl TgClient for TdTg {
             .messages
             .into_iter()
             .flatten()
+            // TDLib includes the anchor message; the app pages strictly older.
+            .filter(|message| offset_id == i64::MAX || message.id != offset_id)
             .map(|message| map_message(&message))
             .collect();
         // TDLib returns newest first; the feed renders oldest first.
         rows.reverse();
+        // Sender names are not part of a message; resolve each once per page.
+        let mut names: std::collections::HashMap<i64, String> = std::collections::HashMap::new();
+        for message in &mut rows {
+            if message.outgoing {
+                continue;
+            }
+            if let std::collections::hash_map::Entry::Vacant(entry) = names.entry(message.sender_id)
+            {
+                let name = resolve_sender(message.sender_id, &self.client).await;
+                entry.insert(name);
+            }
+            if let Some(name) = names.get(&message.sender_id) {
+                message.sender_name = name.clone();
+            }
+        }
         Ok(rows)
     }
 
@@ -202,49 +415,159 @@ impl TgClient for TdTg {
             tdlib_rs::functions::get_chat(chat_id, self.client.id())
                 .await
                 .map_err(td_error)?;
-        let name = chat.title;
-        Ok(Profile {
+        let title = chat.title;
+        let mut profile = Profile {
             chat_id,
-            initials: initials(&name),
+            initials: initials(&title),
             color: accent_color(chat.accent_color_id),
-            name,
+            name: title,
             username: String::new(),
             phone: String::new(),
             bio: String::new(),
             online: false,
-        })
+        };
+        let tdlib_rs::enums::ChatType::Private(private) = chat.r#type else {
+            return Ok(profile);
+        };
+        let tdlib_rs::enums::User::User(user) =
+            tdlib_rs::functions::get_user(private.user_id, self.client.id())
+                .await
+                .map_err(td_error)?;
+        let name = format!("{} {}", user.first_name, user.last_name);
+        let name = name.trim();
+        if !name.is_empty() {
+            profile.name = name.to_owned();
+        }
+        profile.initials = initials(&profile.name);
+        profile.username = user
+            .usernames
+            .map(|usernames| usernames.editable_username)
+            .unwrap_or_default();
+        profile.phone = user.phone_number;
+        profile.online = matches!(user.status, tdlib_rs::enums::UserStatus::Online(_));
+        if let Ok(tdlib_rs::enums::UserFullInfo::UserFullInfo(full)) =
+            tdlib_rs::functions::get_user_full_info(private.user_id, self.client.id()).await
+        {
+            profile.bio = full.bio.map(|bio| bio.text).unwrap_or_default();
+        }
+        Ok(profile)
     }
 
-    async fn login_phone(&self, _phone: String) -> Result<LoginStep> {
-        bail!("TDLib backend: sign-in is driven by the shell session")
+    async fn login_phone(&self, phone: String) -> Result<LoginStep> {
+        let mut session = self.session.lock().await;
+        session.submit_phone(&phone).await?;
+        Ok(login_step(next_step(&mut session).await?))
     }
 
-    async fn login_code(&self, _code: String) -> Result<LoginStep> {
-        bail!("TDLib backend: sign-in is driven by the shell session")
+    async fn login_code(&self, code: String) -> Result<LoginStep> {
+        let mut session = self.session.lock().await;
+        session.submit_code(&code).await?;
+        Ok(login_step(next_step(&mut session).await?))
     }
 
-    async fn login_password(&self, _password: String) -> Result<LoginStep> {
-        bail!("TDLib backend: sign-in is driven by the shell session")
+    async fn login_password(&self, password: String) -> Result<LoginStep> {
+        let mut session = self.session.lock().await;
+        session.submit_password(&password).await?;
+        Ok(login_step(next_step(&mut session).await?))
     }
 
     async fn sign_out(&self) -> Result<()> {
         self.client.log_out().await
     }
 
-    async fn request_media(&self, _chat_id: ChatId, _message_ids: Vec<MsgId>) -> Result<()> {
-        bail!("TDLib backend: media downloads are not migrated yet")
+    async fn request_media(&self, chat_id: ChatId, message_ids: Vec<MsgId>) -> Result<()> {
+        for id in message_ids.into_iter().take(32) {
+            let tdlib_rs::enums::Message::Message(message) =
+                tdlib_rs::functions::get_message(chat_id, id, self.client.id())
+                    .await
+                    .map_err(td_error)?;
+            let Some(file) = preview_file(&message.content) else {
+                continue;
+            };
+            if file.id == 0 {
+                continue;
+            }
+            self.start_download(
+                file.id,
+                Download::Media {
+                    chat_id,
+                    message_id: id,
+                },
+            )
+            .await?;
+        }
+        Ok(())
     }
 
-    async fn request_full_photo(&self, _chat_id: ChatId, _message_id: MsgId) -> Result<()> {
-        bail!("TDLib backend: media downloads are not migrated yet")
+    async fn request_full_photo(&self, chat_id: ChatId, message_id: MsgId) -> Result<()> {
+        let tdlib_rs::enums::Message::Message(message) =
+            tdlib_rs::functions::get_message(chat_id, message_id, self.client.id())
+                .await
+                .map_err(td_error)?;
+        let Some(file) = full_file(&message.content) else {
+            return Ok(());
+        };
+        if file.id == 0 {
+            return Ok(());
+        }
+        self.start_download(
+            file.id,
+            Download::FullPhoto {
+                chat_id,
+                message_id,
+            },
+        )
+        .await
     }
 
-    async fn request_avatars(&self, _targets: Vec<crate::model::AvatarTarget>) -> Result<()> {
-        bail!("TDLib backend: media downloads are not migrated yet")
+    async fn request_avatars(&self, targets: Vec<AvatarTarget>) -> Result<()> {
+        for target in targets {
+            let file_id = match target {
+                AvatarTarget::Chat(chat_id) => {
+                    match tdlib_rs::functions::get_chat(chat_id, self.client.id())
+                        .await
+                        .map_err(td_error)?
+                    {
+                        tdlib_rs::enums::Chat::Chat(chat) => chat.photo.map(|photo| photo.small.id),
+                    }
+                }
+                AvatarTarget::Sender(user_id) => {
+                    match tdlib_rs::functions::get_user(user_id, self.client.id())
+                        .await
+                        .map_err(td_error)?
+                    {
+                        tdlib_rs::enums::User::User(user) => {
+                            user.profile_photo.map(|photo| photo.small.id)
+                        }
+                    }
+                }
+            };
+            if let Some(file_id) = file_id.filter(|id| *id != 0) {
+                self.start_download(file_id, Download::Avatar(target))
+                    .await?;
+            }
+        }
+        Ok(())
     }
 
-    async fn send_file(&self, _chat_id: ChatId, _path: std::path::PathBuf) -> Result<Message> {
-        bail!("TDLib backend: file uploads are not migrated yet")
+    async fn send_file(&self, chat_id: ChatId, path: PathBuf) -> Result<Message> {
+        let content = tdlib_rs::enums::InputMessageContent::InputMessageDocument(
+            tdlib_rs::types::InputMessageDocument {
+                document: tdlib_rs::enums::InputFile::Local(tdlib_rs::types::InputFileLocal {
+                    path: path.to_string_lossy().into_owned(),
+                }),
+                thumbnail: None,
+                // Let TDLib detect images, videos and animations by content.
+                disable_content_type_detection: false,
+                caption: None,
+            },
+        );
+        let sent =
+            tdlib_rs::functions::send_message(chat_id, None, None, None, content, self.client.id())
+                .await
+                .map_err(td_error)?;
+        let tdlib_rs::enums::Message::Message(sent) = sent;
+        Ok(map_message(&sent))
     }
 
     async fn forward(&self, from: ChatId, ids: Vec<MsgId>, to: ChatId) -> Result<Vec<Message>> {
@@ -308,22 +631,56 @@ impl TgClient for TdTg {
     }
 
     async fn pin(&self, chat_id: ChatId, pin: bool) -> Result<()> {
-        tdlib_rs::functions::toggle_chat_is_pinned(
-            tdlib_rs::enums::ChatList::Main,
-            chat_id,
-            pin,
-            self.client.id(),
-        )
-        .await
-        .map_err(td_error)
+        // A chat is pinned inside the list it belongs to.
+        let list = match tdlib_rs::functions::get_chat(chat_id, self.client.id())
+            .await
+            .map_err(td_error)?
+        {
+            tdlib_rs::enums::Chat::Chat(chat)
+                if chat
+                    .chat_lists
+                    .iter()
+                    .any(|list| matches!(list, ChatList::Archive)) =>
+            {
+                ChatList::Archive
+            }
+            _ => ChatList::Main,
+        };
+        tdlib_rs::functions::toggle_chat_is_pinned(list, chat_id, pin, self.client.id())
+            .await
+            .map_err(td_error)
     }
 
-    async fn archive(&self, _chat_id: ChatId, _archive: bool) -> Result<()> {
-        bail!("TDLib backend: archiving is not migrated yet")
+    async fn archive(&self, chat_id: ChatId, archive: bool) -> Result<()> {
+        let list = if archive {
+            ChatList::Archive
+        } else {
+            ChatList::Main
+        };
+        tdlib_rs::functions::add_chat_to_list(chat_id, list, self.client.id())
+            .await
+            .map_err(td_error)
     }
 
     async fn clear_cache(&self) -> Result<usize> {
-        bail!("TDLib backend: cache clearing is not migrated yet")
+        // Optimize to (almost) zero bytes: every cached file is deleted and the
+        // returned statistics count what went away.
+        let stats = tdlib_rs::functions::optimize_storage(
+            1,
+            0,
+            0,
+            0,
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            true,
+            100,
+            self.client.id(),
+        )
+        .await
+        .map_err(td_error)?;
+        let tdlib_rs::enums::StorageStatistics::StorageStatistics(stats) = stats;
+        Ok(usize::try_from(stats.count).unwrap_or_default())
     }
 }
 
@@ -386,7 +743,16 @@ pub fn map_chat(chat: &TdChat) -> Chat {
             .any(|list| matches!(list, tdlib_rs::enums::ChatList::Archive)),
         unread_mark: chat.is_marked_as_unread,
         online: false,
-        draft: String::new(),
+        draft: chat
+            .draft_message
+            .as_ref()
+            .and_then(|draft| match &draft.input_message_text {
+                tdlib_rs::enums::InputMessageContent::InputMessageText(text) => {
+                    Some(text.text.text.clone())
+                }
+                _ => None,
+            })
+            .unwrap_or_default(),
         folders: vec![if chat
             .chat_lists
             .iter()
@@ -452,7 +818,44 @@ fn content_text(content: &MessageContent) -> String {
         MessageContent::MessageVideo(video) => video.caption.text.clone(),
         MessageContent::MessageAnimation(animation) => animation.caption.text.clone(),
         MessageContent::MessageVoiceNote(note) => note.caption.text.clone(),
+        MessageContent::MessageVideoNote(_) => "[Video note]".into(),
+        MessageContent::MessageLocation(_) => "[Location]".into(),
+        MessageContent::MessageVenue(_) => "[Venue]".into(),
+        MessageContent::MessageContact(_) => "[Contact]".into(),
+        MessageContent::MessageCall(_) | MessageContent::MessageGroupCall(_) => "[Call]".into(),
+        MessageContent::MessagePoll(poll) => poll.poll.question.text.clone(),
+        MessageContent::MessageDice(_) => "[Dice]".into(),
+        MessageContent::MessageGame(_) => "[Game]".into(),
+        MessageContent::MessageStory(_) => "[Story]".into(),
+        MessageContent::MessageAnimatedEmoji(_) => "[Emoji]".into(),
+        MessageContent::MessageInvoice(_) => "[Invoice]".into(),
+        MessageContent::MessageVideoChatScheduled(_) => "[Video chat scheduled]".into(),
+        MessageContent::MessageVideoChatStarted(_) => "[Video chat started]".into(),
+        MessageContent::MessageVideoChatEnded(_) => "[Video chat ended]".into(),
+        MessageContent::MessagePinMessage(_) => "[Pinned message]".into(),
+        MessageContent::MessageChatChangeTitle(change) => format!("\"{}\"", change.title),
+        MessageContent::MessageBasicGroupChatCreate(group) => format!("\"{}\"", group.title),
+        MessageContent::MessageSupergroupChatCreate(group) => format!("\"{}\"", group.title),
+        MessageContent::MessageChatAddMembers(_) => "[Members added]".into(),
+        MessageContent::MessageChatDeleteMember(_) => "[Member left]".into(),
+        MessageContent::MessageChatUpgradeTo(_) | MessageContent::MessageChatUpgradeFrom(_) => {
+            "[Chat upgraded]".into()
+        }
+        MessageContent::MessageCustomServiceAction(action) => action.text.clone(),
         _ => String::new(),
+    }
+}
+
+/// The formatted text carried by one message content, when it has any.
+fn formatted(content: &MessageContent) -> Option<&tdlib_rs::types::FormattedText> {
+    match content {
+        MessageContent::MessageText(text) => Some(&text.text),
+        MessageContent::MessagePhoto(photo) => Some(&photo.caption),
+        MessageContent::MessageDocument(document) => Some(&document.caption),
+        MessageContent::MessageVideo(video) => Some(&video.caption),
+        MessageContent::MessageAnimation(animation) => Some(&animation.caption),
+        MessageContent::MessageVoiceNote(note) => Some(&note.caption),
+        _ => None,
     }
 }
 
@@ -463,21 +866,34 @@ pub fn map_message(message: &TdMessage) -> Message {
         MessageSender::Chat(chat) => chat.chat_id,
     };
     let (text, media, media_dimensions) = message_media(&message.content);
+    let state = match &message.sending_state {
+        Some(tdlib_rs::enums::MessageSendingState::Failed(_)) => SendState::Failed,
+        Some(tdlib_rs::enums::MessageSendingState::Pending(_)) => SendState::Sending,
+        None => SendState::Sent,
+    };
     Message {
         id: message.id,
         chat_id: message.chat_id,
         sender_id,
-        sender_name: String::new(),
+        sender_name: if message.is_outgoing {
+            "Me".into()
+        } else {
+            String::new()
+        },
         sender_color: sender_color(sender_id),
         text,
-        rich_text: None,
+        rich_text: formatted(&message.content)
+            .and_then(|text| crate::td_markup::rich_text(&text.text, &text.entities)),
         date: i64::from(message.date),
         outgoing: message.is_outgoing,
-        state: SendState::Sent,
-        reply: None,
+        state,
+        reply: message.reply_to.as_ref().and_then(map_reply),
         media,
         media_dimensions,
-        media_path: None,
+        media_path: preview_file(&message.content).and_then(|file| {
+            (file.local.is_downloading_completed && !file.local.path.is_empty())
+                .then(|| PathBuf::from(&file.local.path))
+        }),
         edited: message.edit_date > 0,
         reactions: message
             .interaction_info
@@ -489,8 +905,27 @@ pub fn map_message(message: &TdMessage) -> Message {
     }
 }
 
+/// Reply reference of one message, without fetching the original.
+fn map_reply(reply: &tdlib_rs::enums::MessageReplyTo) -> Option<crate::model::Reply> {
+    match reply {
+        tdlib_rs::enums::MessageReplyTo::Message(original) if original.message_id != 0 => {
+            Some(crate::model::Reply {
+                id: original.message_id,
+                sender: "Message".into(),
+                snippet: original
+                    .quote
+                    .as_ref()
+                    .map(|quote| quote.text.text.clone())
+                    .filter(|text| !text.is_empty())
+                    .unwrap_or_else(|| "Original message".into()),
+            })
+        }
+        _ => None,
+    }
+}
+
 /// Map TDLib reaction counters, skipping kinds the client cannot draw.
-fn map_reactions(reactions: &tdlib_rs::types::MessageReactions) -> Vec<Reaction> {
+pub(crate) fn map_reactions(reactions: &tdlib_rs::types::MessageReactions) -> Vec<Reaction> {
     reactions
         .reactions
         .iter()
@@ -510,20 +945,72 @@ fn map_reactions(reactions: &tdlib_rs::types::MessageReactions) -> Vec<Reaction>
 /// Text, media kind and dimensions of one message content.
 fn message_media(content: &MessageContent) -> (String, Option<MediaKind>, Option<(u32, u32)>) {
     match content {
-        MessageContent::MessagePhoto(photo) => {
-            (photo.caption.text.clone(), Some(MediaKind::Photo), None)
-        }
-        MessageContent::MessageSticker(_) => ("[Sticker]".into(), Some(MediaKind::Sticker), None),
+        MessageContent::MessagePhoto(photo) => (
+            photo.caption.text.clone(),
+            Some(MediaKind::Photo),
+            largest_photo(&photo.photo).and_then(|size| dimensions_of(size.width, size.height)),
+        ),
+        MessageContent::MessageSticker(sticker) => (
+            String::new(),
+            Some(MediaKind::Sticker),
+            dimensions_of(sticker.sticker.width, sticker.sticker.height),
+        ),
         MessageContent::MessageDocument(document) => {
             (document.caption.text.clone(), Some(MediaKind::File), None)
         }
-        MessageContent::MessageVideo(video) => {
-            (video.caption.text.clone(), Some(MediaKind::Video), None)
-        }
-        MessageContent::MessageAnimation(animation) => {
-            (animation.caption.text.clone(), Some(MediaKind::Gif), None)
-        }
+        MessageContent::MessageVideo(video) => (
+            video.caption.text.clone(),
+            Some(MediaKind::Video),
+            dimensions_of(video.video.width, video.video.height),
+        ),
+        MessageContent::MessageAnimation(animation) => (
+            animation.caption.text.clone(),
+            Some(MediaKind::Gif),
+            dimensions_of(animation.animation.width, animation.animation.height),
+        ),
         other => (content_text(other), None, None),
+    }
+}
+
+fn dimensions_of(width: i32, height: i32) -> Option<(u32, u32)> {
+    Some((u32::try_from(width).ok()?, u32::try_from(height).ok()?))
+}
+
+/// Smallest photo variant, for previews and avatars.
+fn smallest_photo(sizes: &[tdlib_rs::types::PhotoSize]) -> Option<&TdFile> {
+    sizes
+        .iter()
+        .min_by_key(|size| size.width.max(size.height))
+        .map(|size| &size.photo)
+}
+
+/// Largest photo variant, for the lightbox.
+fn largest_photo(photo: &tdlib_rs::types::Photo) -> Option<&tdlib_rs::types::PhotoSize> {
+    photo
+        .sizes
+        .iter()
+        .max_by_key(|size| size.width.max(size.height))
+}
+
+/// The file to download for an inline media preview.
+fn preview_file(content: &MessageContent) -> Option<&TdFile> {
+    match content {
+        MessageContent::MessagePhoto(photo) => smallest_photo(&photo.photo.sizes),
+        MessageContent::MessageSticker(sticker) => Some(&sticker.sticker.sticker),
+        MessageContent::MessageAnimation(animation) => Some(&animation.animation.animation),
+        MessageContent::MessageVideo(video) => Some(&video.video.video),
+        MessageContent::MessageDocument(document) => Some(&document.document.document),
+        MessageContent::MessageVoiceNote(note) => Some(&note.voice_note.voice),
+        MessageContent::MessageAudio(audio) => Some(&audio.audio.audio),
+        _ => None,
+    }
+}
+
+/// The file to download for the full-size lightbox view.
+fn full_file(content: &MessageContent) -> Option<&TdFile> {
+    match content {
+        MessageContent::MessagePhoto(photo) => largest_photo(&photo.photo).map(|size| &size.photo),
+        other => preview_file(other),
     }
 }
 
@@ -585,6 +1072,63 @@ mod tests {
                 chosen: true
             }
         );
+    }
+
+    #[test]
+    fn socks5_urls_yield_host_and_port_only() {
+        assert_eq!(
+            super::socks5_addr("socks5://127.0.0.1:1081"),
+            Some(("127.0.0.1".into(), 1081))
+        );
+        assert_eq!(
+            super::socks5_addr("socks5://user:pass@proxy.example:9050"),
+            Some(("proxy.example".into(), 9050))
+        );
+        assert_eq!(
+            super::socks5_addr("127.0.0.1:1080"),
+            Some(("127.0.0.1".into(), 1080))
+        );
+        assert_eq!(super::socks5_addr("socks5://host"), None);
+        assert_eq!(super::socks5_addr("socks5://:1080"), None);
+    }
+
+    #[test]
+    fn photos_pick_the_smallest_preview_and_largest_full() {
+        let size = |width: i32, id: i32| tdlib_rs::types::PhotoSize {
+            r#type: String::new(),
+            photo: tdlib_rs::types::File {
+                id,
+                ..Default::default()
+            },
+            width,
+            height: width,
+            progressive_sizes: Vec::new(),
+        };
+        let photo = tdlib_rs::types::Photo {
+            has_stickers: false,
+            minithumbnail: None,
+            sizes: vec![size(320, 2), size(90, 1), size(1280, 3)],
+        };
+
+        assert_eq!(
+            super::smallest_photo(&photo.sizes).map(|file| file.id),
+            Some(1)
+        );
+        assert_eq!(
+            super::largest_photo(&photo).map(|size| size.photo.id),
+            Some(3)
+        );
+
+        let content =
+            tdlib_rs::enums::MessageContent::MessagePhoto(tdlib_rs::types::MessagePhoto {
+                photo,
+                caption: tdlib_rs::types::FormattedText::default(),
+                show_caption_above_media: false,
+                has_spoiler: false,
+                is_secret: false,
+            });
+        assert_eq!(super::preview_file(&content).map(|file| file.id), Some(1));
+        assert_eq!(super::full_file(&content).map(|file| file.id), Some(3));
     }
 
     #[test]

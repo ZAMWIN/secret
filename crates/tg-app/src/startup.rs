@@ -12,8 +12,25 @@ use std::path::{Path, PathBuf};
 pub enum Mode {
     /// In-process fixtures; no network and no session file.
     Mock,
-    /// Grammers with the persisted SQLite session.
+    /// A real Telegram backend with persisted sign-in.
     Real,
+}
+
+/// Protocol backend used by [`Mode::Real`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Backend {
+    /// grammers over the persisted SQLite session.
+    Grammers,
+    /// TDLib over its own database directory.
+    Tdlib,
+}
+
+/// Select the backend from `TG_BACKEND` (`tdlib` or `grammers`).
+pub fn backend_from(value: Option<&str>) -> Backend {
+    match value.map(str::trim) {
+        Some("tdlib") => Backend::Tdlib,
+        _ => Backend::Grammers,
+    }
 }
 
 /// Everything needed to print a safe startup banner.
@@ -21,7 +38,10 @@ pub enum Mode {
 pub struct Startup {
     pub version: &'static str,
     pub mode: Mode,
+    pub backend: Backend,
     pub session_path: PathBuf,
+    /// TDLib's own database and file directory.
+    pub tdlib_path: PathBuf,
     pub proxy_addr: String,
     pub has_session: bool,
     /// Whether a SOCKS5 proxy URL is configured (value never printed).
@@ -44,7 +64,9 @@ pub fn detect(args: &[String]) -> Startup {
         return Startup {
             version: env!("CARGO_PKG_VERSION"),
             mode,
+            backend: Backend::Grammers,
             session_path: PathBuf::from("<mock>"),
+            tdlib_path: PathBuf::from("<mock>"),
             proxy_addr: "127.0.0.1:1443".to_owned(),
             has_session: false,
             has_proxy_url: false,
@@ -54,18 +76,26 @@ pub fn detect(args: &[String]) -> Startup {
     if !cfg!(test) {
         dotenvy::dotenv().ok();
     }
+    let backend = backend_from(std::env::var("TG_BACKEND").ok().as_deref());
     let env_path = std::env::var("TG_SESSION_PATH").ok();
     let data_dir = dirs::data_dir().unwrap_or_else(|| PathBuf::from("."));
     let session_path = tg_core::tg::auth::resolve_session_path(env_path.as_deref(), &data_dir);
+    let tdlib_path = data_dir.join("tg-rs").join("tdlib");
+    let has_session = match backend {
+        Backend::Grammers => session_path.exists(),
+        Backend::Tdlib => tdlib_path.join("db").exists(),
+    };
     let proxy_addr = display_proxy_addr(std::env::var("TG_MT_PROXY_ADDR").ok().as_deref());
     Startup {
         version: env!("CARGO_PKG_VERSION"),
         mode,
-        has_session: session_path.exists(),
+        backend,
+        has_session,
         has_proxy_url: std::env::var("TG_PROXY_URL").is_ok_and(|value| !value.trim().is_empty()),
         has_bridge_secret: std::env::var("TG_MT_PROXY_SECRET")
             .is_ok_and(|value| !value.trim().is_empty()),
         session_path,
+        tdlib_path,
         proxy_addr,
     }
 }
@@ -105,11 +135,18 @@ pub fn banner(startup: &Startup) -> String {
         Mode::Real => "phone-code-2fa",
     };
     format!(
-        "tg-rs {} | mode={} | session={} | proxy={} | login={}",
+        "tg-rs {} | mode={} | backend={} | session={} | proxy={} | login={}",
         startup.version,
         match startup.mode {
             Mode::Mock => "mock",
             Mode::Real => "real",
+        },
+        match startup.mode {
+            Mode::Mock => "mock",
+            Mode::Real => match startup.backend {
+                Backend::Grammers => "grammers",
+                Backend::Tdlib => "tdlib",
+            },
         },
         session,
         proxy,
@@ -130,12 +167,22 @@ mod tests {
         Startup {
             version: "0.1.0",
             mode,
+            backend: Backend::Grammers,
             session_path: PathBuf::from("C:/tmp/tg-rs/session.sqlite"),
+            tdlib_path: PathBuf::from("C:/tmp/tg-rs/tdlib"),
             proxy_addr: "127.0.0.1:1443".into(),
             has_session: true,
             has_proxy_url: true,
             has_bridge_secret: true,
         }
+    }
+
+    #[test]
+    fn the_backend_defaults_to_grammers_and_accepts_tdlib() {
+        assert_eq!(backend_from(None), Backend::Grammers);
+        assert_eq!(backend_from(Some("grammers")), Backend::Grammers);
+        assert_eq!(backend_from(Some("tdlib")), Backend::Tdlib);
+        assert_eq!(backend_from(Some("other")), Backend::Grammers);
     }
 
     #[test]

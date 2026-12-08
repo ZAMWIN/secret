@@ -7,12 +7,12 @@
 use tdlib_rs::enums::Update;
 
 use crate::auth::AuthStep;
-use crate::{TdClient, TdlibParameters};
+use crate::{TdClient, TdlibParameters, UpdateStream};
 
 /// One TDLib client plus its authorization progress.
 pub struct TdSession {
     client: TdClient,
-    updates: tokio::sync::broadcast::Receiver<Update>,
+    updates: UpdateStream,
     parameters: TdlibParameters,
     step: AuthStep,
     proxy: Option<(String, u16)>,
@@ -20,9 +20,18 @@ pub struct TdSession {
 }
 
 impl TdSession {
-    /// Create the TDLib client. Nothing is submitted until [`Self::next_step`].
+    /// Create a TDLib client. Nothing is submitted until [`Self::next_step`].
     pub fn new(parameters: TdlibParameters) -> Self {
-        let client = TdClient::new();
+        Self::with_client(TdClient::new(), parameters)
+    }
+
+    /// A session on the process-wide client, so reconnects keep one instance.
+    pub async fn shared(parameters: TdlibParameters) -> Self {
+        Self::with_client(TdClient::shared().await, parameters)
+    }
+
+    /// A session over an existing client.
+    pub fn with_client(client: TdClient, parameters: TdlibParameters) -> Self {
         let updates = client.subscribe();
         Self {
             client,
@@ -65,13 +74,11 @@ impl TdSession {
             });
         }
         loop {
-            let update = match self.updates.recv().await {
-                Ok(update) => update,
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                Err(tokio::sync::broadcast::error::RecvError::Closed) => {
-                    anyhow::bail!("TDLib update stream closed")
-                }
-            };
+            let update = self
+                .updates
+                .recv()
+                .await
+                .map_err(|_| anyhow::anyhow!("TDLib update stream closed"))?;
             let Update::AuthorizationState(update) = update else {
                 continue;
             };
@@ -83,6 +90,10 @@ impl TdSession {
                 self.client.configure(&self.parameters).await?;
             }
             self.step = step.clone();
+            if step == AuthStep::Closed {
+                // TDLib has closed this client; the next connect needs a new one.
+                TdClient::reset_shared().await;
+            }
             return Ok(step);
         }
     }

@@ -21,7 +21,7 @@ use tg_app::mock::MockTg;
 use tg_app::model::MediaKind;
 use tg_app::persist::{self, Preferences};
 use tg_app::real::RealTg;
-use tg_app::startup::{self, Mode};
+use tg_app::startup::{self, Backend, Mode};
 use tg_app::state::State;
 use tg_app::{UserAction, Worker};
 use tokio::sync::mpsc;
@@ -1467,52 +1467,67 @@ fn worker_stream(attempt: &u64) -> impl Stream<Item = Message> {
         let _ = output
             .send(Message::Delta(Delta::Status(Status::Connecting)))
             .await;
-        let connected = async {
-            let id = std::env::var("TG_API_ID")
-                .ok()
-                .and_then(|id| id.parse::<i32>().ok());
-            let hash = std::env::var("TG_API_HASH")
-                .ok()
-                .filter(|hash| !hash.is_empty());
-            let (Some(id), Some(hash)) = (id, hash) else {
-                return Err("TG_API_ID / TG_API_HASH are missing or invalid".to_owned());
-            };
-            let client = RealTg::connect(id, &hash, &info.session_path)
-                .await
-                .map_err(|error| format!("{error:#}"))?;
-            let authorized = client
-                .is_authorized()
-                .await
-                .map_err(|error| format!("{error:#}"))?;
-            Ok((client, authorized))
-        }
-        .await;
-        match connected {
-            Ok((client, authorized)) => {
-                if !authorized {
-                    let _ = output
-                        .send(Message::Delta(Delta::Login(LoginStep::Phone)))
-                        .await;
-                    let _ = output
-                        .send(Message::Delta(Delta::Status(Status::Online)))
-                        .await;
+        let id = std::env::var("TG_API_ID")
+            .ok()
+            .and_then(|id| id.parse::<i32>().ok());
+        let hash = std::env::var("TG_API_HASH")
+            .ok()
+            .filter(|hash| !hash.is_empty());
+        let (Some(id), Some(hash)) = (id, hash) else {
+            let error = "TG_API_ID / TG_API_HASH are missing or invalid".to_owned();
+            report_connect_error(&mut output, error).await;
+            return;
+        };
+        match info.backend {
+            Backend::Grammers => match RealTg::connect(id, &hash, &info.session_path).await {
+                Ok(client) => {
+                    let authorized = client.is_authorized().await.unwrap_or(false);
+                    if !authorized {
+                        let _ = output
+                            .send(Message::Delta(Delta::Login(LoginStep::Phone)))
+                            .await;
+                        let _ = output
+                            .send(Message::Delta(Delta::Status(Status::Online)))
+                            .await;
+                    }
+                    let live = client.subscribe();
+                    run_worker(client, live, authorized, &mut output).await;
                 }
-                let live = client.subscribe();
-                run_worker(client, live, authorized, &mut output).await;
-            }
-            Err(error) => {
-                let _ = output
-                    .send(Message::Delta(Delta::Status(Status::Error(error.clone()))))
-                    .await;
-                let _ = output
-                    .send(Message::Delta(Delta::Login(LoginStep::Failed(error))))
-                    .await;
-            }
+                Err(error) => report_connect_error(&mut output, format!("{error:#}")).await,
+            },
+            Backend::Tdlib => match tg_app::td_real::connect(&info, id, &hash).await {
+                Ok(client) => match client.login_prompt().await {
+                    Ok(Some(step)) => {
+                        let _ = output.send(Message::Delta(Delta::Login(step))).await;
+                        let _ = output
+                            .send(Message::Delta(Delta::Status(Status::Online)))
+                            .await;
+                        let live = client.subscribe();
+                        run_worker(client, live, false, &mut output).await;
+                    }
+                    Ok(None) => {
+                        let live = client.subscribe();
+                        run_worker(client, live, true, &mut output).await;
+                    }
+                    Err(error) => report_connect_error(&mut output, format!("{error:#}")).await,
+                },
+                Err(error) => report_connect_error(&mut output, format!("{error:#}")).await,
+            },
         }
         // Keep the subscription alive until the user starts a new attempt.
         std::future::pending::<()>().await;
     })
     .map(move |message| Message::Connection(attempt, Box::new(message)))
+}
+
+/// Report a connection failure on both the status and the login screen.
+async fn report_connect_error(output: &mut future_mpsc::Sender<Message>, error: String) {
+    let _ = output
+        .send(Message::Delta(Delta::Status(Status::Error(error.clone()))))
+        .await;
+    let _ = output
+        .send(Message::Delta(Delta::Login(LoginStep::Failed(error))))
+        .await;
 }
 
 async fn run_worker<C: tg_app::client::TgClient>(
