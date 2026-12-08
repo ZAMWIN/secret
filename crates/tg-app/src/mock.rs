@@ -387,11 +387,14 @@ impl TgClient for MockTg {
             .messages
             .get(&chat_id)
             .map(|feed| {
-                feed.iter()
-                    .filter(|m| m.id < offset_id)
-                    .take(limit)
-                    .cloned()
-                    .collect()
+                let mut page: Vec<Message> =
+                    feed.iter().filter(|m| m.id < offset_id).cloned().collect();
+                // Like the real adapter: the page ends at the offset, newest
+                // rows kept, returned oldest first.
+                if page.len() > limit {
+                    page = page.split_off(page.len() - limit);
+                }
+                page
             })
             .unwrap_or_default())
     }

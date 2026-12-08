@@ -57,8 +57,7 @@ pub fn detect(args: &[String]) -> Startup {
     let env_path = std::env::var("TG_SESSION_PATH").ok();
     let data_dir = dirs::data_dir().unwrap_or_else(|| PathBuf::from("."));
     let session_path = tg_core::tg::auth::resolve_session_path(env_path.as_deref(), &data_dir);
-    let proxy_addr =
-        std::env::var("TG_MT_PROXY_ADDR").unwrap_or_else(|_| "127.0.0.1:1443".to_owned());
+    let proxy_addr = display_proxy_addr(std::env::var("TG_MT_PROXY_ADDR").ok().as_deref());
     Startup {
         version: env!("CARGO_PKG_VERSION"),
         mode,
@@ -68,6 +67,18 @@ pub fn detect(args: &[String]) -> Startup {
             .is_ok_and(|value| !value.trim().is_empty()),
         session_path,
         proxy_addr,
+    }
+}
+
+/// Show a validated proxy address, or `invalid`, never the raw env value.
+fn display_proxy_addr(raw: Option<&str>) -> String {
+    match raw {
+        Some(value) => value
+            .trim()
+            .parse::<std::net::SocketAddr>()
+            .map(|addr| addr.to_string())
+            .unwrap_or_else(|_| "invalid".to_owned()),
+        None => "127.0.0.1:1443".to_owned(),
     }
 }
 
@@ -142,6 +153,13 @@ mod tests {
         assert_eq!(startup.session_path, PathBuf::from("<mock>"));
         assert!(!startup.has_session);
         assert!(!banner(&startup).contains("C:/"));
+    }
+
+    #[test]
+    fn the_banner_never_echoes_an_unparsable_proxy_value() {
+        assert_eq!(display_proxy_addr(Some("127.0.0.1:1443")), "127.0.0.1:1443");
+        assert_eq!(display_proxy_addr(Some("user:pass@host:1")), "invalid");
+        assert_eq!(display_proxy_addr(None), "127.0.0.1:1443");
     }
 
     #[test]
