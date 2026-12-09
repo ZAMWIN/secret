@@ -103,9 +103,11 @@ impl TdTg {
 
 /// Wait for one sign-in step, giving TDLib time to answer.
 async fn next_step(session: &mut td_core::TdSession) -> Result<td_core::AuthStep> {
-    tokio::time::timeout(std::time::Duration::from_secs(60), session.next_step())
+    tokio::time::timeout(std::time::Duration::from_secs(30), session.next_step())
         .await
-        .map_err(|_| anyhow::anyhow!("TDLib did not report a sign-in state"))?
+        .map_err(|_| {
+            anyhow::anyhow!("TDLib did not report a sign-in state; check the network/proxy")
+        })?
 }
 
 /// Start the shared SOCKS5 bridge once; reconnects reuse it.

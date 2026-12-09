@@ -105,18 +105,37 @@ impl TdSession {
     }
 
     /// Send the phone number and request the login code.
+    ///
+    /// The response is not awaited: TDLib reports the next authorization state
+    /// as an update. Awaiting the response can hang when the network is down,
+    /// which would leave the login screen waiting forever.
     pub async fn submit_phone(&self, phone: &str) -> anyhow::Result<()> {
-        self.client.submit_phone(phone).await
+        let id = self.client.id();
+        let phone = phone.to_owned();
+        tokio::spawn(async move {
+            let _ = tdlib_rs::functions::set_authentication_phone_number(phone, None, id).await;
+        });
+        Ok(())
     }
 
     /// Submit the login code.
     pub async fn submit_code(&self, code: &str) -> anyhow::Result<()> {
-        self.client.submit_code(code).await
+        let id = self.client.id();
+        let code = code.to_owned();
+        tokio::spawn(async move {
+            let _ = tdlib_rs::functions::check_authentication_code(code, id).await;
+        });
+        Ok(())
     }
 
     /// Submit the 2FA password.
     pub async fn submit_password(&self, password: &str) -> anyhow::Result<()> {
-        self.client.submit_password(password).await
+        let id = self.client.id();
+        let password = password.to_owned();
+        tokio::spawn(async move {
+            let _ = tdlib_rs::functions::check_authentication_password(password, id).await;
+        });
+        Ok(())
     }
 }
 
