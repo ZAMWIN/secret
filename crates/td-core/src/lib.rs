@@ -245,4 +245,57 @@ mod tests {
             }
         }
     }
+
+    #[tokio::test]
+    #[ignore = "starts a real TDLib instance; run with --ignored --test-threads=1"]
+    async fn a_proxy_is_added_after_the_parameters() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        use tdlib_rs::enums::Update;
+
+        use super::TdlibParameters;
+
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_nanos())
+            .unwrap_or_default();
+        let directory = std::env::temp_dir().join(format!("td-proxy-{stamp}"));
+        let client = TdClient::new();
+        let mut updates = client.subscribe();
+        let id = client.id();
+        tokio::spawn(async move {
+            let _ = tdlib_rs::functions::get_authorization_state(id).await;
+        });
+        loop {
+            let update = tokio::time::timeout(Duration::from_secs(15), updates.recv())
+                .await
+                .expect("an update arrives")
+                .expect("the stream stays open");
+            if matches!(update, Update::AuthorizationState(_)) {
+                break;
+            }
+        }
+
+        let parameters = TdlibParameters {
+            database_directory: directory.join("db"),
+            files_directory: directory.join("files"),
+            api_id: 1,
+            api_hash: "0".repeat(32),
+        };
+        tokio::time::timeout(Duration::from_secs(30), client.configure(&parameters))
+            .await
+            .expect("setTdlibParameters answers")
+            .expect("TDLib accepts the parameters");
+
+        let proxy = tokio::time::timeout(
+            Duration::from_secs(10),
+            client.set_socks5_proxy("127.0.0.1", 9, "", ""),
+        )
+        .await;
+        assert!(
+            proxy.expect("addProxy answers within ten seconds").is_ok(),
+            "addProxy succeeds"
+        );
+        let _ = std::fs::remove_dir_all(directory);
+    }
 }

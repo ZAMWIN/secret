@@ -69,6 +69,11 @@ impl TdSession {
         if !self.requested {
             self.requested = true;
             let id = self.client.id();
+            // TDLib logs full request contents at higher verbosity, which can
+            // include message text and credentials; keep errors only.
+            tokio::spawn(async move {
+                let _ = tdlib_rs::functions::set_log_verbosity_level(1, id).await;
+            });
             tokio::spawn(async move {
                 let _ = tdlib_rs::functions::get_authorization_state(id).await;
             });
@@ -84,10 +89,11 @@ impl TdSession {
             };
             let step = AuthStep::from_state(&update.authorization_state);
             if step == AuthStep::Parameters {
+                // TDLib does not answer addProxy before its parameters are set.
+                self.client.configure(&self.parameters).await?;
                 if let Some((server, port)) = &self.proxy {
                     self.client.set_socks5_proxy(server, *port, "", "").await?;
                 }
-                self.client.configure(&self.parameters).await?;
             }
             self.step = step.clone();
             if step == AuthStep::Closed {
