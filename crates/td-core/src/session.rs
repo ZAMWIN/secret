@@ -83,7 +83,7 @@ impl TdSession {
             });
         }
         enum AuthWait {
-            Update(Result<Update, tokio::sync::broadcast::error::RecvError>),
+            Update(Box<Result<Update, tokio::sync::broadcast::error::RecvError>>),
             Request(Result<anyhow::Result<()>, tokio::sync::oneshot::error::RecvError>),
         }
         loop {
@@ -95,12 +95,12 @@ impl TdSession {
                 let outcome = tokio::select! {
                     biased;
                     result = &mut request => AuthWait::Request(result),
-                    update = self.updates.recv() => AuthWait::Update(update),
+                    update = self.updates.recv() => AuthWait::Update(Box::new(update)),
                 };
                 match outcome {
                     AuthWait::Update(update) => {
                         self.pending = Some(request);
-                        update.map_err(|_| anyhow::anyhow!("TDLib update stream closed"))?
+                        (*update).map_err(|_| anyhow::anyhow!("TDLib update stream closed"))?
                     }
                     AuthWait::Request(Ok(Err(error))) => return Err(error),
                     AuthWait::Request(_) => self
