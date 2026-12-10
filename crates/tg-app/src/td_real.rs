@@ -1202,6 +1202,68 @@ mod tests {
     }
 
     #[test]
+    fn paid_and_custom_kinds_between_emojis_are_skipped_preserving_order() {
+        fn reaction(
+            kind: tdlib_rs::enums::ReactionType,
+            total_count: i32,
+            is_chosen: bool,
+        ) -> tdlib_rs::types::MessageReaction {
+            tdlib_rs::types::MessageReaction {
+                r#type: kind,
+                total_count,
+                is_chosen,
+                used_sender_id: None,
+                recent_sender_ids: Vec::new(),
+            }
+        }
+        let reactions = tdlib_rs::types::MessageReactions {
+            reactions: vec![
+                reaction(
+                    tdlib_rs::enums::ReactionType::Emoji(tdlib_rs::types::ReactionTypeEmoji {
+                        emoji: "👍".into(),
+                    }),
+                    2,
+                    true,
+                ),
+                reaction(tdlib_rs::enums::ReactionType::Paid, 7, false),
+                reaction(
+                    tdlib_rs::enums::ReactionType::CustomEmoji(
+                        tdlib_rs::types::ReactionTypeCustomEmoji { custom_emoji_id: 5 },
+                    ),
+                    1,
+                    false,
+                ),
+                reaction(
+                    tdlib_rs::enums::ReactionType::Emoji(tdlib_rs::types::ReactionTypeEmoji {
+                        emoji: "❤️".into(),
+                    }),
+                    3,
+                    false,
+                ),
+            ],
+            are_tags: false,
+            paid_reactors: Vec::new(),
+            can_get_added_reactions: false,
+        };
+
+        assert_eq!(
+            super::map_reactions(&reactions),
+            vec![
+                crate::model::Reaction {
+                    emoji: "👍".into(),
+                    count: 2,
+                    chosen: true
+                },
+                crate::model::Reaction {
+                    emoji: "❤️".into(),
+                    count: 3,
+                    chosen: false
+                },
+            ]
+        );
+    }
+
+    #[test]
     fn outgoing_markup_becomes_plain_text_with_entities() {
         let formatted = super::outgoing_text("hi **bold** @ada".into());
 

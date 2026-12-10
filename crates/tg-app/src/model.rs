@@ -345,6 +345,22 @@ mod tests {
     }
 
     #[test]
+    fn toggling_an_unlisted_emoji_string_creates_and_removes_a_chip() {
+        let mut reactions = Vec::new();
+        toggle_reaction(&mut reactions, "🛸");
+        assert_eq!(
+            reactions,
+            vec![Reaction {
+                emoji: "🛸".into(),
+                count: 1,
+                chosen: true
+            }]
+        );
+        toggle_reaction(&mut reactions, "🛸");
+        assert!(reactions.is_empty());
+    }
+
+    #[test]
     fn sender_colors_are_stable_and_spread_across_the_palette() {
         assert_eq!(sender_color(42), sender_color(42));
         assert_ne!(sender_color(42), sender_color(43));

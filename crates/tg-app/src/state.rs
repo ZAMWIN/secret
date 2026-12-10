@@ -943,6 +943,79 @@ mod tests {
     }
 
     #[test]
+    fn reaction_snapshot_preserves_chip_order_across_repeats() {
+        let mut state = State::new();
+        state.apply(Delta::Messages {
+            chat_id: 1,
+            messages: vec![message(7, 1, 0)],
+            prepend: false,
+        });
+        let reactions = vec![
+            Reaction {
+                emoji: "❤️".into(),
+                count: 3,
+                chosen: false,
+            },
+            Reaction {
+                emoji: "🔥".into(),
+                count: 1,
+                chosen: true,
+            },
+            Reaction {
+                emoji: "👍".into(),
+                count: 2,
+                chosen: false,
+            },
+        ];
+
+        state.apply(Delta::Reactions {
+            chat_id: 1,
+            message_id: 7,
+            reactions: reactions.clone(),
+        });
+        state.apply(Delta::Reactions {
+            chat_id: 1,
+            message_id: 7,
+            reactions: reactions.clone(),
+        });
+
+        assert_eq!(state.messages[&1][0].reactions, reactions);
+    }
+
+    #[test]
+    fn reaction_snapshot_for_missing_message_is_dropped() {
+        let mut state = State::new();
+        state.apply(Delta::Messages {
+            chat_id: 1,
+            messages: vec![message(7, 1, 0)],
+            prepend: false,
+        });
+
+        state.apply(Delta::Reactions {
+            chat_id: 99,
+            message_id: 7,
+            reactions: vec![Reaction {
+                emoji: "👍".into(),
+                count: 1,
+                chosen: false,
+            }],
+        });
+        state.apply(Delta::Reactions {
+            chat_id: 1,
+            message_id: 999,
+            reactions: vec![Reaction {
+                emoji: "👍".into(),
+                count: 1,
+                chosen: false,
+            }],
+        });
+
+        assert!(!state.messages.contains_key(&99));
+        assert_eq!(state.messages[&1].len(), 1);
+        assert!(state.messages[&1][0].reactions.is_empty());
+    }
+
+    #[test]
     fn a_channel_delete_keeps_the_same_ids_in_other_chats_and_removes_the_whole_batch() {
         let channel = -1_000_000_000_001;
         let other_channel = -1_000_000_000_002;
