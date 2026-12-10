@@ -61,6 +61,8 @@ pub enum UserAction {
         archive: bool,
     },
     LoadOlder(ChatId),
+    /// Fetch messages newer than the loaded window's tail (after paging up).
+    LoadNewer(ChatId),
     RequestMedia {
         chat: ChatId,
         message_ids: Vec<MsgId>,

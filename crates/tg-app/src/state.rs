@@ -175,6 +175,15 @@ impl State {
                     trim_history(feed, true, self.history_cap);
                 }
             }
+            Delta::MessagesAppend { chat_id, messages } => {
+                let feed = self.messages.entry(chat_id).or_default();
+                feed.extend(messages);
+                feed.sort_by_key(message_order);
+                feed.dedup_by_key(|message| message.id);
+                // Appending newer rows keeps the newest end of the window.
+                trim_history(feed, true, self.history_cap);
+            }
+            Delta::PageLoadFailed { .. } => {}
             Delta::MessageUpsert(message) => {
                 let feed = self.messages.entry(message.chat_id).or_default();
                 if message.id > 0 && message.random_id != 0 {
@@ -1127,6 +1136,30 @@ mod tests {
         assert_eq!(feed.len(), HISTORY_CAP);
         assert_eq!(feed.first().map(|row| row.id), Some(1));
         assert_eq!(feed.last().map(|row| row.id), Some(589));
+    }
+
+    #[test]
+    fn appended_newer_history_drops_the_oldest_rows() {
+        let mut state = State::new();
+        let current: Vec<_> = (100..100 + HISTORY_CAP as i64)
+            .map(|id| message(id, 1, 0))
+            .collect();
+        state.apply(Delta::Messages {
+            chat_id: 1,
+            messages: current,
+            prepend: false,
+        });
+        let newer: Vec<_> = (600..610).map(|id| message(id, 1, 0)).collect();
+
+        state.apply(Delta::MessagesAppend {
+            chat_id: 1,
+            messages: newer,
+        });
+
+        let feed = &state.messages[&1];
+        assert_eq!(feed.len(), HISTORY_CAP);
+        assert_eq!(feed.first().map(|row| row.id), Some(110));
+        assert_eq!(feed.last().map(|row| row.id), Some(609));
     }
 
     #[test]

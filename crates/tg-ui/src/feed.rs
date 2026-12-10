@@ -251,6 +251,7 @@ pub fn view(
             // newest message, 1 is the oldest. Convert once, up top.
             let progress = from_top_progress(viewport.relative_offset().y);
             let at_top = progress <= 0.02;
+            let at_bottom = progress >= 0.98;
             UiMessage::FeedScrolled {
                 chat: selected,
                 message_ids: visible_media_requests(
@@ -267,6 +268,7 @@ pub fn view(
                 .map(AvatarTarget::Sender)
                 .collect(),
                 at_top,
+                at_bottom,
             }
         })
         .anchor_bottom()

@@ -314,6 +314,7 @@ impl<C: TgClient> Worker<C> {
                 self.remember_unread(chat);
             }
             UserAction::LoadOlder(chat) => self.load_older(chat).await,
+            UserAction::LoadNewer(chat) => self.load_newer(chat).await,
             UserAction::RequestMedia { chat, message_ids } => {
                 self.request_media(chat, message_ids).await;
             }
@@ -659,7 +660,62 @@ impl<C: TgClient> Worker<C> {
                 self.request_avatars(avatar_targets).await;
             }
             Ok(_) => {}
-            Err(error) => self.report_status_error(&error),
+            Err(error) => {
+                self.apply(Delta::PageLoadFailed { chat_id: chat });
+                self.report_status_error(&error);
+            }
+        }
+    }
+
+    /// Restore the newest tail after paging up trimmed it away: fetch the
+    /// newest page and append only rows past the loaded window's tail.
+    async fn load_newer(&mut self, chat: i64) {
+        let newest = self
+            .state
+            .messages
+            .get(&chat)
+            .and_then(|feed| feed.iter().filter(|row| row.id > 0).last())
+            .map(|row| row.id);
+        let Some(newest) = newest else {
+            return;
+        };
+        match self.client.history(chat, i64::MAX, HISTORY_CAP).await {
+            Ok(messages) => {
+                let messages: Vec<_> = messages
+                    .into_iter()
+                    .filter(|message| message.id > newest)
+                    .collect();
+                if messages.is_empty() {
+                    return;
+                }
+                let media_ids = messages
+                    .iter()
+                    .rev()
+                    .filter(|message| {
+                        message.id > 0 && message.media.is_some() && message.media_path.is_none()
+                    })
+                    .take(32)
+                    .map(|message| message.id)
+                    .collect();
+                let kind = self
+                    .state
+                    .chats
+                    .iter()
+                    .find(|row| row.id == chat)
+                    .map(|row| row.kind);
+                let avatar_targets =
+                    group_sender_avatar_targets(&messages, chat, kind, &self.state.sender_avatars);
+                self.apply(Delta::MessagesAppend {
+                    chat_id: chat,
+                    messages,
+                });
+                self.request_media(chat, media_ids).await;
+                self.request_avatars(avatar_targets).await;
+            }
+            Err(error) => {
+                self.apply(Delta::PageLoadFailed { chat_id: chat });
+                self.report_status_error(&error);
+            }
         }
     }
 
@@ -1708,6 +1764,44 @@ mod tests {
 
         assert_eq!(unread_of(&worker, 11), Some(0));
         assert!(drain(&mut deltas).contains(&Delta::ChatRead(11)));
+    }
+
+    #[tokio::test]
+    async fn load_newer_restores_a_trimmed_tail() {
+        let mock = MockTg::new();
+        let live = mock.subscribe();
+        let (_actions, action_rx) = mpsc::unbounded_channel();
+        let (delta_tx, _deltas) = mpsc::unbounded_channel();
+        let mut worker = Worker::new(mock.clone(), live, action_rx, delta_tx);
+        worker
+            .state
+            .apply(Delta::Chats(mock.chats().await.expect("fixtures")));
+        worker.handle(UserAction::SelectChat(10)).await;
+        // Simulate a window whose newest rows were trimmed while paging up.
+        let tail = worker
+            .state
+            .messages
+            .get_mut(&10)
+            .expect("loaded feed")
+            .last()
+            .expect("newest row")
+            .id;
+        worker
+            .state
+            .messages
+            .get_mut(&10)
+            .expect("loaded feed")
+            .truncate(6);
+
+        worker.handle(UserAction::LoadNewer(10)).await;
+
+        let feed = &worker.state.messages[&10];
+        assert_eq!(feed.last().map(|row| row.id), Some(tail));
+        assert_eq!(feed.len(), 8);
+
+        // Already at the tail: a second request changes nothing.
+        worker.handle(UserAction::LoadNewer(10)).await;
+        assert_eq!(worker.state.messages[&10].len(), 8);
     }
 
     #[tokio::test]

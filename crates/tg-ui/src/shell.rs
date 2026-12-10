@@ -78,6 +78,8 @@ pub struct App {
     settings_open: bool,
     /// Oldest message id already requested for the open chat.
     older_request: Option<(i64, i64)>,
+    /// Newest message id already requested for the open chat.
+    newer_request: Option<(i64, i64)>,
     /// Whether the in-chat search panel is open.
     pub search_open: bool,
     /// Message waiting for a destination chat: `(source chat, message id)`.
@@ -124,6 +126,7 @@ impl Default for App {
             last_typing: None,
             typing_since: None,
             older_request: None,
+            newer_request: None,
             search_open: false,
             forwarding: None,
             settings_open: false,
@@ -272,6 +275,7 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             );
             let chat_changed = match &delta {
                 Delta::Messages { chat_id, .. } => Some(*chat_id) == selected,
+                Delta::MessagesAppend { chat_id, .. } => Some(*chat_id) == selected,
                 Delta::MessageUpsert(message) => Some(message.chat_id) == selected,
                 Delta::Reactions { chat_id, .. } => Some(*chat_id) == selected,
                 Delta::AvatarReady { .. } => true,
@@ -293,6 +297,14 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
                 app.notice_since = Some(Instant::now());
             }
             match &delta {
+                Delta::PageLoadFailed { chat_id } => {
+                    if app.older_request.map(|(chat, _)| chat) == Some(*chat_id) {
+                        app.older_request = None;
+                    }
+                    if app.newer_request.map(|(chat, _)| chat) == Some(*chat_id) {
+                        app.newer_request = None;
+                    }
+                }
                 Delta::SignedOut => {
                     reset_account(app);
                     return update(app, Message::Reconnect);
@@ -335,6 +347,7 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
                 app.pending_delete = None;
                 app.last_typing = None;
                 app.older_request = None;
+                app.newer_request = None;
                 feed::latest()
             } else if reset_sidebar {
                 let task = sidebar_top(app);
@@ -695,12 +708,18 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             }
             Task::none()
         }
-        Message::ScrollBottom => feed::latest(),
+        Message::ScrollBottom => {
+            if let Some(chat) = app.state.selected {
+                request_newer(app, chat);
+            }
+            feed::latest()
+        }
         Message::FeedScrolled {
             chat: Some(chat),
             message_ids,
             avatar_targets,
             at_top,
+            at_bottom,
         } => {
             // One scrollable serves every chat; a queued event captured for
             // the previously open chat must not act on the current one.
@@ -715,6 +734,9 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             }
             if at_top {
                 request_older(app, chat);
+            }
+            if at_bottom {
+                request_newer(app, chat);
             }
             Task::none()
         }
@@ -850,6 +872,24 @@ fn request_older(app: &mut App, chat: i64) {
     }
     app.older_request = Some((chat, oldest));
     send(app, UserAction::LoadOlder(chat));
+}
+
+/// Ask for the newest tail once per newest message so scrolling cannot spam.
+fn request_newer(app: &mut App, chat: i64) {
+    let Some(newest) = app
+        .state
+        .messages
+        .get(&chat)
+        .and_then(|feed| feed.iter().filter(|row| row.id > 0).last())
+        .map(|message| message.id)
+    else {
+        return;
+    };
+    if app.newer_request == Some((chat, newest)) {
+        return;
+    }
+    app.newer_request = Some((chat, newest));
+    send(app, UserAction::LoadNewer(chat));
 }
 
 fn send(app: &App, action: UserAction) -> bool {
@@ -1821,6 +1861,7 @@ mod tests {
             message_ids: Vec::new(),
             avatar_targets: Vec::new(),
             at_top: true,
+            at_bottom: false,
         };
         let _ = update(&mut app, scroll.clone());
         assert_eq!(
@@ -1829,6 +1870,63 @@ mod tests {
         );
         let _ = update(&mut app, scroll);
         assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn reaching_the_bottom_requests_newer_history_once_until_failure() {
+        let mut app = App::default();
+        let (actions, mut rx) = mpsc::unbounded_channel();
+        app.actions = Some(Arc::new(actions));
+        app.state.selected = Some(10);
+        app.state.messages.insert(
+            10,
+            vec![tg_app::model::Message {
+                id: 7,
+                chat_id: 10,
+                sender_id: 2,
+                sender_name: "Ada".into(),
+                sender_color: 0,
+                text: "new".into(),
+                rich_text: None,
+                date: 1,
+                outgoing: false,
+                state: tg_app::model::SendState::Sent,
+                reply: None,
+                media: None,
+                media_dimensions: None,
+                media_path: None,
+                edited: false,
+                random_id: 0,
+                views: 0,
+                reactions: Vec::new(),
+            }],
+        );
+        let scroll = Message::FeedScrolled {
+            chat: Some(10),
+            message_ids: Vec::new(),
+            avatar_targets: Vec::new(),
+            at_top: false,
+            at_bottom: true,
+        };
+
+        let _ = update(&mut app, scroll.clone());
+        assert_eq!(
+            rx.try_recv().expect("newer request"),
+            UserAction::LoadNewer(10)
+        );
+        let _ = update(&mut app, scroll.clone());
+        assert!(rx.try_recv().is_err());
+
+        // A failed page clears the latch so the next bottom hit can retry.
+        let _ = update(
+            &mut app,
+            Message::Delta(Delta::PageLoadFailed { chat_id: 10 }),
+        );
+        let _ = update(&mut app, scroll);
+        assert_eq!(
+            rx.try_recv().expect("newer retry"),
+            UserAction::LoadNewer(10)
+        );
     }
 
     #[test]
@@ -1868,6 +1966,7 @@ mod tests {
                 message_ids: vec![3],
                 avatar_targets: Vec::new(),
                 at_top: true,
+                at_bottom: false,
             },
         );
 

@@ -99,6 +99,8 @@ pub enum Message {
         avatar_targets: Vec<AvatarTarget>,
         /// The viewport sits at the oldest loaded message.
         at_top: bool,
+        /// The viewport sits at the newest loaded message.
+        at_bottom: bool,
     },
     /// Sidebar viewport moved; the dialog rows have a fixed height.
     SidebarScrolled { offset: f32, height: f32 },

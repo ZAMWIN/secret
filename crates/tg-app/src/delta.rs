@@ -90,6 +90,15 @@ pub enum Delta {
         messages: Vec<Message>,
         prepend: bool,
     },
+    /// Append a newer page to an existing feed window (LoadNewer).
+    MessagesAppend {
+        chat_id: ChatId,
+        messages: Vec<Message>,
+    },
+    /// A history page request failed; UI latches keyed on the page may retry.
+    PageLoadFailed {
+        chat_id: ChatId,
+    },
     MessageUpsert(Message),
     MessagesRemoved {
         scope: DeleteScope,
