@@ -122,14 +122,22 @@ pub async fn connect(
     api_id: i32,
     api_hash: &str,
 ) -> Result<TdTg> {
-    PROXY_BRIDGE
-        .get_or_try_init(|| async {
-            if let Some(config) = tg_core::proxy_bridge::from_env()? {
-                tg_core::proxy_bridge::spawn(config).await?;
-            }
-            Ok::<(), anyhow::Error>(())
-        })
-        .await?;
+    let socks5 = std::env::var("TG_PROXY_URL")
+        .ok()
+        .as_deref()
+        .and_then(socks5_addr);
+    // The local SOCKS5->obfuscated2 bridge only serves the SOCKS5 path; the
+    // native MTProto path below talks to tg-ws-proxy directly, no bridge.
+    if socks5.is_some() {
+        PROXY_BRIDGE
+            .get_or_try_init(|| async {
+                if let Some(config) = tg_core::proxy_bridge::from_env()? {
+                    tg_core::proxy_bridge::spawn(config).await?;
+                }
+                Ok::<(), anyhow::Error>(())
+            })
+            .await?;
+    }
     let mut session = td_core::TdSession::shared(td_core::TdlibParameters {
         database_directory: startup.tdlib_path.join("db"),
         files_directory: startup.tdlib_path.join("files"),
@@ -137,14 +145,31 @@ pub async fn connect(
         api_hash: api_hash.to_owned(),
     })
     .await;
-    if let Some((server, port)) = std::env::var("TG_PROXY_URL")
-        .ok()
-        .as_deref()
-        .and_then(socks5_addr)
-    {
+    if let Some((server, port)) = socks5 {
         session.set_proxy(server, port);
+    } else if let Ok(secret) = std::env::var("TG_MT_PROXY_SECRET") {
+        if !secret.trim().is_empty() {
+            let (server, port) = mtproto_addr()?;
+            session.set_mtproto_proxy(server, port, secret);
+        }
     }
     Ok(TdTg::from_session(session))
+}
+
+/// MTProxy listener address from `TG_MT_PROXY_ADDR`, defaulting to the
+/// local tg-ws-proxy port. A configured but unparsable value is an error,
+/// never a silent fallback to direct connection.
+fn mtproto_addr() -> Result<(String, u16)> {
+    match std::env::var("TG_MT_PROXY_ADDR") {
+        Ok(raw) if !raw.trim().is_empty() => {
+            let addr: std::net::SocketAddr = raw
+                .trim()
+                .parse()
+                .map_err(|_| anyhow::anyhow!("TG_MT_PROXY_ADDR is not a socket address"))?;
+            Ok((addr.ip().to_string(), addr.port()))
+        }
+        _ => Ok(("127.0.0.1".to_owned(), 1443)),
+    }
 }
 
 /// Host and port of a SOCKS5 URL such as `socks5://127.0.0.1:1081`.

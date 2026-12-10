@@ -114,6 +114,17 @@ pub fn is_ignored(error: &anyhow::Error) -> bool {
     })
 }
 
+/// An MTProto proxy secret as TDLib expects it: `dd`/`ee` prefix optional,
+/// then exactly 32 hex characters. The secret itself is never logged.
+fn valid_mtproto_secret(secret: &str) -> bool {
+    let hex = secret.trim();
+    let hex = hex
+        .strip_prefix("dd")
+        .or_else(|| hex.strip_prefix("ee"))
+        .unwrap_or(hex);
+    hex.len() == 32 && hex.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
 fn td_error(error: tdlib_rs::types::Error) -> anyhow::Error {
     anyhow::Error::new(TdError {
         code: error.code,
@@ -206,6 +217,33 @@ impl TdClient {
         Ok(())
     }
 
+    /// Route traffic through an MTProto proxy natively (for example a local
+    /// tg-ws-proxy FakeTLS listener), without the SOCKS5 bridge. The secret
+    /// is handed to TDLib in the shape the user configured (`dd<hex>` or
+    /// bare hex); it is never logged here.
+    pub async fn set_mtproto_proxy(
+        &self,
+        server: &str,
+        port: u16,
+        secret: &str,
+    ) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            valid_mtproto_secret(secret),
+            "MTProxy secret must be dd<32 hex> or 32 hex characters"
+        );
+        let proxy = tdlib_rs::types::Proxy {
+            server: server.to_owned(),
+            port: i32::from(port),
+            r#type: tdlib_rs::enums::ProxyType::Mtproto(tdlib_rs::types::ProxyTypeMtproto {
+                secret: secret.trim().to_owned(),
+            }),
+        };
+        tdlib_rs::functions::add_proxy(proxy, true, self.id)
+            .await
+            .map_err(td_error)?;
+        Ok(())
+    }
+
     /// Sign out and destroy the local TDLib data.
     pub async fn log_out(&self) -> anyhow::Result<()> {
         tdlib_rs::functions::log_out(self.id)
@@ -224,6 +262,21 @@ impl Default for TdClient {
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
+
+    #[test]
+    fn mtproto_secret_shape_is_checked_without_logging_it() {
+        assert!(super::valid_mtproto_secret(
+            "dd000102030405060708090a0b0c0d0e0f"
+        ));
+        assert!(super::valid_mtproto_secret(
+            "000102030405060708090a0b0c0d0e0f"
+        ));
+        assert!(!super::valid_mtproto_secret("dd1234"));
+        assert!(!super::valid_mtproto_secret(
+            "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"
+        ));
+        assert!(!super::valid_mtproto_secret(""));
+    }
 
     use tdlib_rs::enums::Update;
 

@@ -16,6 +16,7 @@ pub struct TdSession {
     parameters: TdlibParameters,
     step: AuthStep,
     proxy: Option<(String, u16)>,
+    mtproto_proxy: Option<(String, u16, String)>,
     proxy_applied: bool,
     requested: bool,
     pending: Option<tokio::sync::oneshot::Receiver<anyhow::Result<()>>>,
@@ -41,6 +42,7 @@ impl TdSession {
             parameters,
             step: AuthStep::Parameters,
             proxy: None,
+            mtproto_proxy: None,
             proxy_applied: false,
             requested: false,
             pending: None,
@@ -50,6 +52,17 @@ impl TdSession {
     /// Route the connection through a SOCKS5 proxy (the local bridge).
     pub fn set_proxy(&mut self, server: impl Into<String>, port: u16) {
         self.proxy = Some((server.into(), port));
+    }
+
+    /// Route the connection through an MTProto proxy natively in TDLib.
+    /// Used when no SOCKS5 URL is configured; takes precedence below SOCKS5.
+    pub fn set_mtproto_proxy(
+        &mut self,
+        server: impl Into<String>,
+        port: u16,
+        secret: impl Into<String>,
+    ) {
+        self.mtproto_proxy = Some((server.into(), port, secret.into()));
     }
 
     /// The TDLib client, for requests that do not belong to sign-in.
@@ -132,9 +145,18 @@ impl TdSession {
                 self.client.configure(&self.parameters).await?;
             }
             if !self.proxy_applied {
-                let proxy = self.proxy.clone();
-                if let Some((server, port)) = proxy {
-                    // Fast, named failure when the local bridge is not there
+                let socks = self.proxy.clone();
+                let mtproto = self.mtproto_proxy.clone();
+                let target = socks
+                    .as_ref()
+                    .map(|(server, port)| (server.clone(), *port))
+                    .or_else(|| {
+                        mtproto
+                            .as_ref()
+                            .map(|(server, port, _secret)| (server.clone(), *port))
+                    });
+                if let Some((server, port)) = target {
+                    // Fast, named failure when the local proxy is not there
                     // at all, instead of a generic sign-in timeout later.
                     // (An accepted socket does not prove the upstream works;
                     // the connection-state log above shows that next.)
@@ -147,16 +169,22 @@ impl TdSession {
                         Ok(Ok(_stream)) => {}
                         Ok(Err(error)) => {
                             return Err(anyhow::anyhow!(
-                                "SOCKS5 proxy at {server}:{port} is unreachable: {error}"
+                                "Proxy at {server}:{port} is unreachable: {error}"
                             ));
                         }
                         Err(_) => {
                             return Err(anyhow::anyhow!(
-                                "SOCKS5 proxy at {server}:{port} did not answer within 5s"
+                                "Proxy at {server}:{port} did not answer within 5s"
                             ));
                         }
                     }
-                    self.client.set_socks5_proxy(&server, port, "", "").await?;
+                    if let Some((server, port)) = socks {
+                        self.client.set_socks5_proxy(&server, port, "", "").await?;
+                    } else if let Some((server, port, secret)) = mtproto {
+                        self.client
+                            .set_mtproto_proxy(&server, port, &secret)
+                            .await?;
+                    }
                     self.proxy_applied = true;
                 }
             }
