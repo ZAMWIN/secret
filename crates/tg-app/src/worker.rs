@@ -904,7 +904,7 @@ impl<C: TgClient> Worker<C> {
                     .chats
                     .iter()
                     .find(|row| row.id == chat && row.kind == ChatKind::Group)
-                    .filter(|_| !message.outgoing)
+                    .filter(|_| !message.outgoing && message.sender_id > 0)
                     .map(|_| AvatarTarget::Sender(message.sender_id))
                     .filter(|target| match target {
                         AvatarTarget::Sender(id) => !self.state.sender_avatars.contains_key(id),
@@ -1053,6 +1053,7 @@ impl<C: TgClient> Worker<C> {
     }
 
     async fn request_avatars(&self, targets: Vec<AvatarTarget>) {
+        let targets = valid_avatar_targets(targets);
         if targets.is_empty() {
             return;
         }
@@ -1075,6 +1076,20 @@ fn resolve_reply(state: &State, message: &mut Message) {
     }
 }
 
+/// Keep only targets the client can resolve: `Sender` must be a real user id.
+/// Channel/chat senders carry a negative chat id, which `get_user` rejects
+/// with 400 and aborts the whole batch in the TDLib client. `Chat` targets
+/// legitimately hold negative chat ids, so they pass unchanged.
+fn valid_avatar_targets(targets: Vec<AvatarTarget>) -> Vec<AvatarTarget> {
+    targets
+        .into_iter()
+        .filter(|target| match target {
+            AvatarTarget::Chat(_) => true,
+            AvatarTarget::Sender(id) => *id > 0,
+        })
+        .collect()
+}
+
 fn group_sender_avatar_targets(
     messages: &[Message],
     chat_id: i64,
@@ -1088,7 +1103,9 @@ fn group_sender_avatar_targets(
     messages
         .iter()
         .rev()
-        .filter(|message| !message.outgoing && message.sender_id != chat_id)
+        .filter(|message| {
+            !message.outgoing && message.sender_id > 0 && message.sender_id != chat_id
+        })
         .filter(|message| !cached.contains_key(&message.sender_id))
         .filter_map(|message| {
             seen.insert(message.sender_id)
@@ -1867,6 +1884,47 @@ mod tests {
             &HashMap::new()
         )
         .is_empty());
+    }
+
+    #[test]
+    fn non_user_senders_never_become_sender_avatar_targets() {
+        // Channel/chat senders carry a negative chat id (or 0); only a real
+        // user id may become an `AvatarTarget::Sender` for `get_user`.
+        let messages = vec![
+            message(1, -100, -1_001_999, false),
+            message(2, -100, 0, false),
+            message(3, -100, -5, false),
+            message(4, -100, 7, false),
+        ];
+
+        assert_eq!(
+            group_sender_avatar_targets(&messages, -100, Some(ChatKind::Group), &HashMap::new()),
+            vec![AvatarTarget::Sender(7)]
+        );
+        let only_channels = vec![message(1, -100, -1_001_999, false)];
+        assert!(group_sender_avatar_targets(
+            &only_channels,
+            -100,
+            Some(ChatKind::Group),
+            &HashMap::new()
+        )
+        .is_empty());
+    }
+
+    #[test]
+    fn avatar_queue_drops_non_user_senders_but_keeps_chats_and_users() {
+        assert_eq!(
+            valid_avatar_targets(vec![
+                AvatarTarget::Sender(-1_001_999),
+                AvatarTarget::Sender(0),
+                AvatarTarget::Sender(7),
+                AvatarTarget::Chat(-1_001_999),
+            ]),
+            vec![AvatarTarget::Sender(7), AvatarTarget::Chat(-1_001_999)]
+        );
+        // An all-invalid batch filters to empty, so `request_avatars`
+        // returns before calling the client (no spurious warn).
+        assert!(valid_avatar_targets(vec![AvatarTarget::Sender(-1)]).is_empty());
     }
 
     fn message(id: i64, chat_id: i64, sender_id: i64, outgoing: bool) -> Message {
