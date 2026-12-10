@@ -1167,7 +1167,7 @@ fn content_text(content: &MessageContent) -> String {
         MessageContent::MessageDice(_) => "[Dice]".into(),
         MessageContent::MessageGame(_) => "[Game]".into(),
         MessageContent::MessageStory(_) => "[Story]".into(),
-        MessageContent::MessageAnimatedEmoji(_) => "[Emoji]".into(),
+        MessageContent::MessageAnimatedEmoji(animated) => animated.emoji.clone(),
         MessageContent::MessageInvoice(_) => "[Invoice]".into(),
         MessageContent::MessageVideoChatScheduled(_) => "[Video chat scheduled]".into(),
         MessageContent::MessageVideoChatStarted(_) => "[Video chat started]".into(),
@@ -1676,5 +1676,25 @@ mod tests {
             }
         ));
         assert_eq!(content_text(&content), "caption");
+    }
+
+    #[test]
+    fn animated_emoji_messages_show_the_emoji_not_a_placeholder() {
+        let content = tdlib_rs::enums::MessageContent::MessageAnimatedEmoji(
+            tdlib_rs::types::MessageAnimatedEmoji {
+                animated_emoji: tdlib_rs::types::AnimatedEmoji {
+                    sticker: None,
+                    sticker_width: 0,
+                    sticker_height: 0,
+                    fitzpatrick_type: 0,
+                    sound: None,
+                },
+                emoji: "🔥".into(),
+            },
+        );
+        assert_eq!(content_text(&content), "🔥");
+        let (text, media, _) = super::message_media(&content);
+        assert_eq!(text, "🔥");
+        assert_eq!(media, None);
     }
 }
