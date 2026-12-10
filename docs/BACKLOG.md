@@ -32,13 +32,15 @@ reviews the diff after the tests).
 4. **A06 — intents can target the wrong chat** — normal — **Closed
    2026-12-10 (owner re-audit).** All intents are chat-qualified at
    production and validated against the captured chat.
-5. **A07 — RPC 406 shown to the user** — risky — Partially fixed (`0b5f736`):
-   grammers-typed suppression plus the worker bypasses (login, bootstrap,
-   full-photo). Still open: TDLib errors lose their typed code at the
-   adapter boundary (default backend), and the shell connect-error path is
-   unchecked. Live delivery never exercised.
-6. **A08 — absolute paths in debug logs** — risky — Open. Download events and
-   startup errors still carry paths into diagnostics.
+5. **A07 — RPC 406 shown to the user** — risky — **Closed in code
+   2026-12-10** (`0b5f736`, `6fe1fe9`): typed suppression for both adapters
+   (grammers `InvocationError`, TDLib `TdError`) at every worker path and
+   the shell connect paths. Manual-pending: a live 406 delivery was never
+   exercised.
+6. **A08 — absolute paths in debug logs** — risky — Partially fixed. Direct
+   download/startup path vectors are closed and the duplicate toast/status
+   `eprintln` sinks were removed (`6fe1fe9`); error chains still reach the
+   UI unsanitized, pending boundary sanitization in tg-core/td-core.
 7. **A09 — banner prints `TG_MT_PROXY_ADDR` verbatim** — normal — **Closed
    2026-12-10 (owner re-audit).** The banner prints only a parsed host:port
    or `invalid`, with redaction tests in `crates/tg-app/src/startup.rs`.

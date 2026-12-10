@@ -24,12 +24,17 @@ carry the current status.
 - **A02 partial (open, risky)** — reads go through `ReadQueue` + spawned task
   and a failed read restores the badge, but `ChatRead` is still emitted
   before server confirmation and a failed target is not retried.
-- **A07 partial (open, risky)** — grammers 406 suppression and the worker
-  bypasses (`login_step`, bootstrap, full-photo) are fixed (`0b5f736`);
-  TDLib errors still lose their typed code at the adapter boundary, and the
-  shell connect-error path is unchecked.
-- **A08 partial (open, risky)** — direct path-logging vectors are closed;
-  error chains still reach UI/stderr unsanitized at the boundary.
+- **A07 closed in code (live delivery Manual-pending)** — grammers-typed
+  suppression and the worker bypasses (`0b5f736`), plus typed TDLib codes
+  end-to-end (`td_core::TdError`), the shared
+  `tg_app::worker::is_ignored_error`, and suppressed shell connect paths
+  (`6fe1fe9`). A live 406 delivery was never exercised.
+- **A08 partial (open, risky)** — direct path-logging vectors are closed and
+  the duplicate toast/status `eprintln` sinks were removed (`6fe1fe9`);
+  error chains still reach the UI unsanitized at the boundary.
+- **A12 closed** — the remaining Win32 blocks in `taskbar.rs` carry their own
+  `// SAFETY:` comments (`5ba1462`); lifetime completeness was not audited
+  beyond those preconditions.
 
 ## Findings
 
