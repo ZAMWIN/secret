@@ -202,14 +202,17 @@ impl TdSession {
                         self.client
                             .set_socks5_proxy(&server, port, &username, &password)
                             .await?;
+                        tracing::debug!(route = "socks", %server, port, "proxy route applied");
                     } else if let Some((server, port, secret)) = mtproto {
                         self.client
                             .set_mtproto_proxy(&server, port, &secret)
                             .await?;
+                        tracing::debug!(route = "mtproto", %server, port, "proxy route applied");
                     }
                     self.proxy_applied = true;
                 } else if self.direct {
                     self.client.disable_all_proxies().await?;
+                    tracing::debug!(route = "direct", "proxy route applied");
                     self.proxy_applied = true;
                 }
             }

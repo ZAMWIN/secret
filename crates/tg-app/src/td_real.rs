@@ -216,6 +216,11 @@ pub async fn connect(
         .ok()
         .filter(|secret| !secret.trim().is_empty());
     let route = resolve_proxy_route(proxy_route_override(), socks5.is_some(), secret.is_some());
+    tracing::info!(
+        route = %route.label(),
+        override_applied = proxy_route_override().is_some(),
+        "connecting TDLib"
+    );
     // The local SOCKS5->obfuscated2 bridge only serves the SOCKS5 path; the
     // native MTProto path below talks to tg-ws-proxy directly, no bridge.
     if route == ProxyRoute::Socks {
