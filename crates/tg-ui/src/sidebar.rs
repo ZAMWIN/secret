@@ -417,6 +417,7 @@ mod tests {
             date: id,
             unread: 0,
             pinned: false,
+            order: 0,
             muted: false,
             archived: false,
             unread_mark: false,

@@ -52,6 +52,7 @@ fn fixture_chat(id: i64) -> Chat {
         date: chrono::Utc::now().timestamp() - id * 60,
         unread: 0,
         pinned: false,
+        order: 0,
         muted: false,
         archived: false,
         unread_mark: false,

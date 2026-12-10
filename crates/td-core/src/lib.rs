@@ -53,7 +53,10 @@ impl UpdateStream {
             match self.updates.recv().await {
                 Ok((update, client)) if client == self.client_id => return Ok(update),
                 Ok(_) => continue,
-                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                    tracing::warn!(skipped, "TDLib update stream lagged; updates dropped");
+                    continue;
+                }
                 Err(error) => return Err(error),
             }
         }

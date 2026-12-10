@@ -36,6 +36,8 @@ pub struct TdTg {
     client: TdClient,
     session: tokio::sync::Mutex<td_core::TdSession>,
     bridge: Arc<LiveBridge>,
+    /// Chat currently opened in TDLib (`openChat`/`closeChat` tracking).
+    open_chat: std::sync::Mutex<Option<ChatId>>,
 }
 
 impl TdTg {
@@ -51,6 +53,7 @@ impl TdTg {
             client,
             session: tokio::sync::Mutex::new(session),
             bridge,
+            open_chat: std::sync::Mutex::new(None),
         }
     }
 
@@ -518,6 +521,35 @@ impl TgClient for TdTg {
         offset_id: MsgId,
         limit: usize,
     ) -> Result<Vec<Message>> {
+        // TDLib expects openChat/closeChat pairing as the user moves
+        // between chats; it also drives chat loading for the opened chat.
+        // History loads for the already-open chat (older/newer pages,
+        // jump-to) are no-ops here.
+        let changed_from = {
+            let mut open = match self.open_chat.lock() {
+                Ok(guard) => guard,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            if *open == Some(chat_id) {
+                None
+            } else {
+                Some(open.replace(chat_id))
+            }
+        };
+        if let Some(previous) = changed_from {
+            if let Some(previous_id) = previous {
+                let _ = td_core::call(tdlib_rs::functions::close_chat(
+                    previous_id,
+                    self.client.id(),
+                ))
+                .await;
+            }
+            if let Err(error) =
+                td_core::call(tdlib_rs::functions::open_chat(chat_id, self.client.id())).await
+            {
+                tracing::warn!(chat_id, %error, "openChat failed");
+            }
+        }
         let from = if offset_id == i64::MAX { 0 } else { offset_id };
         let response = td_core::call(tdlib_rs::functions::get_chat_history(
             chat_id,
@@ -558,6 +590,7 @@ impl TgClient for TdTg {
     }
 
     async fn send(&self, message: Message) -> Result<Acknowledgement> {
+        let random_id = message.random_id;
         let content = text_content(outgoing_text(message.text));
         let reply = message.reply.map(|reply| {
             tdlib_rs::enums::InputMessageReplyTo::Message(
@@ -579,6 +612,10 @@ impl TgClient for TdTg {
         .await
         .map_err(td_error)?;
         let tdlib_rs::enums::Message::Message(sent) = sent;
+        // The async succeeded/failed updates reference the local id from
+        // this response; register it so they can ack the optimistic row
+        // even if this direct response path is later bypassed or lost.
+        self.bridge.register_ack(sent.id, random_id).await;
         Ok(Acknowledgement {
             id: sent.id,
             date: i64::from(sent.date),
@@ -1008,6 +1045,19 @@ fn outgoing_text(markup: String) -> tdlib_rs::types::FormattedText {
 /// Map one TDLib chat into the sidebar model.
 pub fn map_chat(chat: &TdChat) -> Chat {
     let title = chat.title.clone();
+    // Server order (descending) from the main list position, falling back
+    // to the archive position for archived-only chats. Pinned chats carry
+    // the largest orders in TDLib, so order alone sorts them first there.
+    let order = chat
+        .positions
+        .iter()
+        .find(|position| matches!(position.list, ChatList::Main))
+        .or_else(|| {
+            chat.positions
+                .iter()
+                .find(|position| matches!(position.list, ChatList::Archive))
+        })
+        .map_or(0, |position| position.order);
     Chat {
         id: chat.id,
         initials: initials(&title),
@@ -1025,6 +1075,7 @@ pub fn map_chat(chat: &TdChat) -> Chat {
         date: chat.last_message.as_ref().map_or(0, |m| i64::from(m.date)),
         unread: u32::try_from(chat.unread_count.max(0)).unwrap_or(u32::MAX),
         pinned: chat.positions.iter().any(|position| position.is_pinned),
+        order,
         muted: chat.notification_settings.mute_for > 0,
         archived: chat
             .chat_lists

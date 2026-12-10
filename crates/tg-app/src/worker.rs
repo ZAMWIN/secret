@@ -997,6 +997,21 @@ impl<C: TgClient> Worker<C> {
                     self.apply(Delta::MessageUpsert(message));
                 }
             }
+            LiveEvent::ChatUpsert(chat) => self.apply(Delta::ChatUpsert(chat)),
+            LiveEvent::SendFailed { random_id, error } => {
+                let found = self
+                    .state
+                    .messages
+                    .values()
+                    .flatten()
+                    .find(|m| m.random_id == random_id)
+                    .cloned();
+                if let Some(mut message) = found {
+                    message.state = SendState::Failed;
+                    self.apply(Delta::MessageUpsert(message));
+                }
+                self.report_error("Send failed", &anyhow::anyhow!(error));
+            }
             LiveEvent::Typing { chat_id, name } => {
                 if self.state.selected == Some(chat_id) && self.state.typing.as_ref() != Some(&name)
                 {
@@ -1163,6 +1178,7 @@ mod tests {
             date: 0,
             unread: 0,
             pinned: false,
+            order: 0,
             muted: false,
             archived: false,
             unread_mark: false,
@@ -1217,6 +1233,7 @@ mod tests {
             date: 0,
             unread: 3,
             pinned: false,
+            order: 0,
             muted: false,
             archived: false,
             unread_mark: true,

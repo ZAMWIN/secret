@@ -360,7 +360,15 @@ impl State {
     }
 
     fn sort(chats: &mut [Chat]) {
-        chats.sort_by(|a, b| b.pinned.cmp(&a.pinned).then_with(|| b.date.cmp(&a.date)));
+        // TDLib lists are already server-ordered by ChatPosition.order
+        // (descending, chat id as tiebreak); sorting those by date would
+        // diverge from tdesktop. The pinned+date heuristic is only the
+        // fallback for adapters that supply no server order (mock/grammers).
+        if chats.iter().any(|chat| chat.order != 0) {
+            chats.sort_by(|a, b| b.order.cmp(&a.order).then_with(|| b.id.cmp(&a.id)));
+        } else {
+            chats.sort_by(|a, b| b.pinned.cmp(&a.pinned).then_with(|| b.date.cmp(&a.date)));
+        }
     }
 
     /// Insert or replace one row without re-sorting the whole list.
@@ -375,6 +383,13 @@ impl State {
 
 /// Whether `a` sorts before `b` in the dialog list.
 fn ordered_before(a: &Chat, b: &Chat) -> bool {
+    if a.order != 0 || b.order != 0 {
+        return match b.order.cmp(&a.order) {
+            std::cmp::Ordering::Equal => b.id < a.id,
+            std::cmp::Ordering::Less => true,
+            std::cmp::Ordering::Greater => false,
+        };
+    }
     match b.pinned.cmp(&a.pinned) {
         std::cmp::Ordering::Equal => b.date < a.date,
         std::cmp::Ordering::Less => true,
@@ -477,6 +492,7 @@ mod tests {
             date,
             unread: 0,
             pinned,
+            order: 0,
             muted: false,
             archived: false,
             unread_mark: false,
@@ -528,6 +544,28 @@ mod tests {
 
         state.apply(Delta::ChatUpsert(chat(2, 1, true)));
         assert_eq!(ids(&state), vec![2, 1, 3]);
+    }
+
+    #[test]
+    fn server_order_wins_over_last_message_date() {
+        let mut state = State::new();
+        let mut older_but_higher_order = chat(1, 100, false);
+        older_but_higher_order.order = 9;
+        let mut newer_but_lower_order = chat(2, 1, false);
+        newer_but_lower_order.order = 5;
+        state.apply(Delta::Chats(vec![
+            newer_but_lower_order,
+            older_but_higher_order,
+        ]));
+        let ids: Vec<_> = state.chats.iter().map(|row| row.id).collect();
+        assert_eq!(ids, vec![1, 2]);
+
+        // A position update reorders through the same server key.
+        let mut bumped = chat(2, 1, false);
+        bumped.order = 10;
+        state.apply(Delta::ChatUpsert(bumped));
+        let ids: Vec<_> = state.chats.iter().map(|row| row.id).collect();
+        assert_eq!(ids, vec![2, 1]);
     }
 
     #[test]

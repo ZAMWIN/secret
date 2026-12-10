@@ -411,6 +411,7 @@ fn map_chat(info: DialogInfo) -> Chat {
         date: i64::from(info.date_ts),
         unread: u32::try_from(info.unread_count.max(0)).unwrap_or(u32::MAX),
         pinned: info.is_pinned,
+        order: 0,
         muted: info.muted,
         archived: info.is_archived,
         unread_mark: info.unread_mark,

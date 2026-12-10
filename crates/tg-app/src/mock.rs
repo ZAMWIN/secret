@@ -356,6 +356,7 @@ fn chat(
         date,
         unread,
         pinned,
+        order: 0,
         muted,
         archived: id == 15,
         unread_mark: false,

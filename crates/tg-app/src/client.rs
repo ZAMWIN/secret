@@ -60,6 +60,13 @@ pub enum LiveEvent {
         id: MsgId,
         date: i64,
     },
+    /// An optimistic send failed asynchronously after local acceptance.
+    SendFailed {
+        random_id: i64,
+        error: String,
+    },
+    /// A chat row changed outside a new message (position, pin, last message).
+    ChatUpsert(Chat),
     Typing {
         chat_id: ChatId,
         name: String,

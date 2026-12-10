@@ -173,6 +173,9 @@ pub struct Chat {
     pub date: i64,
     pub unread: u32,
     pub pinned: bool,
+    /// Server position order (TDLib `ChatPosition.order`, descending);
+    /// 0 = unknown (mock/grammers), where the legacy pinned+date sort applies.
+    pub order: i64,
     pub muted: bool,
     pub archived: bool,
     pub unread_mark: bool,

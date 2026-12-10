@@ -36,6 +36,9 @@ pub enum Download {
 #[derive(Default)]
 pub struct Pending {
     files: HashMap<i32, Download>,
+    /// TDLib local message id -> the worker's optimistic random id, so
+    /// `updateMessageSendSucceeded/Failed` can acknowledge the right row.
+    acks: HashMap<i64, i64>,
 }
 
 impl Pending {
@@ -48,6 +51,16 @@ impl Pending {
     pub fn take(&mut self, file_id: i32) -> Option<Download> {
         self.files.remove(&file_id)
     }
+
+    /// Remember which optimistic row a local TDLib message id belongs to.
+    pub fn register_ack(&mut self, local_id: i64, random_id: i64) {
+        self.acks.insert(local_id, random_id);
+    }
+
+    /// Remove and return the optimistic random id for a local message id.
+    pub fn take_ack(&mut self, local_id: i64) -> Option<i64> {
+        self.acks.remove(&local_id)
+    }
 }
 
 /// Live-event bridge shared by the TDLib adapter and the worker.
@@ -56,6 +69,7 @@ pub struct LiveBridge {
     pending: Arc<Mutex<Pending>>,
     folders: Arc<Mutex<Vec<tdlib_rs::types::ChatFolderInfo>>>,
     folders_ready: Arc<tokio::sync::Notify>,
+    sender_names: Arc<Mutex<HashMap<i64, String>>>,
 }
 
 impl Default for LiveBridge {
@@ -73,6 +87,7 @@ impl LiveBridge {
             pending: Arc::default(),
             folders: Arc::default(),
             folders_ready: Arc::default(),
+            sender_names: Arc::default(),
         }
     }
 
@@ -89,6 +104,12 @@ impl LiveBridge {
     /// The shared pending-download map.
     pub fn pending(&self) -> Arc<Mutex<Pending>> {
         Arc::clone(&self.pending)
+    }
+
+    /// Map a TDLib local message id to the worker's optimistic random id,
+    /// registered when the `sendMessage` response comes back.
+    pub async fn register_ack(&self, local_id: i64, random_id: i64) {
+        self.pending.lock().await.register_ack(local_id, random_id);
     }
 
     /// Chat folder summaries from the latest `updateChatFolders`.
@@ -120,7 +141,7 @@ impl LiveBridge {
     async fn handle(&self, update: Update, client: &TdClient) {
         match update {
             Update::NewMessage(update) => {
-                let message = named(map_message(&update.message), client).await;
+                let message = named(map_message(&update.message), client, &self.sender_names).await;
                 self.emit(LiveEvent::NewMessage(message));
             }
             Update::MessageContent(update) => {
@@ -185,12 +206,63 @@ impl LiveBridge {
                     self.emit(LiveEvent::Disconnected("network unavailable".into()));
                 }
             }
+            Update::MessageSendSucceeded(update) => {
+                let random_id = self.pending.lock().await.take_ack(update.old_message_id);
+                match random_id {
+                    Some(random_id) => self.emit(LiveEvent::Acknowledged {
+                        random_id,
+                        id: update.message.id,
+                        date: i64::from(update.message.date),
+                    }),
+                    // The direct send response already produced the row;
+                    // an unregistered success would only duplicate it.
+                    None => {
+                        tracing::debug!(
+                            old_message_id = update.old_message_id,
+                            "send succeeded without a registered optimistic row"
+                        );
+                    }
+                }
+            }
+            Update::MessageSendFailed(update) => {
+                let random_id = self.pending.lock().await.take_ack(update.old_message_id);
+                match random_id {
+                    Some(random_id) => self.emit(LiveEvent::SendFailed {
+                        random_id,
+                        error: format!(
+                            "TDLib error {}: {}",
+                            update.error.code, update.error.message
+                        ),
+                    }),
+                    None => {
+                        let message =
+                            named(map_message(&update.message), client, &self.sender_names).await;
+                        self.emit(LiveEvent::Edited(message));
+                    }
+                }
+            }
+            Update::ChatPosition(update) => self.emit_chat_upsert(update.chat_id, client).await,
+            Update::ChatLastMessage(update) => {
+                if update.last_message.is_some() {
+                    self.emit_chat_upsert(update.chat_id, client).await;
+                }
+            }
             Update::File(update) => self.file(update.file).await,
             Update::ChatFolders(update) => {
                 *self.folders.lock().await = update.chat_folders;
                 self.folders_ready.notify_one();
             }
             _ => {}
+        }
+    }
+
+    /// Re-fetch one chat row after a position/last-message update, so the
+    /// sidebar gets the server order, pin state and preview in one upsert.
+    async fn emit_chat_upsert(&self, chat_id: ChatId, client: &TdClient) {
+        if let Ok(tdlib_rs::enums::Chat::Chat(chat)) =
+            td_core::call(tdlib_rs::functions::get_chat(chat_id, client.id())).await
+        {
+            self.emit(LiveEvent::ChatUpsert(crate::td_real::map_chat(&chat)));
         }
     }
 
@@ -203,7 +275,7 @@ impl LiveBridge {
         else {
             return;
         };
-        let message = named(map_message(&message), client).await;
+        let message = named(map_message(&message), client, &self.sender_names).await;
         self.emit(LiveEvent::Edited(message));
     }
 
@@ -290,9 +362,25 @@ fn raster(pixels: tg_core::tg::pixels::Pixels) -> RasterImage {
 }
 
 /// Fill a live message's sender name, which TDLib does not include.
-async fn named(mut message: crate::model::Message, client: &TdClient) -> crate::model::Message {
+/// Names are cached: the bridge loop is sequential, so resolving the same
+/// sender on every live message would stall all later updates behind RPCs.
+async fn named(
+    mut message: crate::model::Message,
+    client: &TdClient,
+    cache: &Arc<Mutex<HashMap<i64, String>>>,
+) -> crate::model::Message {
     if !message.outgoing && message.sender_name.is_empty() {
-        message.sender_name = crate::td_real::resolve_sender(message.sender_id, client).await;
+        if let Some(name) = cache.lock().await.get(&message.sender_id) {
+            message.sender_name = name.clone();
+            return message;
+        }
+        let name = crate::td_real::resolve_sender(message.sender_id, client).await;
+        let mut cache = cache.lock().await;
+        if cache.len() >= 512 {
+            cache.clear();
+        }
+        cache.insert(message.sender_id, name.clone());
+        message.sender_name = name;
     }
     message
 }
@@ -300,6 +388,15 @@ async fn named(mut message: crate::model::Message, client: &TdClient) -> crate::
 #[cfg(test)]
 mod tests {
     use super::{Download, Pending};
+
+    #[test]
+    fn a_pending_ack_is_consumed_once() {
+        let mut pending = Pending::default();
+        pending.register_ack(4242, 77);
+        assert_eq!(pending.take_ack(4242), Some(77));
+        assert_eq!(pending.take_ack(4242), None);
+        assert_eq!(pending.take_ack(1), None);
+    }
 
     #[test]
     fn a_pending_download_is_consumed_once() {
