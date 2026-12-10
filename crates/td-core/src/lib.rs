@@ -154,30 +154,6 @@ impl TdClient {
         Ok(())
     }
 
-    /// Send the phone number and request the login code.
-    pub async fn submit_phone(&self, phone: &str) -> anyhow::Result<()> {
-        tdlib_rs::functions::set_authentication_phone_number(phone.to_owned(), None, self.id)
-            .await
-            .map_err(td_error)?;
-        Ok(())
-    }
-
-    /// Submit the login code.
-    pub async fn submit_code(&self, code: &str) -> anyhow::Result<()> {
-        tdlib_rs::functions::check_authentication_code(code.to_owned(), self.id)
-            .await
-            .map_err(td_error)?;
-        Ok(())
-    }
-
-    /// Submit the 2FA password.
-    pub async fn submit_password(&self, password: &str) -> anyhow::Result<()> {
-        tdlib_rs::functions::check_authentication_password(password.to_owned(), self.id)
-            .await
-            .map_err(td_error)?;
-        Ok(())
-    }
-
     /// Route traffic through a SOCKS5 proxy (the local MTProto bridge).
     pub async fn set_socks5_proxy(
         &self,

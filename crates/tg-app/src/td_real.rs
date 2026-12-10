@@ -479,7 +479,8 @@ impl TgClient for TdTg {
     }
 
     async fn sign_out(&self) -> Result<()> {
-        self.client.log_out().await
+        let mut session = self.session.lock().await;
+        session.sign_out().await
     }
 
     async fn request_media(&self, chat_id: ChatId, message_ids: Vec<MsgId>) -> Result<()> {

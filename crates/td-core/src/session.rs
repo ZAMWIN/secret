@@ -16,7 +16,9 @@ pub struct TdSession {
     parameters: TdlibParameters,
     step: AuthStep,
     proxy: Option<(String, u16)>,
+    proxy_applied: bool,
     requested: bool,
+    pending: Option<tokio::sync::oneshot::Receiver<anyhow::Result<()>>>,
 }
 
 impl TdSession {
@@ -39,7 +41,9 @@ impl TdSession {
             parameters,
             step: AuthStep::Parameters,
             proxy: None,
+            proxy_applied: false,
             requested: false,
+            pending: None,
         }
     }
 
@@ -71,19 +75,46 @@ impl TdSession {
             let id = self.client.id();
             // TDLib logs full request contents at higher verbosity, which can
             // include message text and credentials; keep errors only.
+            // One task, in order: verbosity first so the state request below
+            // cannot race it and log at the default level.
             tokio::spawn(async move {
                 let _ = tdlib_rs::functions::set_log_verbosity_level(1, id).await;
-            });
-            tokio::spawn(async move {
                 let _ = tdlib_rs::functions::get_authorization_state(id).await;
             });
         }
+        enum AuthWait {
+            Update(Result<Update, tokio::sync::broadcast::error::RecvError>),
+            Request(Result<anyhow::Result<()>, tokio::sync::oneshot::error::RecvError>),
+        }
         loop {
-            let update = self
-                .updates
-                .recv()
-                .await
-                .map_err(|_| anyhow::anyhow!("TDLib update stream closed"))?;
+            let update = if let Some(mut request) = self.pending.take() {
+                // Race the auth request answer against the next state update:
+                // a fast rejection (wrong code, FLOOD_WAIT) fails immediately
+                // instead of after the caller's timeout, while an accepted
+                // request keeps waiting for the state update as before.
+                let outcome = tokio::select! {
+                    biased;
+                    result = &mut request => AuthWait::Request(result),
+                    update = self.updates.recv() => AuthWait::Update(update),
+                };
+                match outcome {
+                    AuthWait::Update(update) => {
+                        self.pending = Some(request);
+                        update.map_err(|_| anyhow::anyhow!("TDLib update stream closed"))?
+                    }
+                    AuthWait::Request(Ok(Err(error))) => return Err(error),
+                    AuthWait::Request(_) => self
+                        .updates
+                        .recv()
+                        .await
+                        .map_err(|_| anyhow::anyhow!("TDLib update stream closed"))?,
+                }
+            } else {
+                self.updates
+                    .recv()
+                    .await
+                    .map_err(|_| anyhow::anyhow!("TDLib update stream closed"))?
+            };
             let Update::AuthorizationState(update) = update else {
                 continue;
             };
@@ -91,8 +122,12 @@ impl TdSession {
             if step == AuthStep::Parameters {
                 // TDLib does not answer addProxy before its parameters are set.
                 self.client.configure(&self.parameters).await?;
-                if let Some((server, port)) = &self.proxy {
-                    self.client.set_socks5_proxy(server, *port, "", "").await?;
+            }
+            if !self.proxy_applied {
+                let proxy = self.proxy.clone();
+                if let Some((server, port)) = proxy {
+                    self.client.set_socks5_proxy(&server, port, "", "").await?;
+                    self.proxy_applied = true;
                 }
             }
             self.step = step.clone();
@@ -104,37 +139,64 @@ impl TdSession {
         }
     }
 
+    /// Sign out and wait until TDLib closes this client, then forget the
+    /// shared client so the next connect builds a fresh one. Without the
+    /// wait, a reconnect could subscribe after the close update was emitted
+    /// and retry the dead client forever.
+    pub async fn sign_out(&mut self) -> anyhow::Result<()> {
+        self.client.log_out().await?;
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(10), self.next_step()).await;
+        TdClient::reset_shared().await;
+        Ok(())
+    }
+
     /// Send the phone number and request the login code.
     ///
-    /// The response is not awaited: TDLib reports the next authorization state
-    /// as an update. Awaiting the response can hang when the network is down,
-    /// which would leave the login screen waiting forever.
-    pub async fn submit_phone(&self, phone: &str) -> anyhow::Result<()> {
+    /// The request runs in the background, but its answer is kept: an
+    /// immediate rejection is returned by the next [`Self::next_step`] call
+    /// instead of being mistaken for a network hang, while an accepted
+    /// request still reports progress as an authorization update.
+    pub async fn submit_phone(&mut self, phone: &str) -> anyhow::Result<()> {
         let id = self.client.id();
         let phone = phone.to_owned();
+        let (sender, receiver) = tokio::sync::oneshot::channel();
         tokio::spawn(async move {
-            let _ = tdlib_rs::functions::set_authentication_phone_number(phone, None, id).await;
+            let result = tdlib_rs::functions::set_authentication_phone_number(phone, None, id)
+                .await
+                .map_err(crate::td_error);
+            let _ = sender.send(result);
         });
+        self.pending = Some(receiver);
         Ok(())
     }
 
     /// Submit the login code.
-    pub async fn submit_code(&self, code: &str) -> anyhow::Result<()> {
+    pub async fn submit_code(&mut self, code: &str) -> anyhow::Result<()> {
         let id = self.client.id();
         let code = code.to_owned();
+        let (sender, receiver) = tokio::sync::oneshot::channel();
         tokio::spawn(async move {
-            let _ = tdlib_rs::functions::check_authentication_code(code, id).await;
+            let result = tdlib_rs::functions::check_authentication_code(code, id)
+                .await
+                .map_err(crate::td_error);
+            let _ = sender.send(result);
         });
+        self.pending = Some(receiver);
         Ok(())
     }
 
     /// Submit the 2FA password.
-    pub async fn submit_password(&self, password: &str) -> anyhow::Result<()> {
+    pub async fn submit_password(&mut self, password: &str) -> anyhow::Result<()> {
         let id = self.client.id();
         let password = password.to_owned();
+        let (sender, receiver) = tokio::sync::oneshot::channel();
         tokio::spawn(async move {
-            let _ = tdlib_rs::functions::check_authentication_password(password, id).await;
+            let result = tdlib_rs::functions::check_authentication_password(password, id)
+                .await
+                .map_err(crate::td_error);
+            let _ = sender.send(result);
         });
+        self.pending = Some(receiver);
         Ok(())
     }
 }
