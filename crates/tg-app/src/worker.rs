@@ -180,9 +180,15 @@ impl<C: TgClient> Worker<C> {
                 self.send_to(chat, text, reply_to);
             }
             UserAction::Edit { chat, id, text } => {
-                if self.state.selected != Some(chat)
-                    || self.state.editing != Some(id)
-                    || text.trim().is_empty()
+                // A confirmed edit is must-reach: it targets the chat captured
+                // in the action, not whatever is selected now. It is dropped
+                // only when the captured feed has no such outgoing row.
+                if text.trim().is_empty()
+                    || !self
+                        .state
+                        .messages
+                        .get(&chat)
+                        .is_some_and(|feed| feed.iter().any(|row| row.id == id && row.outgoing))
                 {
                     return;
                 }
@@ -190,17 +196,19 @@ impl<C: TgClient> Worker<C> {
                     Ok(()) => {
                         if let Some(mut message) = self
                             .state
-                            .open_messages()
-                            .iter()
-                            .find(|row| row.id == id)
+                            .messages
+                            .get(&chat)
+                            .and_then(|feed| feed.iter().find(|row| row.id == id))
                             .cloned()
                         {
                             message.text = text;
                             message.edited = true;
                             self.apply(Delta::MessageUpsert(message));
                         }
-                        self.apply(Delta::Editing(None));
-                        self.state.apply(Delta::Draft(String::new()));
+                        if self.state.editing == Some(id) {
+                            self.apply(Delta::Editing(None));
+                            self.state.apply(Delta::Draft(String::new()));
+                        }
                     }
                     Err(error) => self.report_error("Edit failed", &error),
                 }
@@ -305,6 +313,9 @@ impl<C: TgClient> Worker<C> {
             }
             UserAction::RequestFullPhoto { chat, message_id } => {
                 if let Err(error) = self.client.request_full_photo(chat, message_id).await {
+                    if tg_core::tg::errors::is_ignored(&error) {
+                        return;
+                    }
                     self.apply(Delta::FullPhotoFailed {
                         chat_id: chat,
                         message_id,
@@ -442,6 +453,7 @@ impl<C: TgClient> Worker<C> {
         match result {
             Ok(LoginStep::LoggedIn) => self.bootstrap().await,
             Ok(step) => self.apply(Delta::Login(step)),
+            Err(error) if tg_core::tg::errors::is_ignored(&error) => {}
             Err(error) => self.apply(Delta::LoginError(format!("{error:#}"))),
         }
     }
@@ -453,9 +465,14 @@ impl<C: TgClient> Worker<C> {
             Ok(chats) => chats,
             Err(error) => {
                 tg_core::perf::record("bootstrap_total", bootstrap_started);
-                let reason = format!("Load dialogs: {error:#}");
-                self.apply(Delta::Status(Status::Error(reason.clone())));
-                self.apply(Delta::Login(LoginStep::Failed(reason)));
+                if tg_core::tg::errors::is_ignored(&error) {
+                    // 406 stays silent, but the retryable failed screen remains.
+                    self.apply(Delta::Login(LoginStep::Failed(String::new())));
+                } else {
+                    let reason = format!("Load dialogs: {error:#}");
+                    self.apply(Delta::Status(Status::Error(reason.clone())));
+                    self.apply(Delta::Login(LoginStep::Failed(reason)));
+                }
                 self.apply(Delta::Loading(false));
                 return;
             }
@@ -1892,6 +1909,173 @@ mod tests {
             .iter()
             .all(|message| message.id != id));
         assert_eq!(worker.state.selected, Some(11));
+    }
+
+    #[tokio::test]
+    async fn an_edit_confirmed_before_a_chat_switch_is_still_sent() {
+        let mock = MockTg::new();
+        let (_actions, action_rx) = mpsc::unbounded_channel();
+        let (delta_tx, _deltas) = mpsc::unbounded_channel();
+        let mut worker = Worker::new(mock.clone(), mock.subscribe(), action_rx, delta_tx);
+        worker.handle(UserAction::Bootstrap).await;
+        worker.handle(UserAction::SelectChat(10)).await;
+        let own10 = worker
+            .state
+            .open_messages()
+            .iter()
+            .find(|row| row.outgoing && row.id > 0)
+            .expect("own row in chat 10")
+            .id;
+        worker
+            .handle(UserAction::BeginEdit {
+                chat: 10,
+                id: own10,
+            })
+            .await;
+        worker.handle(UserAction::SelectChat(11)).await;
+        let own11 = worker
+            .state
+            .open_messages()
+            .iter()
+            .find(|row| row.outgoing && row.id > 0)
+            .expect("own row in chat 11")
+            .id;
+        worker
+            .handle(UserAction::BeginEdit {
+                chat: 11,
+                id: own11,
+            })
+            .await;
+        worker
+            .handle(UserAction::Edit {
+                chat: 10,
+                id: own10,
+                text: "edited after switch".into(),
+            })
+            .await;
+        let history = mock
+            .history(10, i64::MAX, HISTORY_CAP)
+            .await
+            .expect("history");
+        let edited = history
+            .iter()
+            .find(|row| row.id == own10)
+            .expect("edited row in mock");
+        assert_eq!(edited.text, "edited after switch");
+        let shown = worker
+            .state
+            .messages
+            .get(&10)
+            .and_then(|feed| feed.iter().find(|row| row.id == own10))
+            .expect("edited row in state");
+        assert_eq!(shown.text, "edited after switch");
+        assert!(shown.edited);
+        assert_eq!(worker.state.selected, Some(11));
+        // The confirmed edit for chat 10 must not clobber the new edit session.
+        assert_eq!(worker.state.editing, Some(own11));
+    }
+
+    #[tokio::test]
+    async fn an_edit_for_a_message_absent_from_the_captured_chat_is_dropped() {
+        let mock = MockTg::new();
+        let (_actions, action_rx) = mpsc::unbounded_channel();
+        let (delta_tx, mut deltas) = mpsc::unbounded_channel();
+        let mut worker = Worker::new(mock.clone(), mock.subscribe(), action_rx, delta_tx);
+        worker.handle(UserAction::Bootstrap).await;
+        worker.handle(UserAction::SelectChat(10)).await;
+        while deltas.try_recv().is_ok() {}
+        let before = mock
+            .history(10, i64::MAX, HISTORY_CAP)
+            .await
+            .expect("history");
+        worker
+            .handle(UserAction::Edit {
+                chat: 10,
+                id: 999_999,
+                text: "nope".into(),
+            })
+            .await;
+        let after = mock
+            .history(10, i64::MAX, HISTORY_CAP)
+            .await
+            .expect("history");
+        assert_eq!(before, after);
+        assert!(worker
+            .state
+            .messages
+            .get(&10)
+            .is_some_and(|feed| feed.iter().all(|row| row.text != "nope")));
+        let mut seen = Vec::new();
+        while let Ok(delta) = deltas.try_recv() {
+            seen.push(delta);
+        }
+        assert!(!seen.iter().any(|delta| matches!(delta, Delta::Toast(_))));
+    }
+
+    #[tokio::test]
+    async fn a_406_from_login_phone_emits_no_login_error_or_toast() {
+        let mock = MockTg::new();
+        mock.fail_with_406();
+        let (_actions, action_rx) = mpsc::unbounded_channel();
+        let (delta_tx, mut deltas) = mpsc::unbounded_channel();
+        let mut worker = Worker::new(mock.clone(), mock.subscribe(), action_rx, delta_tx);
+        worker
+            .handle(UserAction::LoginPhone("fixture".into()))
+            .await;
+        assert_ne!(worker.state.login, LoginStep::LoggedIn);
+        let mut seen = Vec::new();
+        while let Ok(delta) = deltas.try_recv() {
+            seen.push(delta);
+        }
+        assert!(!seen
+            .iter()
+            .any(|delta| matches!(delta, Delta::LoginError(_) | Delta::Toast(_))));
+    }
+
+    #[tokio::test]
+    async fn a_406_from_bootstrap_emits_no_status_error() {
+        let mock = MockTg::new();
+        mock.fail_with_406();
+        let (_actions, action_rx) = mpsc::unbounded_channel();
+        let (delta_tx, mut deltas) = mpsc::unbounded_channel();
+        let mut worker = Worker::new(mock.clone(), mock.subscribe(), action_rx, delta_tx);
+        worker.handle(UserAction::Bootstrap).await;
+        assert!(matches!(worker.state.login, LoginStep::Failed(_)));
+        assert!(!matches!(worker.state.status, Status::Error(_)));
+        assert!(!worker.state.loading);
+        let mut seen = Vec::new();
+        while let Ok(delta) = deltas.try_recv() {
+            seen.push(delta);
+        }
+        assert!(!seen
+            .iter()
+            .any(|delta| matches!(delta, Delta::Status(Status::Error(_)))));
+    }
+
+    #[tokio::test]
+    async fn a_406_from_full_photo_request_emits_no_full_photo_failed() {
+        let mock = MockTg::new();
+        let (_actions, action_rx) = mpsc::unbounded_channel();
+        let (delta_tx, mut deltas) = mpsc::unbounded_channel();
+        let mut worker = Worker::new(mock.clone(), mock.subscribe(), action_rx, delta_tx);
+        worker.handle(UserAction::Bootstrap).await;
+        worker.handle(UserAction::SelectChat(10)).await;
+        let message_id = worker.state.open_messages().first().expect("loaded row").id;
+        while deltas.try_recv().is_ok() {}
+        mock.fail_with_406();
+        worker
+            .handle(UserAction::RequestFullPhoto {
+                chat: 10,
+                message_id,
+            })
+            .await;
+        let mut seen = Vec::new();
+        while let Ok(delta) = deltas.try_recv() {
+            seen.push(delta);
+        }
+        assert!(!seen
+            .iter()
+            .any(|delta| matches!(delta, Delta::FullPhotoFailed { .. })));
     }
 
     #[tokio::test]

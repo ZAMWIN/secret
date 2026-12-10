@@ -32,6 +32,8 @@ struct MockData {
     #[cfg(test)]
     fail_reads: bool,
     #[cfg(test)]
+    fail_406: bool,
+    #[cfg(test)]
     fail_reacts: bool,
     #[cfg(test)]
     fail_uploads: bool,
@@ -72,6 +74,8 @@ impl MockTg {
                 fail_dialogs: false,
                 #[cfg(test)]
                 fail_reads: false,
+                #[cfg(test)]
+                fail_406: false,
                 #[cfg(test)]
                 fail_reacts: false,
                 #[cfg(test)]
@@ -121,6 +125,13 @@ impl MockTg {
     #[cfg(test)]
     pub(crate) fn fail_reads(&self) {
         self.lock().fail_reads = true;
+    }
+
+    /// Force chats/login/full-photo calls to fail with a typed RPC 406,
+    /// the code Telegram reserves for failures hidden from the user.
+    #[cfg(test)]
+    pub(crate) fn fail_with_406(&self) {
+        self.lock().fail_406 = true;
     }
 
     #[cfg(test)]
@@ -365,9 +376,26 @@ fn fixture_history(chat_id: ChatId) -> Vec<Message> {
         .collect()
 }
 
+/// Typed RPC 406 the way the grammers adapter surfaces it.
+#[cfg(test)]
+fn rpc_406() -> anyhow::Error {
+    anyhow::Error::new(grammers_client::InvocationError::Rpc(
+        grammers_client::sender::RpcError {
+            code: 406,
+            name: "FIXTURE_NOT_MODIFIED".into(),
+            value: None,
+            caused_by: None,
+        },
+    ))
+}
+
 impl TgClient for MockTg {
     async fn chats(&self) -> anyhow::Result<Vec<Chat>> {
         let data = self.lock();
+        #[cfg(test)]
+        if data.fail_406 {
+            return Err(rpc_406());
+        }
         #[cfg(test)]
         anyhow::ensure!(!data.fail_dialogs, "fixture dialog request failed");
         Ok(data.chats.clone())
@@ -437,6 +465,10 @@ impl TgClient for MockTg {
     }
 
     async fn request_full_photo(&self, _chat_id: ChatId, _message_id: MsgId) -> anyhow::Result<()> {
+        #[cfg(test)]
+        if self.lock().fail_406 {
+            return Err(rpc_406());
+        }
         Ok(())
     }
 
@@ -774,6 +806,10 @@ impl TgClient for MockTg {
     }
 
     async fn login_phone(&self, _phone: String) -> anyhow::Result<LoginStep> {
+        #[cfg(test)]
+        if self.lock().fail_406 {
+            return Err(rpc_406());
+        }
         Ok(LoginStep::Code {
             hint: "code".into(),
         })

@@ -22,3 +22,7 @@ tg-core = { path = "../tg-core" }
 td-core = { path = "../td-core" }
 tdlib-rs = "1.4"
 dotenvy = "0.15"
+
+# Test fixtures only: build the typed RPC 406 `is_ignored` recognizes.
+[dev-dependencies]
+grammers-client = "0.12"
