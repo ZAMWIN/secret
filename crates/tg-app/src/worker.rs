@@ -42,7 +42,7 @@ pub struct Worker<C: TgClient> {
     reads: ReadQueue,
     reads_done: mpsc::UnboundedReceiver<ReadOutcome>,
     reads_done_tx: mpsc::UnboundedSender<ReadOutcome>,
-    /// Unread state saved before an optimistic clear, restored if the RPC fails.
+    /// Unread state saved when a read is queued, restored if the RPC fails.
     read_restore: HashMap<i64, (u32, bool)>,
     /// Background attachment uploads; the worker loop stays responsive.
     uploads: mpsc::UnboundedReceiver<UploadOutcome>,
@@ -55,6 +55,7 @@ pub struct Worker<C: TgClient> {
 /// Result of one background read request.
 struct ReadOutcome {
     chat: i64,
+    id: i64,
     ok: bool,
 }
 
@@ -311,8 +312,6 @@ impl<C: TgClient> Worker<C> {
                     self.queue_read(chat, newest);
                 }
                 self.remember_unread(chat);
-                self.apply(Delta::ChatRead(chat));
-                self.publish_unread();
             }
             UserAction::LoadOlder(chat) => self.load_older(chat).await,
             UserAction::RequestMedia { chat, message_ids } => {
@@ -553,8 +552,6 @@ impl<C: TgClient> Worker<C> {
                 if let Some(message_id) = newest {
                     self.queue_read(id, message_id);
                     self.remember_unread(id);
-                    self.apply(Delta::ChatRead(id));
-                    self.publish_unread();
                 }
             }
             Err(error) => self.report_status_error(&error),
@@ -811,11 +808,12 @@ impl<C: TgClient> Worker<C> {
     /// lower or equal target is never sent after a higher one.
     fn queue_read(&mut self, chat: i64, id: i64) {
         if let Some(next) = self.reads.push(chat, id) {
-            self.spawn_read(chat, next);
+            self.spawn_read(chat, next, false);
         }
     }
 
-    /// Save a chat's unread state before clearing its badge optimistically.
+    /// Save a chat's unread state when a read is queued, so a failed request
+    /// can put the badge back exactly as it was.
     fn remember_unread(&mut self, chat: i64) {
         if let Some(row) = self.state.chats.iter().find(|row| row.id == chat) {
             self.read_restore
@@ -824,18 +822,29 @@ impl<C: TgClient> Worker<C> {
         }
     }
 
-    /// Reconcile a finished read request with the optimistic UI update.
+    /// Reconcile a finished read request with the badge.
     ///
-    /// A failed request restores the badge, so the list never claims a chat is
-    /// read when the server did not accept it.
+    /// `ChatRead` is emitted only here, after the server confirmed the read,
+    /// for any chat. A failure restores the saved badge and the queue retries
+    /// the same target once; the snapshot is dropped only when no follow-up
+    /// request remains, so a second failure leaves the badge restored.
     fn finish_read(&mut self, outcome: ReadOutcome) {
+        tracing::debug!(
+            chat_id = outcome.chat,
+            message_id = outcome.id,
+            ok = outcome.ok,
+            "read request finished"
+        );
         if outcome.ok {
             self.read_restore.remove(&outcome.chat);
-            if self.state.selected == Some(outcome.chat) {
-                self.apply(Delta::ChatRead(outcome.chat));
-                self.publish_unread();
+            self.apply(Delta::ChatRead(outcome.chat));
+            self.publish_unread();
+            if let Some(id) = self.reads.finished(outcome.chat) {
+                self.spawn_read(outcome.chat, id, false);
             }
-        } else if let Some((unread, unread_mark)) = self.read_restore.remove(&outcome.chat) {
+            return;
+        }
+        if let Some((unread, unread_mark)) = self.read_restore.get(&outcome.chat).copied() {
             if let Some(mut found) = self
                 .state
                 .chats
@@ -849,21 +858,25 @@ impl<C: TgClient> Worker<C> {
                 self.publish_unread();
             }
         }
-        if let Some(id) = self.reads.finished(outcome.chat) {
-            self.spawn_read(outcome.chat, id);
+        match self.reads.finish_failed(outcome.chat) {
+            Some((id, is_retry)) => self.spawn_read(outcome.chat, id, is_retry),
+            None => {
+                self.read_restore.remove(&outcome.chat);
+            }
         }
     }
 
-    fn spawn_read(&self, chat: i64, id: i64) {
+    fn spawn_read(&self, chat: i64, id: i64, is_retry: bool) {
         let client = Arc::clone(&self.client);
         let done = self.reads_done_tx.clone();
         tokio::spawn(async move {
             let result = client.read(chat, id).await;
             if let Err(error) = &result {
-                tracing::warn!(chat_id = chat, message_id = id, %error, "could not mark the chat as read");
+                tracing::warn!(chat_id = chat, message_id = id, retry = is_retry, %error, "could not mark the chat as read");
             }
             let _ = done.send(ReadOutcome {
                 chat,
+                id,
                 ok: result.is_ok(),
             });
         });
@@ -916,8 +929,6 @@ impl<C: TgClient> Worker<C> {
                 if self.state.selected == Some(chat) && !message.outgoing {
                     self.queue_read(chat, message.id);
                     self.remember_unread(chat);
-                    self.apply(Delta::ChatRead(chat));
-                    self.publish_unread();
                 }
                 if let Some(target) = avatar_target {
                     self.request_avatars(vec![target]).await;
@@ -1096,6 +1107,23 @@ mod tests {
     use super::*;
     use crate::mock::MockTg;
 
+    fn unread_of(worker: &Worker<MockTg>, chat: i64) -> Option<u32> {
+        worker
+            .state
+            .chats
+            .iter()
+            .find(|row| row.id == chat)
+            .map(|row| row.unread)
+    }
+
+    fn drain(deltas: &mut mpsc::UnboundedReceiver<Delta>) -> Vec<Delta> {
+        let mut drained = Vec::new();
+        while let Ok(delta) = deltas.try_recv() {
+            drained.push(delta);
+        }
+        drained
+    }
+
     #[tokio::test]
     async fn incoming_message_increments_unread_only_in_a_different_chat() {
         let mock = MockTg::new();
@@ -1150,7 +1178,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn incoming_message_in_the_open_chat_clears_the_badge() {
+    async fn incoming_message_in_the_open_chat_clears_the_badge_on_confirmation() {
         let mock = MockTg::new();
         let live = mock.subscribe();
         let (_action_tx, action_rx) = mpsc::unbounded_channel();
@@ -1199,6 +1227,11 @@ mod tests {
                 reactions: Vec::new(),
             }))
             .await;
+        // The badge stays until the server confirms the read.
+        assert_eq!(worker.state.chats[0].unread, 3);
+        let outcome = worker.reads_done.recv().await.expect("read outcome");
+        assert!(outcome.ok);
+        worker.finish_read(outcome);
         assert_eq!(worker.state.chats[0].unread, 0);
         assert!(!worker.state.chats[0].unread_mark);
         assert_eq!(worker.state.unread_total, 0);
@@ -1595,15 +1628,8 @@ mod tests {
         assert!(before > 0);
 
         worker.handle(UserAction::SelectChat(11)).await;
-        assert_eq!(
-            worker
-                .state
-                .chats
-                .iter()
-                .find(|chat| chat.id == 11)
-                .map(|chat| chat.unread),
-            Some(0)
-        );
+        // No optimistic clear: the badge is untouched until confirmation.
+        assert_eq!(unread_of(&worker, 11), Some(before));
         let outcome = worker.reads_done.recv().await.expect("read outcome");
         assert!(!outcome.ok);
         worker.finish_read(outcome);
@@ -1617,6 +1643,106 @@ mod tests {
                 .map(|chat| chat.unread),
             Some(before)
         );
+    }
+
+    #[tokio::test]
+    async fn a_successful_read_clears_the_badge_only_after_confirmation() {
+        let mock = MockTg::new();
+        let live = mock.subscribe();
+        let (_actions, action_rx) = mpsc::unbounded_channel();
+        let (delta_tx, mut deltas) = mpsc::unbounded_channel();
+        let mut worker = Worker::new(mock.clone(), live, action_rx, delta_tx);
+        worker
+            .state
+            .apply(Delta::Chats(mock.chats().await.expect("fixtures")));
+        let before = unread_of(&worker, 11).expect("fixture chat");
+        assert!(before > 0);
+
+        worker.handle(UserAction::SelectChat(11)).await;
+
+        assert_eq!(unread_of(&worker, 11), Some(before));
+        assert!(!drain(&mut deltas).contains(&Delta::ChatRead(11)));
+
+        let outcome = worker.reads_done.recv().await.expect("read outcome");
+        assert!(outcome.ok);
+        assert_eq!(outcome.chat, 11);
+        worker.finish_read(outcome);
+
+        assert_eq!(unread_of(&worker, 11), Some(0));
+        assert!(drain(&mut deltas).contains(&Delta::ChatRead(11)));
+    }
+
+    #[tokio::test]
+    async fn a_failed_read_never_emits_chat_read_and_retries_once() {
+        let mock = MockTg::new();
+        mock.fail_reads();
+        let live = mock.subscribe();
+        let (_actions, action_rx) = mpsc::unbounded_channel();
+        let (delta_tx, mut deltas) = mpsc::unbounded_channel();
+        let mut worker = Worker::new(mock.clone(), live, action_rx, delta_tx);
+        worker
+            .state
+            .apply(Delta::Chats(mock.chats().await.expect("fixtures")));
+        let before = unread_of(&worker, 11).expect("fixture chat");
+        assert!(before > 0);
+
+        worker.handle(UserAction::SelectChat(11)).await;
+        assert_eq!(unread_of(&worker, 11), Some(before));
+        assert!(!drain(&mut deltas).contains(&Delta::ChatRead(11)));
+
+        let first = worker.reads_done.recv().await.expect("read outcome");
+        assert!(!first.ok);
+        let target = first.id;
+        worker.finish_read(first);
+
+        // The single retry is in flight; the badge is still not cleared.
+        assert_eq!(unread_of(&worker, 11), Some(before));
+        assert!(!drain(&mut deltas).contains(&Delta::ChatRead(11)));
+
+        let retry = worker.reads_done.recv().await.expect("retry outcome");
+        assert!(!retry.ok);
+        assert_eq!((retry.chat, retry.id), (11, target));
+        worker.finish_read(retry);
+
+        assert_eq!(unread_of(&worker, 11), Some(before));
+        assert!(!drain(&mut deltas).contains(&Delta::ChatRead(11)));
+        assert!(matches!(
+            worker.reads_done.try_recv(),
+            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_transient_read_failure_retries_once_and_then_clears() {
+        let mock = MockTg::new();
+        mock.fail_next_read();
+        let live = mock.subscribe();
+        let (_actions, action_rx) = mpsc::unbounded_channel();
+        let (delta_tx, mut deltas) = mpsc::unbounded_channel();
+        let mut worker = Worker::new(mock.clone(), live, action_rx, delta_tx);
+        worker
+            .state
+            .apply(Delta::Chats(mock.chats().await.expect("fixtures")));
+        let before = unread_of(&worker, 11).expect("fixture chat");
+        assert!(before > 0);
+
+        worker.handle(UserAction::SelectChat(11)).await;
+        let _ = drain(&mut deltas);
+
+        let first = worker.reads_done.recv().await.expect("read outcome");
+        assert!(!first.ok);
+        let target = first.id;
+        worker.finish_read(first);
+        assert_eq!(unread_of(&worker, 11), Some(before));
+        assert!(!drain(&mut deltas).contains(&Delta::ChatRead(11)));
+
+        let retry = worker.reads_done.recv().await.expect("retry outcome");
+        assert!(retry.ok);
+        assert_eq!((retry.chat, retry.id), (11, target));
+        worker.finish_read(retry);
+
+        assert_eq!(unread_of(&worker, 11), Some(0));
+        assert!(drain(&mut deltas).contains(&Delta::ChatRead(11)));
     }
 
     #[tokio::test]
@@ -1635,18 +1761,22 @@ mod tests {
             .iter()
             .find(|chat| chat.id == 11)
             .is_some_and(|chat| chat.unread > 0));
+        // MarkRead needs a loaded target to confirm against the server.
+        let history = mock.history(11, i64::MAX, 100).await.expect("fixtures");
+        worker.state.apply(Delta::Messages {
+            chat_id: 11,
+            messages: history,
+            prepend: false,
+        });
 
         worker.handle(UserAction::MarkRead { chat: 11 }).await;
+        assert!(unread_of(&worker, 11).is_some_and(|unread| unread > 0));
 
-        assert_eq!(
-            worker
-                .state
-                .chats
-                .iter()
-                .find(|chat| chat.id == 11)
-                .map(|chat| chat.unread),
-            Some(0)
-        );
+        let outcome = worker.reads_done.recv().await.expect("read outcome");
+        assert!(outcome.ok);
+        worker.finish_read(outcome);
+
+        assert_eq!(unread_of(&worker, 11), Some(0));
     }
 
     #[tokio::test]

@@ -32,6 +32,8 @@ struct MockData {
     #[cfg(test)]
     fail_reads: bool,
     #[cfg(test)]
+    fail_next_read: bool,
+    #[cfg(test)]
     fail_406: bool,
     #[cfg(test)]
     fail_td_406: bool,
@@ -76,6 +78,8 @@ impl MockTg {
                 fail_dialogs: false,
                 #[cfg(test)]
                 fail_reads: false,
+                #[cfg(test)]
+                fail_next_read: false,
                 #[cfg(test)]
                 fail_406: false,
                 #[cfg(test)]
@@ -129,6 +133,12 @@ impl MockTg {
     #[cfg(test)]
     pub(crate) fn fail_reads(&self) {
         self.lock().fail_reads = true;
+    }
+
+    /// Fail only the next read call; used to exercise the worker's one retry.
+    #[cfg(test)]
+    pub(crate) fn fail_next_read(&self) {
+        self.lock().fail_next_read = true;
     }
 
     /// Force chats/login/full-photo calls to fail with a typed RPC 406,
@@ -675,8 +685,16 @@ impl TgClient for MockTg {
 
     async fn read(&self, chat_id: ChatId, id: MsgId) -> anyhow::Result<()> {
         #[cfg(test)]
-        if self.lock().fail_reads {
-            anyhow::bail!("fixture read failed");
+        {
+            let should_fail = {
+                let mut data = self.lock();
+                let fail_next = data.fail_next_read;
+                data.fail_next_read = false;
+                fail_next || data.fail_reads
+            };
+            if should_fail {
+                anyhow::bail!("fixture read failed");
+            }
         }
         self.emit(LiveEvent::Read { chat_id, id });
         Ok(())

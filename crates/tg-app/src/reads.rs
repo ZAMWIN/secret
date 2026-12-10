@@ -5,7 +5,7 @@
 //! worker loop, so targets are collapsed to the highest id and at most one
 //! request per chat is in flight at a time.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::model::{ChatId, MsgId};
 
@@ -14,6 +14,8 @@ use crate::model::{ChatId, MsgId};
 pub struct ReadQueue {
     pending: HashMap<ChatId, MsgId>,
     in_flight: HashMap<ChatId, MsgId>,
+    /// Chats whose in-flight target is already the one permitted retry.
+    retried: HashSet<ChatId>,
 }
 
 impl ReadQueue {
@@ -37,7 +39,30 @@ impl ReadQueue {
     /// target if messages arrived while it was running.
     pub fn finished(&mut self, chat: ChatId) -> Option<MsgId> {
         self.in_flight.remove(&chat);
+        self.retried.remove(&chat);
         self.take(chat)
+    }
+
+    /// Mark the in-flight request for `chat` as failed and decide what goes
+    /// next, returning the id to send and whether it is a retry.
+    ///
+    /// A higher target queued while the failed request ran supersedes it and
+    /// is a fresh request, not a retry. Otherwise the failed target is sent
+    /// exactly once more; a second failure drains the chat and clears the
+    /// retry marker, so a permanently failing RPC cannot loop forever.
+    pub fn finish_failed(&mut self, chat: ChatId) -> Option<(MsgId, bool)> {
+        let failed = self.in_flight.remove(&chat)?;
+        if let Some(next) = self.pending.remove(&chat) {
+            self.retried.remove(&chat);
+            self.in_flight.insert(chat, next);
+            return Some((next, false));
+        }
+        if !self.retried.insert(chat) {
+            self.retried.remove(&chat);
+            return None;
+        }
+        self.in_flight.insert(chat, failed);
+        Some((failed, true))
     }
 
     fn take(&mut self, chat: ChatId) -> Option<MsgId> {
@@ -92,5 +117,40 @@ mod tests {
         assert_eq!(queue.push(10, 8), Some(8));
         assert_eq!(queue.push(10, 8), None);
         assert_eq!(queue.finished(10), None);
+    }
+
+    #[test]
+    fn a_failed_target_is_retried_exactly_once() {
+        let mut queue = ReadQueue::default();
+
+        assert_eq!(queue.push(10, 5), Some(5));
+        assert_eq!(queue.finish_failed(10), Some((5, true)));
+        assert_eq!(queue.finish_failed(10), None);
+        // The exhausted retry leaves the chat usable for a fresh target.
+        assert_eq!(queue.push(10, 6), Some(6));
+        assert_eq!(queue.finish_failed(10), Some((6, true)));
+    }
+
+    #[test]
+    fn a_pending_higher_target_supersedes_the_failed_one() {
+        let mut queue = ReadQueue::default();
+
+        assert_eq!(queue.push(10, 5), Some(5));
+        assert_eq!(queue.push(10, 7), None);
+        // The queued higher target is fresh, so it keeps its own retry.
+        assert_eq!(queue.finish_failed(10), Some((7, false)));
+        assert_eq!(queue.finish_failed(10), Some((7, true)));
+        assert_eq!(queue.finish_failed(10), None);
+    }
+
+    #[test]
+    fn a_successful_retry_clears_the_retry_marker() {
+        let mut queue = ReadQueue::default();
+
+        assert_eq!(queue.push(10, 5), Some(5));
+        assert_eq!(queue.finish_failed(10), Some((5, true)));
+        assert_eq!(queue.push(10, 9), None);
+        assert_eq!(queue.finished(10), Some(9));
+        assert_eq!(queue.finish_failed(10), Some((9, true)));
     }
 }
