@@ -115,10 +115,18 @@ impl TdSession {
                     .await
                     .map_err(|_| anyhow::anyhow!("TDLib update stream closed"))?
             };
+            if let Update::ConnectionState(state) = &update {
+                tracing::debug!(
+                    connection_state = connection_state_name(&state.state),
+                    "TDLib connection state"
+                );
+            }
             let Update::AuthorizationState(update) = update else {
                 continue;
             };
             let step = AuthStep::from_state(&update.authorization_state);
+            // AuthStep carries no secrets (Other is a variant name only).
+            tracing::debug!(step = ?step, "TDLib authorization state");
             if step == AuthStep::Parameters {
                 // TDLib does not answer addProxy before its parameters are set.
                 self.client.configure(&self.parameters).await?;
@@ -126,6 +134,28 @@ impl TdSession {
             if !self.proxy_applied {
                 let proxy = self.proxy.clone();
                 if let Some((server, port)) = proxy {
+                    // Fast, named failure when the local bridge is not there
+                    // at all, instead of a generic sign-in timeout later.
+                    // (An accepted socket does not prove the upstream works;
+                    // the connection-state log above shows that next.)
+                    match tokio::time::timeout(
+                        std::time::Duration::from_secs(5),
+                        tokio::net::TcpStream::connect((server.as_str(), port)),
+                    )
+                    .await
+                    {
+                        Ok(Ok(_stream)) => {}
+                        Ok(Err(error)) => {
+                            return Err(anyhow::anyhow!(
+                                "SOCKS5 proxy at {server}:{port} is unreachable: {error}"
+                            ));
+                        }
+                        Err(_) => {
+                            return Err(anyhow::anyhow!(
+                                "SOCKS5 proxy at {server}:{port} did not answer within 5s"
+                            ));
+                        }
+                    }
                     self.client.set_socks5_proxy(&server, port, "", "").await?;
                     self.proxy_applied = true;
                 }
@@ -198,6 +228,17 @@ impl TdSession {
         });
         self.pending = Some(receiver);
         Ok(())
+    }
+}
+
+/// Static name for a connection state; used only for diagnostics logs.
+fn connection_state_name(state: &tdlib_rs::enums::ConnectionState) -> &'static str {
+    match state {
+        tdlib_rs::enums::ConnectionState::WaitingForNetwork => "waiting-for-network",
+        tdlib_rs::enums::ConnectionState::ConnectingToProxy => "connecting-to-proxy",
+        tdlib_rs::enums::ConnectionState::Connecting => "connecting",
+        tdlib_rs::enums::ConnectionState::Updating => "updating",
+        tdlib_rs::enums::ConnectionState::Ready => "ready",
     }
 }
 
