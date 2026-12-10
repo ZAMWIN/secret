@@ -523,7 +523,16 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
         Message::CycleProxyRoute => {
             app.proxy_route = app.proxy_route.next();
             tg_app::td_real::set_proxy_route_override(app.proxy_route);
-            update(app, Message::Reconnect)
+            // Reconnect clears the login field; keep an entered phone number
+            // so toggling the route does not make the user retype it.
+            let entered_phone = if app.state.login == LoginStep::Phone {
+                app.login_value.clone()
+            } else {
+                String::new()
+            };
+            let task = update(app, Message::Reconnect);
+            app.login_value = entered_phone;
+            task
         }
         Message::Reconnect => {
             app.connection_attempt = app.connection_attempt.wrapping_add(1);
@@ -1696,6 +1705,16 @@ mod tests {
         assert_eq!(app.proxy_route, before.next());
         assert_eq!(app.connection_attempt, attempt.wrapping_add(1));
         assert_eq!(app.state.status, Status::Connecting);
+    }
+
+    #[test]
+    fn cycling_proxy_route_keeps_the_entered_phone_number() {
+        let mut app = App::default();
+        app.state.login = LoginStep::Phone;
+        app.login_value = "+79123456789".into();
+        let _ = update(&mut app, Message::CycleProxyRoute);
+        assert_eq!(app.login_value, "+79123456789");
+        assert_eq!(app.state.login, LoginStep::Phone);
     }
 
     #[test]

@@ -15,6 +15,8 @@ pub struct TdSession {
     updates: UpdateStream,
     parameters: TdlibParameters,
     step: AuthStep,
+    step_reported: bool,
+    configured: bool,
     proxy: Option<(String, u16, String, String)>,
     mtproto_proxy: Option<(String, u16, String)>,
     direct: bool,
@@ -42,6 +44,8 @@ impl TdSession {
             updates,
             parameters,
             step: AuthStep::Parameters,
+            step_reported: false,
+            configured: false,
             proxy: None,
             mtproto_proxy: None,
             direct: false,
@@ -101,26 +105,46 @@ impl TdSession {
     ///
     /// Returns an error when the update stream closes or TDLib rejects a call.
     pub async fn next_step(&mut self) -> anyhow::Result<AuthStep> {
-        // TDLib only starts sending updates after the first request. The
-        // response is not awaited: the state arrives as an update.
+        // A current-state response synthesized into the loop below. On a
+        // fresh client the state also arrives as an update, but on a reused
+        // shared client (reconnect / proxy toggle) the state is unchanged
+        // and only this response carries it — discarding it hangs the new
+        // session on the default Parameters step until the caller's timeout.
+        let mut synthesized: Option<Update> = None;
         if !self.requested {
             self.requested = true;
             let id = self.client.id();
             // TDLib logs full request contents at higher verbosity, which can
-            // include message text and credentials; keep errors only.
-            // One task, in order: verbosity first so the state request below
-            // cannot race it and log at the default level.
-            tokio::spawn(async move {
-                let _ = tdlib_rs::functions::set_log_verbosity_level(1, id).await;
-                let _ = tdlib_rs::functions::get_authorization_state(id).await;
-            });
+            // include message text and credentials; keep errors only. The
+            // verbosity call is local and bounded, and must land before the
+            // state query below so that query cannot race it.
+            let _ = tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                tdlib_rs::functions::set_log_verbosity_level(1, id),
+            )
+            .await;
+            if let Ok(Ok(state)) = tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                tdlib_rs::functions::get_authorization_state(id),
+            )
+            .await
+            {
+                synthesized = Some(Update::AuthorizationState(
+                    tdlib_rs::types::UpdateAuthorizationState {
+                        authorization_state: state,
+                    },
+                ));
+            }
+            // On timeout/error, fall through to the update stream as before.
         }
         enum AuthWait {
             Update(Box<Result<Update, tokio::sync::broadcast::error::RecvError>>),
             Request(Result<anyhow::Result<()>, tokio::sync::oneshot::error::RecvError>),
         }
         loop {
-            let update = if let Some(mut request) = self.pending.take() {
+            let update = if let Some(update) = synthesized.take() {
+                update
+            } else if let Some(mut request) = self.pending.take() {
                 // Race the auth request answer against the next state update:
                 // a fast rejection (wrong code, FLOOD_WAIT) fails immediately
                 // instead of after the caller's timeout, while an accepted
@@ -160,9 +184,16 @@ impl TdSession {
             let step = AuthStep::from_state(&update.authorization_state);
             // AuthStep carries no secrets (Other is a variant name only).
             tracing::debug!(step = ?step, "TDLib authorization state");
-            if step == AuthStep::Parameters {
+            // The synthesized current state may duplicate an update already
+            // queued for this subscription; an unchanged step is not a next
+            // step, so skip it instead of returning it twice.
+            if self.step_reported && step == self.step {
+                continue;
+            }
+            if step == AuthStep::Parameters && !self.configured {
                 // TDLib does not answer addProxy before its parameters are set.
                 self.client.configure(&self.parameters).await?;
+                self.configured = true;
             }
             if !self.proxy_applied {
                 let socks = self.proxy.clone();
@@ -217,6 +248,7 @@ impl TdSession {
                 }
             }
             self.step = step.clone();
+            self.step_reported = true;
             if step == AuthStep::Closed {
                 // TDLib has closed this client; the next connect needs a new one.
                 TdClient::reset_shared().await;
