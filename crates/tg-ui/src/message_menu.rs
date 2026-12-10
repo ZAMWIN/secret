@@ -163,6 +163,7 @@ mod tests {
             edited: false,
             reactions: Vec::new(),
             random_id: 0,
+            views: 0,
         };
         assert!(matches(
             Some(ContextTarget::Message { chat: 9, id: 7 }),

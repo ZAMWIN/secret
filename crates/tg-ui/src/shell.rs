@@ -273,6 +273,7 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             let chat_changed = match &delta {
                 Delta::Messages { chat_id, .. } => Some(*chat_id) == selected,
                 Delta::MessageUpsert(message) => Some(message.chat_id) == selected,
+                Delta::Reactions { chat_id, .. } => Some(*chat_id) == selected,
                 Delta::AvatarReady { .. } => true,
                 Delta::MessagesRemoved { scope, ids } => {
                     selected.is_some_and(|chat| scope.matches(chat))
@@ -367,7 +368,9 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
                 }
                 app.state.apply(Delta::Draft(String::new()));
                 app.state.apply(Delta::Reply(None));
-                return save_draft(app);
+                // Your own send always lands at the bottom, even when the
+                // feed was scrolled up into history.
+                return Task::batch([save_draft(app), feed::latest()]);
             }
             if let UserAction::InsertEmoji(emoji) = action {
                 let mut draft = app.state.draft.clone();
@@ -699,6 +702,11 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             avatar_targets,
             at_top,
         } => {
+            // One scrollable serves every chat; a queued event captured for
+            // the previously open chat must not act on the current one.
+            if app.state.selected != Some(chat) {
+                return Task::none();
+            }
             if !message_ids.is_empty() {
                 send(app, UserAction::RequestMedia { chat, message_ids });
             }
@@ -1784,6 +1792,7 @@ mod tests {
         let mut app = App::default();
         let (actions, mut rx) = mpsc::unbounded_channel();
         app.actions = Some(Arc::new(actions));
+        app.state.selected = Some(10);
         app.state.messages.insert(
             10,
             vec![tg_app::model::Message {
@@ -1803,6 +1812,7 @@ mod tests {
                 media_path: None,
                 edited: false,
                 random_id: 0,
+                views: 0,
                 reactions: Vec::new(),
             }],
         );
@@ -1819,6 +1829,50 @@ mod tests {
         );
         let _ = update(&mut app, scroll);
         assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_stale_feed_scroll_for_another_chat_is_ignored() {
+        let mut app = App::default();
+        let (actions, mut rx) = mpsc::unbounded_channel();
+        app.actions = Some(Arc::new(actions));
+        app.state.selected = Some(10);
+        app.state.messages.insert(
+            11,
+            vec![tg_app::model::Message {
+                id: 3,
+                chat_id: 11,
+                sender_id: 2,
+                sender_name: "Ada".into(),
+                sender_color: 0,
+                text: "old".into(),
+                rich_text: None,
+                date: 1,
+                outgoing: false,
+                state: tg_app::model::SendState::Sent,
+                reply: None,
+                media: None,
+                media_dimensions: None,
+                media_path: None,
+                edited: false,
+                random_id: 0,
+                views: 0,
+                reactions: Vec::new(),
+            }],
+        );
+
+        let _ = update(
+            &mut app,
+            Message::FeedScrolled {
+                chat: Some(11),
+                message_ids: vec![3],
+                avatar_targets: Vec::new(),
+                at_top: true,
+            },
+        );
+
+        assert!(rx.try_recv().is_err());
+        assert_eq!(app.older_request, None);
     }
 
     #[test]
@@ -1956,6 +2010,7 @@ mod tests {
                 media_path: Some("preview.png".into()),
                 edited: false,
                 random_id: 0,
+                views: 0,
                 reactions: Vec::new(),
             }],
         );

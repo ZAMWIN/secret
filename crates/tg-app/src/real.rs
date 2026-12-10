@@ -465,6 +465,7 @@ fn map_message(info: CoreMessage, chat: ChatId, self_id: Option<PeerId>) -> Mess
         media_path: info.media_path,
         edited: info.edited,
         reactions: info.reactions.into_iter().map(Reaction::from).collect(),
+        views: 0,
         random_id: info.random_id,
     }
 }
@@ -1120,6 +1121,7 @@ mod tests {
             edited: false,
             reactions: Vec::new(),
             random_id: 0,
+            views: 0,
         }
     }
 

@@ -1190,6 +1190,10 @@ pub fn map_message(message: &TdMessage) -> Message {
             .and_then(|info| info.reactions.as_ref())
             .map(map_reactions)
             .unwrap_or_default(),
+        views: message
+            .interaction_info
+            .as_ref()
+            .map_or(0, |info| i64::from(info.view_count)),
         random_id: 0,
     }
 }

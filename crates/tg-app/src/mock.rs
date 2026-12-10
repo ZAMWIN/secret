@@ -207,6 +207,7 @@ impl MockTg {
                 media_path: None,
                 edited: false,
                 random_id: 0,
+                views: 0,
                 reactions: Vec::new(),
             });
             id
@@ -245,6 +246,7 @@ impl MockTg {
                 media_path: None,
                 edited: false,
                 random_id: 0,
+                views: 0,
                 reactions: Vec::new(),
             })
     }
@@ -391,6 +393,7 @@ fn fixture_history(chat_id: ChatId) -> Vec<Message> {
             media_path: None,
             edited: false,
             random_id: 0,
+            views: 0,
             reactions: Vec::new(),
         })
         .collect()
@@ -603,6 +606,7 @@ impl TgClient for MockTg {
             media_path: None,
             edited: false,
             random_id: 0,
+            views: 0,
             reactions: Vec::new(),
         };
         {
@@ -907,6 +911,7 @@ mod tests {
             media_dimensions: None,
             media_path: None,
             edited: false,
+            views: 0,
             random_id: 77,
             reactions: Vec::new(),
         };

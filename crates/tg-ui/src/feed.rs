@@ -141,6 +141,38 @@ fn is_media_placeholder(kind: Option<MediaKind>, text: &str) -> bool {
     kind.is_some() && matches!(text, "[Media]" | "[Sticker]")
 }
 
+/// Compact view counter like tdesktop's: `999`, `1K`, `69K`, `1.2M`.
+fn compact_count(views: i64) -> String {
+    if views < 1_000 {
+        return views.to_string();
+    }
+    if views < 1_000_000 {
+        return compact_scaled(views, 1_000, "K");
+    }
+    compact_scaled(views, 1_000_000, "M")
+}
+
+fn compact_scaled(views: i64, divisor: i64, suffix: &str) -> String {
+    let whole = views / divisor;
+    let tenth = (views % divisor) * 10 / divisor;
+    if tenth == 0 {
+        format!("{whole}{suffix}")
+    } else {
+        format!("{whole}.{tenth}{suffix}")
+    }
+}
+
+/// Convert Iced's bottom-anchored relative offset (0 = newest/bottom,
+/// 1 = oldest/top) into the top-origin progress the feed logic expects.
+/// Non-finite reports (empty extent) read as the bottom, never the top.
+fn from_top_progress(relative_y: f32) -> f32 {
+    if relative_y.is_finite() {
+        (1.0 - relative_y).clamp(0.0, 1.0)
+    } else {
+        1.0
+    }
+}
+
 /// Delivery mark shown after the bubble clock for outgoing messages.
 fn send_mark(state: SendState) -> &'static str {
     match state {
@@ -215,8 +247,10 @@ pub fn view(
         .width(Fill)
         .height(Fill)
         .on_scroll(move |viewport| {
-            let progress = viewport.relative_offset().y;
-            let at_top = !progress.is_finite() || progress <= 0.02;
+            // The scrollable is bottom-anchored: relative_offset 0 is the
+            // newest message, 1 is the oldest. Convert once, up top.
+            let progress = from_top_progress(viewport.relative_offset().y);
+            let at_top = progress <= 0.02;
             UiMessage::FeedScrolled {
                 chat: selected,
                 message_ids: visible_media_requests(
@@ -269,7 +303,14 @@ fn build_rows(messages: &[Message], options: FeedOptions) -> Element<'static, Ui
         let grouped = index > 0 && same_group(index - 1, index);
         let group_last = index + 1 == messages.len() || !same_group(index, index + 1);
         let clock = times[index]
-            .map(|time| time.format("%H:%M").to_string())
+            .map(|time| {
+                if chat_kind == Some(ChatKind::Channel) {
+                    // Channel posts carry the full date in their footer.
+                    time.format("%b %-d at %H:%M").to_string()
+                } else {
+                    time.format("%H:%M").to_string()
+                }
+            })
             .unwrap_or_default();
         let text_width = cached_bubble_width(message, chat_width, scale);
         let sender_width = if !grouped && !message.outgoing {
@@ -601,6 +642,13 @@ fn bubble(
     if message.edited {
         footer = footer.push(text("edited").size(10).color(tokens.muted));
     }
+    if message.views > 0 {
+        footer = footer.push(
+            text(format!("👁 {}", compact_count(message.views)))
+                .size(11)
+                .color(tokens.muted),
+        );
+    }
     footer = footer.push(text(clock).size(11).color(tokens.muted));
     if message.outgoing {
         footer = footer.push(text(send_mark(message.state)).size(11).color(tokens.link));
@@ -763,6 +811,7 @@ mod tests {
             media_path: None,
             edited: false,
             random_id: 0,
+            views: 0,
             reactions: Vec::new(),
         }
     }
@@ -843,6 +892,28 @@ mod tests {
             "photo caption"
         ));
         assert!(!is_media_placeholder(None, "[Media]"));
+    }
+
+    #[test]
+    fn bottom_anchored_offset_converts_to_top_progress() {
+        // Iced reports 0 at the newest message and 1 at the oldest.
+        assert_eq!(from_top_progress(0.0), 1.0);
+        assert_eq!(from_top_progress(1.0), 0.0);
+        assert_eq!(from_top_progress(0.25), 0.75);
+        // Empty/degenerate extents must never read as the top.
+        assert_eq!(from_top_progress(f32::NAN), 1.0);
+        assert_eq!(from_top_progress(f32::INFINITY), 1.0);
+    }
+
+    #[test]
+    fn view_counts_use_compact_tdesktop_notation() {
+        assert_eq!(compact_count(0), "0");
+        assert_eq!(compact_count(999), "999");
+        assert_eq!(compact_count(1_000), "1K");
+        assert_eq!(compact_count(69_000), "69K");
+        assert_eq!(compact_count(1_234), "1.2K");
+        assert_eq!(compact_count(1_000_000), "1M");
+        assert_eq!(compact_count(2_540_000), "2.5M");
     }
 
     #[test]

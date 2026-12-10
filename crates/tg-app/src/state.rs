@@ -504,6 +504,7 @@ mod tests {
             media_path: None,
             edited: false,
             reactions: Vec::new(),
+            views: 0,
             random_id,
         }
     }

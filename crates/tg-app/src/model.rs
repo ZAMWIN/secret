@@ -248,6 +248,8 @@ pub struct Message {
     pub media_path: Option<PathBuf>,
     pub edited: bool,
     pub reactions: Vec<Reaction>,
+    /// Channel-post view count; 0 means unknown/not shown.
+    pub views: i64,
     pub random_id: i64,
 }
 
@@ -424,6 +426,7 @@ mod tests {
             edited: false,
             reactions: Vec::new(),
             random_id: 0,
+            views: 0,
         };
         let quote = Reply::from_message(&target);
 
