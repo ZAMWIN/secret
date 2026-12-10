@@ -1,7 +1,7 @@
 # FIX-PASS 3 — «Живые данные: убираем не-оригинал»
 
 Дата: 2026-11-30. База: HEAD 41b1b94 (Iced-фаза, 142 offline-теста, гейты зелёные).
-Режим агента: `TG_READ_ONLY=1` — живые мутации только владельцем (MANUAL_TESTS.md 41–57).
+Режим агента: `TG_READ_ONLY=1` — живые мутации только владельцем (`../MANUAL_TESTS.md` 41–57).
 
 ## 0. Контекст и источники дефектов
 
@@ -13,7 +13,7 @@
 2. Лог владельца: стартовая лавина `-404`, шум hickory_resolver, лавина
    `iced_winit: More than 3 consecutive RedrawRequested events produced
    layout invalidation` во время скролла.
-3. Расхождения PROGRESS.md с живым поведением (сайдбар заявлен 68 px +
+3. Расхождения `../PROGRESS.md` с живым поведением (сайдбар заявлен 68 px +
    ellipsis, на живых данных — переносы имён).
 
 ## 1. Реестр
@@ -199,11 +199,11 @@ RedrawRequested` за 60 с скролла на 10k fixture И на живом �
 ## 11. Процесс
 
 - Этапами FP3-1 → … → FP3-9, каждый: код → гейты (fmt, strict clippy,
-  `cargo test --all`, gitleaks staged) → коммит → запись в PROGRESS.md.
+  `cargo test --all`, gitleaks staged) → коммит → запись в `../PROGRESS.md`.
 - Расхождения с доками — в DECISIONS.md, необратимые выборы — ADR.
 - `TG_READ_ONLY=1` по умолчанию для любого запуска с реальной сессией;
-  мутации — только пункты MANUAL_TESTS.md владельцем.
-- Новые пункты в MANUAL_TESTS.md: FP3-1 (стороны/имена/цвет на живом), FP3-2
+  мутации — только пункты `../MANUAL_TESTS.md` владельцем.
+- Новые пункты в `../MANUAL_TESTS.md`: FP3-1 (стороны/имена/цвет на живом), FP3-2
   (фото/стикер), FP3-3 (аватарки), FP3-5 (папки vs оригинал), FP3-7 (старт
   без -404-лавины), FP3-9 (60 с скролла без warn). Для каждого —
   «как проверить» и ожидаемый результат.
@@ -214,7 +214,7 @@ RedrawRequested` за 60 с скролла на 10k fixture И на живом �
 2. Ручной смоук владельца: FP3-1, 2, 3, 5, 7, 9 подтверждены на живом аккаунте.
 3. Лог чистый: нет -404-лавин, нет hickory-шума, нет RedrawRequested-лавин.
 4. `--mem-report` в бюджетах S12 (loaded ≤36.77 МиБ fixture, worst scroll ≤50 мс).
-5. PROGRESS.md / FEATURES.md / ROADMAP.md / FINAL_REPORT.md актуальны;
+5. `../PROGRESS.md` / `../FEATURES.md` / `../ROADMAP.md` / `../FINAL_REPORT.md` актуальны;
    открытые вопросы (цифры mem-report на реальных данных, Personal в
    оригинале) закрыты владельцем или явно помечены Manual-pending.
 

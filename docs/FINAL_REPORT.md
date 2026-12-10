@@ -8,8 +8,8 @@ stream and the SOCKS5→obfuscated2→tg-ws-proxy bridge. The frozen Slint tree 
 kept on branch `slint-version` at tag `slint-final`.
 
 Stage evidence and commit hashes live in [PROGRESS.md](PROGRESS.md);
-trade-offs live in [DECISIONS.md](docs/decisions/DECISIONS.md) and
-`docs/adr/`. Automated coverage is recorded in [FEATURES.md](docs/FEATURES.md);
+trade-offs live in [DECISIONS.md](decisions/DECISIONS.md) and
+`adr/`. Automated coverage is recorded in [FEATURES.md](FEATURES.md);
 the owner's live verification is in [MANUAL_TESTS.md](MANUAL_TESTS.md).
 
 ## Architecture delivered

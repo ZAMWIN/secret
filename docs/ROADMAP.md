@@ -1,21 +1,21 @@
 # Roadmap
 
-The product MVP scope and its release gates are defined in [MVP.md](MVP.md).
-Phase A is not MVP-accepted until the owner's live acceptance and release
-handoff gates pass.
+The single source of truth for readiness is [MVP.md](MVP.md): named releases
+v0.1 (daily driver), v0.2 (media) and v0.3 and later, with their gates. This
+file records slice history and item sources. Work is ordered by
+[BACKLOG.md](BACKLOG.md), not by this file.
 
-## Owner decision (2026-12-05)
+## Protocol decision (2026-12-08)
 
-MVP now means the full working feature set of Telegram Desktop, ported
-faithfully into the Iced client, not the stability-only milestone described in
-[MVP.md](MVP.md). Phase B below is therefore part of the MVP target; Phase C
-items (multi-account, secret chats, calls) are tracked but stay behind
-daily-use features. The interface stays English-only for now.
+The owner chose TDLib as the protocol layer (ADR 0009), reached from Rust
+through `tdlib-rs` in `crates/td-core`. grammers stays behind a switch until the
+TDLib adapter reaches parity, then it is retired. The interface stays
+English-only for now.
 
-Live checks are done by the owner by running the client. Automated gates remain
-`cargo fmt --all -- --check`, strict Clippy, `cargo test --all` and rustdoc;
-results of manual runs are recorded in [PROGRESS.md](PROGRESS.md) instead of a
-separate checklist.
+Live checks are done by the owner by running the client. Results and the
+`Manual-pending` lines are recorded in [PROGRESS.md](PROGRESS.md), not in a
+separate checklist. Automated gates remain
+`cargo fmt --all -- --check`, strict Clippy, `cargo test --all` and rustdoc.
 
 ## Phase A — native Iced client (current)
 

@@ -18,18 +18,20 @@ Application state, user actions, worker, client boundary, persistence, and mock 
 - `src/search.rs`
 - `src/startup.rs`
 - `src/state.rs`
+- `src/td_live.rs`
+- `src/td_real.rs`
 - `src/text.rs`
 - `src/worker.rs`
 
 ## Where new code goes
 - User intents and protocol boundary: `src/action.rs` and `src/client.rs`.
 - State transitions and emitted snapshots: `src/worker.rs`, `src/state.rs`, and `src/delta.rs`.
-- Real/mock adapters: `src/real.rs` and `src/mock.rs`.
+- Real/mock adapters: `src/real.rs`, `src/td_real.rs`, `src/td_live.rs` and `src/mock.rs`.
 - Persistence and configuration: `src/persist.rs` and `src/layout_config.rs`.
 
 ## Invariants
 - `Worker` is the only writer of canonical `State`; it emits `Delta` snapshots ([../../AGENTS.md](../../AGENTS.md), Architecture).
-- Actions are prioritized over live events; do not hold locks across awaits ([../../ARCHITECTURE.md](../../ARCHITECTURE.md), Desktop data flow).
+- Actions are prioritized over live events; do not hold locks across awaits ([../../docs/ARCHITECTURE.md](../../docs/ARCHITECTURE.md), Desktop data flow).
 - Exercise app workflows with `MockTg`; automated checks do not use live accounts ([../../AGENTS.md](../../AGENTS.md), Architecture and Verification and security).
 
 ## Leave alone

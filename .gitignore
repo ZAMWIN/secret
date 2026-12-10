@@ -1,8 +1,25 @@
 /target
+target/
 .env
 .env.*
 !.env.example
 *.session
 *.session-journal
+*.sqlite
+session*
+perf_runs/
+*.patch
+*.log
 .tg-rs/
 /reference/
+# Local Obsidian view of git history (tools/generate-commits.ps1).
+docs/history/commits/
+docs/history/days/
+docs/history/months/
+docs/history/years/
+docs/COMMITS.md
+# Local Obsidian workspace state, not project data.
+.obsidian/workspace.json
+.obsidian/appearance.json
+.obsidian/core-plugins.json
+/*.canvas

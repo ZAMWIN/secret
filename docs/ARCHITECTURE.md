@@ -6,11 +6,16 @@
 | --- | --- |
 | `crates/layout-core` | Pure wrapping, bubble geometry and dialog/bubble date labels. No dependencies. |
 | `crates/tg-core` | grammers adapter, `SqliteSession`, update stream, proxy bridge, pure text/date helpers. |
+| `crates/td-core` | TDLib adapter: the `tdjson` client and its update fan-out (ADR 0009). |
 | `crates/tg-app` | `UserAction`, `Delta`, `State`, `TgClient`, `MockTg`, single-writer `Worker`, persistence. |
 | `crates/tg-ui` | Iced shell: theme tokens, rail, sidebar, chat feed, composer, subscription bridge. |
 | root `tg-rs` | Thin binary wrapper around `tg_ui::shell::run()`; Slint legacy removed at S12. |
 
 ## Desktop data flow
+
+During the TDLib migration, `crates/td-core` owns the protocol connection
+(ADR 0009) while `crates/tg-core` remains behind a switch until the adapter
+reaches parity.
 
 1. An Iced view emits a `UserAction` into an unbounded Tokio channel. The
    `Subscription::run` bridge forwards it to the worker (ADR 0005).
@@ -35,4 +40,14 @@
   dialogs; the disk media cache is bounded to 200 MiB including in-flight
   reservations. Decoded images are bounded by size class and row caps.
 - Automated tests use fixtures or the in-process mock only. Live account
-  checks are Manual-pending in `MANUAL_TESTS.md`.
+  checks are Manual-pending in [MANUAL_TESTS.md](MANUAL_TESTS.md).
+
+## Unsafe code
+
+The workspace's unsafe blocks are Windows-gated and currently live in
+[`links.rs`](../crates/tg-ui/src/links.rs),
+[`mem.rs`](../crates/tg-ui/src/mem.rs), and
+[`taskbar.rs`](../crates/tg-ui/src/taskbar.rs). Every unsafe block needs a
+`// SAFETY:` comment explaining why the call's requirements are met.
+
+OWNER DECISION: Consolidate these calls into a single `windows` module later?

@@ -24,7 +24,7 @@ network, no session file and no credentials. It is the only automated smoke
 mode; the real account is never contacted by tests.
 
 `cargo run -- --mem-report` runs the offline workload and prints startup,
-working-set and scroll timings. See [FINAL_REPORT.md](FINAL_REPORT.md).
+working-set and scroll timings. See [FINAL_REPORT.md](docs/FINAL_REPORT.md).
 
 ## Proxy (tg-ws-proxy)
 

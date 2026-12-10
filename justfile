@@ -6,3 +6,7 @@ test:   cargo test --all
 fmt:    cargo fmt --all
 clippy: cargo clippy --all-targets --all-features -- -D warnings
 check:  fmt clippy test
+docs-check:
+    powershell -NoProfile -ExecutionPolicy Bypass -File tools/check-doc-links.ps1
+commits:
+    powershell -NoProfile -ExecutionPolicy Bypass -File tools/generate-commits.ps1

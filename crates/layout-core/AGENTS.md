@@ -16,7 +16,7 @@ Pure text wrapping, bubble geometry, and date labels; no dependencies.
 - Re-export crate-facing functions from `src/lib.rs`.
 
 ## Invariants
-- Keep this crate dependency-free and pure ([../../ARCHITECTURE.md](../../ARCHITECTURE.md), Workspace).
+- Keep this crate dependency-free and pure ([../../docs/ARCHITECTURE.md](../../docs/ARCHITECTURE.md), Workspace).
 - Layout behavior is covered by regression tests ([../../docs/MVP.md](../../docs/MVP.md), Release gates).
 
 ## Leave alone

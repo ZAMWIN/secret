@@ -44,7 +44,7 @@ Grammers protocol adapter, session, update stream, downloads, text helpers, and 
 - Performance timing seam: `src/perf.rs`.
 
 ## Invariants
-- Protocol/session/update responsibilities stay in this crate; UI types do not ([../../ARCHITECTURE.md](../../ARCHITECTURE.md), Workspace and Desktop data flow).
+- Protocol/session/update responsibilities stay in this crate; UI types do not ([../../docs/ARCHITECTURE.md](../../docs/ARCHITECTURE.md), Workspace and Desktop data flow).
 - Keep `SqliteSession`, SRP, `stream_updates`, pts/qts/seq persistence, and `FLOOD_WAIT` behavior ([../../AGENTS.md](../../AGENTS.md), Architecture and Verification and security).
 - Preserve bounded history/media behavior and never use live Telegram in automated tests ([../../docs/MVP.md](../../docs/MVP.md), Release gates and resource budgets).
 
