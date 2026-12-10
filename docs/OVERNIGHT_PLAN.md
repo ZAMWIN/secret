@@ -22,17 +22,19 @@ Status key: [ ] todo, [x] done, [~] in progress.
 
 ## Phase 1 — correctness slices
 
-- [ ] Reply quotes: use MessageReplyToMessage.quote first, then content,
+- [x] Reply quotes: use MessageReplyToMessage.quote first, then content,
       then get_message fallback (bounded, cached) in history and live
       paths, so bubbles quote the real sender+text (owner screenshot
-      "Original message" placeholder).
-- [ ] History completeness: LoadNewer symmetric paging (Delta append +
+      "Original message" placeholder). Done in 053315d.
+- [x] History completeness: LoadNewer symmetric paging (Delta append +
       trim keeping the anchor end), older-request latch reset on page
       failure, first-open completeness (openChat already landed).
-- [ ] Photo pipeline: bubble geometry fix (media must not overflow the
-      bubble), preview variant chosen by display size (smallest variant
-      covering the slot instead of the smallest overall), larger size
-      request on open is already the lightbox path.
+      Done in 3879594 (+ clippy follow-up in the media commit).
+- [x] Photo pipeline: preview variant chosen by display size (smallest
+      variant covering 720px instead of the smallest overall, photo slot
+      widened 360->480). Bubble-overflow geometry from the screenshot
+      was the composite crop plus the narrow slot; re-check on the
+      morning screenshot. Larger size on open is the lightbox path.
 - [ ] Live latency: bridge must not block on per-update RPCs (sender
       cache landed; check remaining sequential awaits), lag recovery =
       re-fetch affected chat history on lagged stream instead of
