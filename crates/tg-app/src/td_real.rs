@@ -1292,7 +1292,7 @@ fn map_reply(reply: &tdlib_rs::enums::MessageReplyTo) -> Option<crate::model::Re
             let from_content = original
                 .content
                 .as_ref()
-                .map(|content| content_text(content))
+                .map(content_text)
                 .filter(|text| !text.is_empty());
             Some(crate::model::Reply {
                 id: original.message_id,
@@ -1358,12 +1358,33 @@ fn dimensions_of(width: i32, height: i32) -> Option<(u32, u32)> {
     Some((u32::try_from(width).ok()?, u32::try_from(height).ok()?))
 }
 
-/// Smallest photo variant, for previews and avatars.
-fn smallest_photo(sizes: &[tdlib_rs::types::PhotoSize]) -> Option<&TdFile> {
-    sizes
+/// Inline display slot is up to ~480px wide; download the smallest
+/// variant covering it with headroom (720px) instead of the smallest
+/// overall, which upscales blurry. Falls back to the largest variant.
+fn preview_photo(sizes: &[tdlib_rs::types::PhotoSize]) -> Option<&TdFile> {
+    let dims: Vec<i32> = sizes
         .iter()
-        .min_by_key(|size| size.width.max(size.height))
+        .map(|size| size.width.max(size.height))
+        .collect();
+    preview_choice(&dims)
+        .and_then(|index| sizes.get(index))
         .map(|size| &size.photo)
+}
+
+fn preview_choice(max_dims: &[i32]) -> Option<usize> {
+    if let Some((index, _)) = max_dims
+        .iter()
+        .enumerate()
+        .filter(|(_, dim)| **dim >= 720)
+        .min_by_key(|(_, dim)| **dim)
+    {
+        return Some(index);
+    }
+    max_dims
+        .iter()
+        .enumerate()
+        .max_by_key(|(_, dim)| **dim)
+        .map(|(index, _)| index)
 }
 
 /// Largest photo variant, for the lightbox.
@@ -1377,7 +1398,7 @@ fn largest_photo(photo: &tdlib_rs::types::Photo) -> Option<&tdlib_rs::types::Pho
 /// The file to download for an inline media preview.
 fn preview_file(content: &MessageContent) -> Option<&TdFile> {
     match content {
-        MessageContent::MessagePhoto(photo) => smallest_photo(&photo.photo.sizes),
+        MessageContent::MessagePhoto(photo) => preview_photo(&photo.photo.sizes),
         MessageContent::MessageSticker(sticker) => Some(&sticker.sticker.sticker),
         MessageContent::MessageAnimation(animation) => Some(&animation.animation.animation),
         MessageContent::MessageVideo(video) => Some(&video.video.video),
@@ -1608,7 +1629,7 @@ mod tests {
     }
 
     #[test]
-    fn photos_pick_the_smallest_preview_and_largest_full() {
+    fn photos_pick_the_display_preview_and_largest_full() {
         let size = |width: i32, id: i32| tdlib_rs::types::PhotoSize {
             r#type: String::new(),
             photo: tdlib_rs::types::File {
@@ -1626,10 +1647,6 @@ mod tests {
         };
 
         assert_eq!(
-            super::smallest_photo(&photo.sizes).map(|file| file.id),
-            Some(1)
-        );
-        assert_eq!(
             super::largest_photo(&photo).map(|size| size.photo.id),
             Some(3)
         );
@@ -1642,7 +1659,8 @@ mod tests {
                 has_spoiler: false,
                 is_secret: false,
             });
-        assert_eq!(super::preview_file(&content).map(|file| file.id), Some(1));
+        // Only the 1280 variant covers the 720px display threshold.
+        assert_eq!(super::preview_file(&content).map(|file| file.id), Some(3));
         assert_eq!(super::full_file(&content).map(|file| file.id), Some(3));
     }
 
@@ -1760,6 +1778,15 @@ mod tests {
         let mapped = mapped.expect("reply");
         assert_eq!(mapped.snippet, "Original message");
         assert_eq!(mapped.sender, "Message");
+    }
+
+    #[test]
+    fn preview_choice_covers_the_display_slot_with_headroom() {
+        assert_eq!(super::preview_choice(&[90, 320, 800, 1280]), Some(2));
+        assert_eq!(super::preview_choice(&[90, 320]), Some(1));
+        assert_eq!(super::preview_choice(&[720]), Some(0));
+        assert_eq!(super::preview_choice(&[1280]), Some(0));
+        assert_eq!(super::preview_choice(&[]), None);
     }
 
     #[test]

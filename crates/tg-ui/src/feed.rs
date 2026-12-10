@@ -714,6 +714,7 @@ fn avatar_widget(
 fn media_size(kind: MediaKind, dimensions: Option<(u32, u32)>, available_width: u32) -> (u32, u32) {
     let max_width = match kind {
         MediaKind::Sticker => 220,
+        MediaKind::Photo => 480,
         _ => 360,
     }
     .min(available_width.max(120));
@@ -860,7 +861,7 @@ mod tests {
     fn media_preview_fits_the_feed_without_changing_aspect_ratio() {
         assert_eq!(
             media_size(MediaKind::Photo, Some((1_600, 900)), 700),
-            (360, 203)
+            (480, 270)
         );
         assert_eq!(
             media_size(MediaKind::Sticker, Some((512, 512)), 700),

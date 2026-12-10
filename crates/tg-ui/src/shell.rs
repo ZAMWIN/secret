@@ -880,7 +880,7 @@ fn request_newer(app: &mut App, chat: i64) {
         .state
         .messages
         .get(&chat)
-        .and_then(|feed| feed.iter().filter(|row| row.id > 0).last())
+        .and_then(|feed| feed.iter().rfind(|row| row.id > 0))
         .map(|message| message.id)
     else {
         return;

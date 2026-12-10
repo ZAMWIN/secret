@@ -674,7 +674,7 @@ impl<C: TgClient> Worker<C> {
             .state
             .messages
             .get(&chat)
-            .and_then(|feed| feed.iter().filter(|row| row.id > 0).last())
+            .and_then(|feed| feed.iter().rfind(|row| row.id > 0))
             .map(|row| row.id);
         let Some(newest) = newest else {
             return;
