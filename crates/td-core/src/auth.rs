@@ -33,7 +33,15 @@ impl AuthStep {
             AuthorizationState::LoggingOut
             | AuthorizationState::Closing
             | AuthorizationState::Closed => Self::Closed,
-            other => Self::Other(format!("{other:?}")),
+            AuthorizationState::WaitRegistration(_) => Self::Other("WaitRegistration".into()),
+            AuthorizationState::WaitEmailAddress(_) => Self::Other("WaitEmailAddress".into()),
+            AuthorizationState::WaitEmailCode(_) => Self::Other("WaitEmailCode".into()),
+            AuthorizationState::WaitOtherDeviceConfirmation(_) => {
+                Self::Other("WaitOtherDeviceConfirmation".into())
+            }
+            // Never Debug-format the payload: some states carry secrets
+            // (the QR login link embeds a token) that `Other` surfaces in UI.
+            _ => Self::Other("Other".into()),
         }
     }
 }
@@ -65,6 +73,12 @@ mod tests {
                 link: "tg://login?token=abc".into(),
             },
         );
-        assert!(matches!(AuthStep::from_state(&qr), AuthStep::Other(_)));
+        let step = AuthStep::from_state(&qr);
+        assert_eq!(step, AuthStep::Other("WaitOtherDeviceConfirmation".into()));
+        let AuthStep::Other(text) = &step else {
+            panic!("expected Other");
+        };
+        assert!(!text.contains("token"));
+        assert!(!text.contains("abc"));
     }
 }
