@@ -1940,11 +1940,13 @@ mod tests {
             })
             .await;
         worker.handle(UserAction::SelectChat(11)).await;
+        // Fixture ids restart per chat; pick a different one so the global
+        // editing id cannot alias the message being edited in chat 10.
         let own11 = worker
             .state
             .open_messages()
             .iter()
-            .find(|row| row.outgoing && row.id > 0)
+            .find(|row| row.outgoing && row.id > 0 && row.id != own10)
             .expect("own row in chat 11")
             .id;
         worker
