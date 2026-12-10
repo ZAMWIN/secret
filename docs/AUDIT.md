@@ -2,6 +2,35 @@
 
 Scope: the `tg-rs` workspace on `chore/tidy` at `a89475c`, against the root and crate [AGENTS.md](../AGENTS.md) rules. The app and UI are internal desktop code; `layout-core` and `tg-core` are library boundaries. Rust 2021, declared MSRV 1.88; this pass used the installed Windows toolchain. See [CLEANUP_REPORT.md](CLEANUP_REPORT.md) for command results. Findings are follow-up cards.
 
+## Resolutions (owner-confirmed re-audit, 2026-12-10)
+
+Re-checked against `680b434` plus the fix commits that followed. Closed
+findings below are historical evidence; the cards in [BACKLOG.md](BACKLOG.md)
+carry the current status.
+
+- **A01 closed** — fixed in `6b0c74d`: `ReadQueue` tracks the in-flight id
+  per chat and ignores lower/equal targets (`crates/tg-app/src/reads.rs`),
+  with lower/equal/coalesce regression tests.
+- **A03 closed** — fixed in `0b5f736`: a confirmed edit targets the captured
+  chat/feed instead of silently returning after a chat switch.
+- **A04 closed** — `Preferences`/`WindowGeometry`/`DraftsFile` carry a schema
+  version and struct-level serde defaults, legacy shapes load, unreadable
+  files are preserved as `.invalid` (`crates/tg-app/src/persist.rs`), with
+  tests for each shape.
+- **A06 closed** — reply/forward/typing/retry/dismiss intents are all
+  chat-qualified at production and validated against the captured chat.
+- **A09 closed** — the startup banner only prints a parsed host:port or
+  `invalid`, never the raw `TG_MT_PROXY_ADDR` value, with redaction tests.
+- **A02 partial (open, risky)** — reads go through `ReadQueue` + spawned task
+  and a failed read restores the badge, but `ChatRead` is still emitted
+  before server confirmation and a failed target is not retried.
+- **A07 partial (open, risky)** — grammers 406 suppression and the worker
+  bypasses (`login_step`, bootstrap, full-photo) are fixed (`0b5f736`);
+  TDLib errors still lose their typed code at the adapter boundary, and the
+  shell connect-error path is unchecked.
+- **A08 partial (open, risky)** — direct path-logging vectors are closed;
+  error chains still reach UI/stderr unsanitized at the boundary.
+
 ## Findings
 
 | ID | Severity | File:line | Evidence | Verified by | Process level | Proposed card |

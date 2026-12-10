@@ -17,31 +17,31 @@ reviews the diff after the tests).
 
 ## Audit findings — owner-ordered High group
 
-1. **A01 — read cursor can move backwards** — risky — Code fixed in commit
-   `6b0c74d` (`ReadQueue::in_flight` is now a `HashMap<ChatId, MsgId>` and
-   `push` ignores lower/equal targets). The original regression test was not
-   changed; a new equal-target test was added. [AUDIT.md](AUDIT.md) still lists
-   it as High/open, so the gate stays closed until the owner updates it.
+1. **A01 — read cursor can move backwards** — risky — **Closed 2026-12-10
+   (owner re-audit).** Fixed in `6b0c74d`; see resolutions in
+   [AUDIT.md](AUDIT.md).
 2. **A02 — read errors discarded; badge clears without server receipt** — risky —
-   Open. Reads from the open chat and live messages now go through
-   `ReadQueue` + a spawned task, but `spawn_read` still drops the RPC result and
-   `Delta::ChatRead` is still emitted locally before confirmation.
-3. **A04 — persisted JSON has no version or struct defaults** — normal — Open.
-   Drafts and preferences are still written by the atomic writer but a parse
-   error silently falls back to defaults.
-4. **A06 — intents can target the wrong chat** — normal — Open. `MarkRead` is
-   chat-qualified now, but reply/retry/dismiss still carry only a message id,
-   typing resolves the current selection, and forward still takes its source
-   from the selected chat. AUDIT.md classifies A06 as Medium; the owner listed
-   it in the High-first group, so its position here is unchanged.
-5. **A07 — RPC 406 shown to the user** — risky — Open. No typed 406 suppression
-   at the adapter boundary; the live delivery was never exercised.
+   Partially fixed. Reads go through `ReadQueue` + a spawned task, the RPC
+   result is kept, and a failed read restores the unread badge. Still open:
+   `Delta::ChatRead` is emitted before server confirmation and a failed
+   target is not retried.
+3. **A04 — persisted JSON has no version or struct defaults** — normal —
+   **Closed 2026-12-10 (owner re-audit).** Versioned files with struct-level
+   defaults, legacy-shape loading and `.invalid` preservation in
+   `crates/tg-app/src/persist.rs`, with tests.
+4. **A06 — intents can target the wrong chat** — normal — **Closed
+   2026-12-10 (owner re-audit).** All intents are chat-qualified at
+   production and validated against the captured chat.
+5. **A07 — RPC 406 shown to the user** — risky — Partially fixed (`0b5f736`):
+   grammers-typed suppression plus the worker bypasses (login, bootstrap,
+   full-photo). Still open: TDLib errors lose their typed code at the
+   adapter boundary (default backend), and the shell connect-error path is
+   unchecked. Live delivery never exercised.
 6. **A08 — absolute paths in debug logs** — risky — Open. Download events and
    startup errors still carry paths into diagnostics.
-7. **A09 — banner prints `TG_MT_PROXY_ADDR` verbatim** — normal — Open. A local
-   in-flight fix was reverted before this docs-only steer; the banner still
-   prints the raw configured value. AUDIT.md classifies A09 as Medium; the owner
-   listed it in the High-first group, so its position here is unchanged.
+7. **A09 — banner prints `TG_MT_PROXY_ADDR` verbatim** — normal — **Closed
+   2026-12-10 (owner re-audit).** The banner prints only a parsed host:port
+   or `invalid`, with redaction tests in `crates/tg-app/src/startup.rs`.
 
 ## Next audit finding
 
