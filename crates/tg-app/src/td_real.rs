@@ -349,7 +349,7 @@ fn td_error(error: tdlib_rs::types::Error) -> anyhow::Error {
 /// Display name for a sender id (TDLib users are positive, chats negative).
 pub(crate) async fn resolve_sender(id: i64, client: &TdClient) -> String {
     if id > 0 {
-        match tdlib_rs::functions::get_user(id, client.id()).await {
+        match td_core::call(tdlib_rs::functions::get_user(id, client.id())).await {
             Ok(tdlib_rs::enums::User::User(user)) => {
                 let name = format!("{} {}", user.first_name, user.last_name);
                 let name = name.trim();
@@ -362,7 +362,7 @@ pub(crate) async fn resolve_sender(id: i64, client: &TdClient) -> String {
             _ => "User".into(),
         }
     } else {
-        match tdlib_rs::functions::get_chat(id, client.id()).await {
+        match td_core::call(tdlib_rs::functions::get_chat(id, client.id())).await {
             Ok(tdlib_rs::enums::Chat::Chat(chat)) => chat.title,
             _ => "Chat".into(),
         }
@@ -395,14 +395,25 @@ impl TgClient for TdTg {
         }
         let mut result = Vec::with_capacity(ids.len());
         for id in ids {
-            let tdlib_rs::enums::Chat::Chat(chat) =
-                tdlib_rs::functions::get_chat(id, self.client.id())
-                    .await
-                    .map_err(td_error)?;
+            // A chat whose payload the generated types cannot parse (schema
+            // drift in tdjson) is skipped instead of killing the bootstrap.
+            let tdlib_rs::enums::Chat::Chat(chat) = match td_core::call(
+                tdlib_rs::functions::get_chat(id, self.client.id()),
+            )
+            .await
+            {
+                Ok(chat) => chat,
+                Err(error) => {
+                    tracing::warn!(chat_id = id, %error, "skipping dialog after failed getChat");
+                    continue;
+                }
+            };
             let mut mapped = map_chat(&chat);
             if let ChatType::Private(private) = &chat.r#type {
-                if let Ok(tdlib_rs::enums::User::User(user)) =
-                    tdlib_rs::functions::get_user(private.user_id, self.client.id()).await
+                if let Ok(tdlib_rs::enums::User::User(user)) = td_core::call(
+                    tdlib_rs::functions::get_user(private.user_id, self.client.id()),
+                )
+                .await
                 {
                     mapped.is_contact = user.is_contact;
                     mapped.is_bot = matches!(user.r#type, tdlib_rs::enums::UserType::Bot(_));
@@ -466,16 +477,15 @@ impl TgClient for TdTg {
         limit: usize,
     ) -> Result<Vec<Message>> {
         let from = if offset_id == i64::MAX { 0 } else { offset_id };
-        let response = tdlib_rs::functions::get_chat_history(
+        let response = td_core::call(tdlib_rs::functions::get_chat_history(
             chat_id,
             from,
             0,
             i32::try_from(limit).unwrap_or(i32::MAX),
             false,
             self.client.id(),
-        )
-        .await
-        .map_err(td_error)?;
+        ))
+        .await?;
         let tdlib_rs::enums::Messages::Messages(messages) = response;
         let mut rows: Vec<Message> = messages
             .messages
@@ -569,7 +579,7 @@ impl TgClient for TdTg {
     }
 
     async fn search(&self, query: String) -> Result<Vec<SearchHit>> {
-        let response = tdlib_rs::functions::search_messages(
+        let response = td_core::call(tdlib_rs::functions::search_messages(
             None,
             query,
             String::new(),
@@ -579,15 +589,14 @@ impl TgClient for TdTg {
             0,
             0,
             self.client.id(),
-        )
-        .await
-        .map_err(td_error)?;
+        ))
+        .await?;
         let tdlib_rs::enums::FoundMessages::FoundMessages(found) = response;
         self.search_hits(found.messages).await
     }
 
     async fn search_in_chat(&self, chat: ChatId, query: String) -> Result<Vec<SearchHit>> {
-        let response = tdlib_rs::functions::search_chat_messages(
+        let response = td_core::call(tdlib_rs::functions::search_chat_messages(
             chat,
             None,
             query,
@@ -597,18 +606,15 @@ impl TgClient for TdTg {
             SEARCH_LIMIT,
             None,
             self.client.id(),
-        )
-        .await
-        .map_err(td_error)?;
+        ))
+        .await?;
         let tdlib_rs::enums::FoundChatMessages::FoundChatMessages(found) = response;
         self.search_hits(found.messages).await
     }
 
     async fn profile(&self, chat_id: ChatId) -> Result<Profile> {
         let tdlib_rs::enums::Chat::Chat(chat) =
-            tdlib_rs::functions::get_chat(chat_id, self.client.id())
-                .await
-                .map_err(td_error)?;
+            td_core::call(tdlib_rs::functions::get_chat(chat_id, self.client.id())).await?;
         let title = chat.title;
         let mut profile = Profile {
             chat_id,
@@ -623,10 +629,11 @@ impl TgClient for TdTg {
         let tdlib_rs::enums::ChatType::Private(private) = chat.r#type else {
             return Ok(profile);
         };
-        let tdlib_rs::enums::User::User(user) =
-            tdlib_rs::functions::get_user(private.user_id, self.client.id())
-                .await
-                .map_err(td_error)?;
+        let tdlib_rs::enums::User::User(user) = td_core::call(tdlib_rs::functions::get_user(
+            private.user_id,
+            self.client.id(),
+        ))
+        .await?;
         let name = format!("{} {}", user.first_name, user.last_name);
         let name = name.trim();
         if !name.is_empty() {
@@ -639,8 +646,10 @@ impl TgClient for TdTg {
             .unwrap_or_default();
         profile.phone = user.phone_number;
         profile.online = matches!(user.status, tdlib_rs::enums::UserStatus::Online(_));
-        if let Ok(tdlib_rs::enums::UserFullInfo::UserFullInfo(full)) =
-            tdlib_rs::functions::get_user_full_info(private.user_id, self.client.id()).await
+        if let Ok(tdlib_rs::enums::UserFullInfo::UserFullInfo(full)) = td_core::call(
+            tdlib_rs::functions::get_user_full_info(private.user_id, self.client.id()),
+        )
+        .await
         {
             profile.bio = full.bio.map(|bio| bio.text).unwrap_or_default();
         }
@@ -672,10 +681,18 @@ impl TgClient for TdTg {
 
     async fn request_media(&self, chat_id: ChatId, message_ids: Vec<MsgId>) -> Result<()> {
         for id in message_ids.into_iter().take(32) {
-            let tdlib_rs::enums::Message::Message(message) =
-                tdlib_rs::functions::get_message(chat_id, id, self.client.id())
-                    .await
-                    .map_err(td_error)?;
+            // One unparsable message (schema drift) skips its preview only.
+            let tdlib_rs::enums::Message::Message(message) = match td_core::call(
+                tdlib_rs::functions::get_message(chat_id, id, self.client.id()),
+            )
+            .await
+            {
+                Ok(message) => message,
+                Err(error) => {
+                    tracing::warn!(chat_id, message_id = id, %error, "skipping media request");
+                    continue;
+                }
+            };
             let Some(file) = preview_file(&message.content) else {
                 continue;
             };
@@ -695,10 +712,10 @@ impl TgClient for TdTg {
     }
 
     async fn request_full_photo(&self, chat_id: ChatId, message_id: MsgId) -> Result<()> {
-        let tdlib_rs::enums::Message::Message(message) =
-            tdlib_rs::functions::get_message(chat_id, message_id, self.client.id())
-                .await
-                .map_err(td_error)?;
+        let tdlib_rs::enums::Message::Message(message) = td_core::call(
+            tdlib_rs::functions::get_message(chat_id, message_id, self.client.id()),
+        )
+        .await?;
         let Some(file) = full_file(&message.content) else {
             return Ok(());
         };
@@ -719,17 +736,15 @@ impl TgClient for TdTg {
         for target in targets {
             let file_id = match target {
                 AvatarTarget::Chat(chat_id) => {
-                    match tdlib_rs::functions::get_chat(chat_id, self.client.id())
-                        .await
-                        .map_err(td_error)?
+                    match td_core::call(tdlib_rs::functions::get_chat(chat_id, self.client.id()))
+                        .await?
                     {
                         tdlib_rs::enums::Chat::Chat(chat) => chat.photo.map(|photo| photo.small.id),
                     }
                 }
                 AvatarTarget::Sender(user_id) => {
-                    match tdlib_rs::functions::get_user(user_id, self.client.id())
-                        .await
-                        .map_err(td_error)?
+                    match td_core::call(tdlib_rs::functions::get_user(user_id, self.client.id()))
+                        .await?
                     {
                         tdlib_rs::enums::User::User(user) => {
                             user.profile_photo.map(|photo| photo.small.id)
@@ -757,16 +772,21 @@ impl TgClient for TdTg {
                 caption: None,
             },
         );
-        let sent =
-            tdlib_rs::functions::send_message(chat_id, None, None, None, content, self.client.id())
-                .await
-                .map_err(td_error)?;
+        let sent = td_core::call(tdlib_rs::functions::send_message(
+            chat_id,
+            None,
+            None,
+            None,
+            content,
+            self.client.id(),
+        ))
+        .await?;
         let tdlib_rs::enums::Message::Message(sent) = sent;
         Ok(map_message(&sent))
     }
 
     async fn forward(&self, from: ChatId, ids: Vec<MsgId>, to: ChatId) -> Result<Vec<Message>> {
-        let response = tdlib_rs::functions::forward_messages(
+        let response = td_core::call(tdlib_rs::functions::forward_messages(
             to,
             None,
             from,
@@ -775,9 +795,8 @@ impl TgClient for TdTg {
             false,
             false,
             self.client.id(),
-        )
-        .await
-        .map_err(td_error)?;
+        ))
+        .await?;
         let tdlib_rs::enums::Messages::Messages(messages) = response;
         Ok(messages
             .messages
@@ -788,10 +807,10 @@ impl TgClient for TdTg {
     }
 
     async fn react(&self, chat_id: ChatId, id: MsgId, emoji: String) -> Result<()> {
-        let tdlib_rs::enums::Message::Message(message) =
-            tdlib_rs::functions::get_message(chat_id, id, self.client.id())
-                .await
-                .map_err(td_error)?;
+        let tdlib_rs::enums::Message::Message(message) = td_core::call(
+            tdlib_rs::functions::get_message(chat_id, id, self.client.id()),
+        )
+        .await?;
         let chosen = message
             .interaction_info
             .and_then(|info| info.reactions)
@@ -827,20 +846,18 @@ impl TgClient for TdTg {
 
     async fn pin(&self, chat_id: ChatId, pin: bool) -> Result<()> {
         // A chat is pinned inside the list it belongs to.
-        let list = match tdlib_rs::functions::get_chat(chat_id, self.client.id())
-            .await
-            .map_err(td_error)?
-        {
-            tdlib_rs::enums::Chat::Chat(chat)
-                if chat
-                    .chat_lists
-                    .iter()
-                    .any(|list| matches!(list, ChatList::Archive)) =>
-            {
-                ChatList::Archive
-            }
-            _ => ChatList::Main,
-        };
+        let list =
+            match td_core::call(tdlib_rs::functions::get_chat(chat_id, self.client.id())).await? {
+                tdlib_rs::enums::Chat::Chat(chat)
+                    if chat
+                        .chat_lists
+                        .iter()
+                        .any(|list| matches!(list, ChatList::Archive)) =>
+                {
+                    ChatList::Archive
+                }
+                _ => ChatList::Main,
+            };
         tdlib_rs::functions::toggle_chat_is_pinned(list, chat_id, pin, self.client.id())
             .await
             .map_err(td_error)

@@ -125,6 +125,28 @@ fn valid_mtproto_secret(secret: &str) -> bool {
     hex.len() == 32 && hex.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
+/// Run one typed TDLib request on its own task.
+///
+/// The generated tdlib-rs functions `unwrap()` their response
+/// deserialization; when the tdjson binary is ahead of the generated
+/// schema (e.g. a new `gift.background` field), that panics inside the
+/// calling task and would kill the worker. Isolating the call turns the
+/// panic into a plain `Err` the caller can skip or surface.
+pub async fn call<F, T>(future: F) -> anyhow::Result<T>
+where
+    F: std::future::Future<Output = Result<T, tdlib_rs::types::Error>> + Send + 'static,
+    T: Send + 'static,
+{
+    match tokio::spawn(future).await {
+        Ok(Ok(value)) => Ok(value),
+        Ok(Err(error)) => Err(td_error(error)),
+        Err(join_error) => {
+            tracing::warn!(%join_error, "TDLib request task failed");
+            Err(anyhow::anyhow!("TDLib request task failed: {join_error}"))
+        }
+    }
+}
+
 fn td_error(error: tdlib_rs::types::Error) -> anyhow::Error {
     anyhow::Error::new(TdError {
         code: error.code,

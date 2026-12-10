@@ -162,10 +162,13 @@ impl LiveBridge {
                 if !matches!(update.action, tdlib_rs::enums::ChatAction::Typing) {
                     return;
                 }
-                let name = match tdlib_rs::functions::get_chat(update.chat_id, client.id()).await {
-                    Ok(tdlib_rs::enums::Chat::Chat(chat)) => chat.title,
-                    _ => "Peer".into(),
-                };
+                let name =
+                    match td_core::call(tdlib_rs::functions::get_chat(update.chat_id, client.id()))
+                        .await
+                    {
+                        Ok(tdlib_rs::enums::Chat::Chat(chat)) => chat.title,
+                        _ => "Peer".into(),
+                    };
                 self.emit(LiveEvent::Typing {
                     chat_id: update.chat_id,
                     name,
@@ -193,8 +196,10 @@ impl LiveBridge {
 
     /// Re-read one edited message and forward its new snapshot.
     async fn emit_edited(&self, chat_id: ChatId, message_id: MsgId, client: &TdClient) {
-        let Ok(tdlib_rs::enums::Message::Message(message)) =
-            tdlib_rs::functions::get_message(chat_id, message_id, client.id()).await
+        let Ok(tdlib_rs::enums::Message::Message(message)) = td_core::call(
+            tdlib_rs::functions::get_message(chat_id, message_id, client.id()),
+        )
+        .await
         else {
             return;
         };
