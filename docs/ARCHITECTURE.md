@@ -6,7 +6,7 @@
 | --- | --- |
 | `crates/layout-core` | Pure wrapping, bubble geometry and dialog/bubble date labels. No dependencies. |
 | `crates/tg-core` | grammers adapter, `SqliteSession`, update stream, proxy bridge, pure text/date helpers. |
-| `crates/td-core` | TDLib adapter: the `tdjson` client and its update fan-out (ADR 0009). |
+| `crates/td-core` | TDLib transport: the `tdjson` client, update fan-out and sign-in driver (ADR 0009). Protocol mapping lives with the adapter in `tg-app`. |
 | `crates/tg-app` | `UserAction`, `Delta`, `State`, `TgClient`, `MockTg`, single-writer `Worker`, persistence. |
 | `crates/tg-ui` | Iced shell: theme tokens, rail, sidebar, chat feed, composer, subscription bridge. |
 | root `tg-rs` | Thin binary wrapper around `tg_ui::shell::run()`; Slint legacy removed at S12. |
@@ -14,8 +14,11 @@
 ## Desktop data flow
 
 During the TDLib migration, `crates/td-core` owns the protocol connection
-(ADR 0009) while `crates/tg-core` remains behind a switch until the adapter
-reaches parity.
+and sign-in (ADR 0009) while `crates/tg-core` remains behind a switch until
+the adapter reaches parity. The TDLib protocol calls and update translation
+live in the `tg-app` adapter (`td_real`/`td_live`/`td_markup`); this is
+asymmetric with the grammers path, where plain `*Info` snapshots come from
+`tg-core`, but the seam for Worker/UI is the same `TgClient` trait.
 
 1. An Iced view emits a `UserAction` into an unbounded Tokio channel. The
    `Subscription::run` bridge forwards it to the worker (ADR 0005).
@@ -27,7 +30,9 @@ reaches parity.
    replacements.
 4. The real adapter translates TL objects into plain snapshots and keeps
    `stream_updates`, pts/qts/seq persistence, SRP and the proxy bridge inside
-   `tg-core`. The mock adapter performs the same trait with in-process data.
+   `tg-core`. For TDLib, `TdTg` in `tg-app` does the same translation over
+   the `td-core` transport. The mock adapter performs the same trait with
+   in-process data.
 
 ## Persistence and constraints
 

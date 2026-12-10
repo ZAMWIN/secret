@@ -33,6 +33,7 @@ Application state, user actions, worker, client boundary, persistence, and mock 
 - `Worker` is the only writer of canonical `State`; it emits `Delta` snapshots ([../../AGENTS.md](../../AGENTS.md), Architecture).
 - Actions are prioritized over live events; do not hold locks across awaits ([../../docs/ARCHITECTURE.md](../../docs/ARCHITECTURE.md), Desktop data flow).
 - Exercise app workflows with `MockTg`; automated checks do not use live accounts ([../../AGENTS.md](../../AGENTS.md), Architecture and Verification and security).
+- `tdlib_rs` is allowed only in `td_real.rs`, `td_live.rs` and `td_markup.rs` (including their tests) plus `Cargo.toml`; finding it elsewhere is a review finding. The protocol seam is `TgClient`/`LiveEvent`, not crate placement (ADR 0009 deviation note).
 
 ## Leave alone
 - Keep protocol implementation in `tg-core`; do not put Iced types in this crate.

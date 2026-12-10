@@ -1,8 +1,9 @@
 # td-core
 
 ## Responsibility
-TDLib adapter: one `tdjson` client, its blocking update loop and the async
-update fan-out that the application consumes through `TgClient`.
+TDLib transport: one `tdjson` client, its blocking update loop, the async
+update fan-out and the sign-in driver. Protocol mapping (chats, messages,
+reactions, files) is the `tg-app` adapter's job, behind the `TgClient` seam.
 
 ## Real modules
 - `src/lib.rs`
@@ -11,9 +12,17 @@ update fan-out that the application consumes through `TgClient`.
 - `build.rs` (runs `tdlib_rs::build::build`, which downloads `tdjson`)
 
 ## Where new code goes
-- JSON request/response mapping: `src/lib.rs`; split into modules when it grows.
-- Update translation: keep TDLib types inside this crate and send plain
-  snapshots to `tg-app`.
+- Sign-in/transport requests only: `src/lib.rs`, `src/session.rs`; split into
+  modules when it grows.
+- Protocol mapping by default goes to `tg-app` (`td_real.rs`/`td_live.rs`):
+  the mappings carry app policy (folder id offsets, sender colours, markup
+  projection). Move a mapping here only together with plain snapshot types.
+- The public `Update` in the update stream, `TdClient::id()` and
+  `TdSession::client()` are an accepted part of the td-core<->tg-app adapter
+  boundary. Revisit this placement when grammers is removed, when td-core is
+  reused outside tg-app, or when td_real grows by whole new feature classes
+  (calls, topics); until then `tdlib_rs` types must not leak past the three
+  td-* modules in tg-app.
 
 ## Invariants
 - TDLib is the protocol owner; do not reimplement MTProto here.

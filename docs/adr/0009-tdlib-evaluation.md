@@ -61,3 +61,16 @@ behind `TgClient`, keep grammers until the adapter reaches parity, and continue
 development on `main`.
 
 OWNER DECISION: set the memory budget in RSS MB with one chat open.
+
+## Implementation deviation (2026-12-10)
+
+`TdTg` landed in `tg-app` (`td_real.rs`/`td_live.rs`/`td_markup.rs`) instead
+of `td-core` as sketched above: the `TgClient` trait and the app model live
+in `tg-app`, so implementing the trait in `td-core` would cycle, and the
+mappings carry app policy (folder id offsets, sender colours, markup
+projection), not only protocol translation. The seam the Worker/UI depend
+on — `TgClient` and `LiveEvent` snapshots — is unchanged; `td-core` owns
+transport, fan-out and sign-in. `tdlib_rs` types are contained in the three
+td-* modules of `tg-app` (grep-verifiable invariant). Revisit when grammers
+is removed, when `td-core` is reused outside `tg-app`, or when wholly new
+feature classes (calls, topics) arrive.

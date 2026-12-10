@@ -22,9 +22,11 @@ tg-rs is a keyboard-first native Telegram client for Windows. Read
 - `crates/tg-core/`: grammers protocol adapter, `SqliteSession`, live update
   stream and the SOCKS5→obfuscated2 proxy bridge. Preserve proxy behaviour and
   session format; no UI types here.
-- `crates/td-core/`: TDLib adapter (ADR 0009). It owns the `tdjson` client and
-  its update stream; the app reaches it only through the `TgClient` seam. No UI
-  types here.
+- `crates/td-core/`: TDLib transport (ADR 0009): the `tdjson` client, its
+  update stream and the sign-in driver. The protocol adapter (`TdTg`, live
+  bridge, markup) lives in `tg-app`; the app reaches the protocol only through
+  the `TgClient` seam, and `tdlib_rs` types stay inside the three td-* modules
+  there. No UI types here.
 - `crates/tg-app/`: the ONLY writer of `State`. `Worker` takes `UserAction`
   and `LiveEvent`, emits immutable `Delta` snapshots. UI actions are
   prioritised with a biased `tokio::select!`; no lock is held across an await.
