@@ -145,8 +145,8 @@ pub async fn connect(
         api_hash: api_hash.to_owned(),
     })
     .await;
-    if let Some((server, port)) = socks5 {
-        session.set_proxy(server, port);
+    if let Some((server, port, username, password)) = socks5 {
+        session.set_proxy_with_auth(server, port, username, password);
     } else if let Ok(secret) = std::env::var("TG_MT_PROXY_SECRET") {
         if !secret.trim().is_empty() {
             let (server, port) = mtproto_addr()?;
@@ -172,15 +172,68 @@ fn mtproto_addr() -> Result<(String, u16)> {
     }
 }
 
-/// Host and port of a SOCKS5 URL such as `socks5://127.0.0.1:1081`.
-fn socks5_addr(raw: &str) -> Option<(String, u16)> {
+/// Host, port and credentials of a SOCKS5 URL such as
+/// `socks5://user:pass@proxy.example:9050`. Userinfo is optional; a
+/// user-only authority yields an empty password. Credentials are
+/// percent-decoded and never logged.
+fn socks5_addr(raw: &str) -> Option<(String, u16, String, String)> {
     let raw = raw.trim();
     let authority = raw.strip_prefix("socks5://").unwrap_or(raw);
-    let authority = authority.rsplit('@').next()?;
+    // The last '@' separates userinfo from the host, so an unencoded '@'
+    // inside a password stays part of the credentials.
+    let (userinfo, authority) = match authority.rsplit_once('@') {
+        Some((userinfo, authority)) => (Some(userinfo), authority),
+        None => (None, authority),
+    };
+    let (username, password) = match userinfo {
+        Some(userinfo) => match userinfo.split_once(':') {
+            Some((user, pass)) => (percent_decode_userinfo(user), percent_decode_userinfo(pass)),
+            None => (percent_decode_userinfo(userinfo), String::new()),
+        },
+        None => (String::new(), String::new()),
+    };
     let (host, port) = authority.rsplit_once(':')?;
     let host = host.trim_matches(['[', ']']);
     let port = port.parse().ok()?;
-    (!host.is_empty()).then(|| (host.to_owned(), port))
+    (!host.is_empty()).then(|| (host.to_owned(), port, username, password))
+}
+
+/// Minimal percent-decoding for URL userinfo: a valid `%XX` becomes the
+/// byte it names, a malformed `%` is kept literally. The decoded bytes are
+/// read as lossy UTF-8, so non-UTF-8 escapes never panic.
+fn percent_decode_userinfo(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        let escaped = if byte == b'%' && index + 2 < bytes.len() {
+            match (hex_value(bytes[index + 1]), hex_value(bytes[index + 2])) {
+                (Some(high), Some(low)) => Some((high << 4) | low),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        if let Some(escaped) = escaped {
+            decoded.push(escaped);
+            index += 3;
+        } else {
+            decoded.push(byte);
+            index += 1;
+        }
+    }
+    String::from_utf8_lossy(&decoded).into_owned()
+}
+
+/// Value of one ASCII hex digit, or `None` for any other byte.
+fn hex_value(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
 }
 
 fn td_error(error: tdlib_rs::types::Error) -> anyhow::Error {
@@ -1166,21 +1219,48 @@ mod tests {
     }
 
     #[test]
-    fn socks5_urls_yield_host_and_port_only() {
+    fn socks5_urls_yield_host_port_and_credentials() {
+        // No userinfo: empty credentials.
         assert_eq!(
             super::socks5_addr("socks5://127.0.0.1:1081"),
-            Some(("127.0.0.1".into(), 1081))
+            Some(("127.0.0.1".into(), 1081, String::new(), String::new()))
         );
+        // User and password.
         assert_eq!(
             super::socks5_addr("socks5://user:pass@proxy.example:9050"),
-            Some(("proxy.example".into(), 9050))
+            Some(("proxy.example".into(), 9050, "user".into(), "pass".into()))
         );
+        // User only: empty password.
+        assert_eq!(
+            super::socks5_addr("socks5://user@proxy.example:9050"),
+            Some(("proxy.example".into(), 9050, "user".into(), String::new()))
+        );
+        // Percent-encoded userinfo (%40 is '@', %3A is ':').
+        assert_eq!(
+            super::socks5_addr("socks5://u%73er:p%40ss%3Aword@proxy.example:9050"),
+            Some((
+                "proxy.example".into(),
+                9050,
+                "user".into(),
+                "p@ss:word".into()
+            ))
+        );
+        // A malformed escape stays literal instead of failing.
+        assert_eq!(
+            super::socks5_addr("socks5://user:p%zz@proxy.example:9050"),
+            Some(("proxy.example".into(), 9050, "user".into(), "p%zz".into()))
+        );
+        // Bare host:port without a scheme or userinfo.
         assert_eq!(
             super::socks5_addr("127.0.0.1:1080"),
-            Some(("127.0.0.1".into(), 1080))
+            Some(("127.0.0.1".into(), 1080, String::new(), String::new()))
         );
+        // Missing or unparsable port.
         assert_eq!(super::socks5_addr("socks5://host"), None);
+        assert_eq!(super::socks5_addr("socks5://host:notaport"), None);
+        // Empty host, with and without credentials.
         assert_eq!(super::socks5_addr("socks5://:1080"), None);
+        assert_eq!(super::socks5_addr("socks5://user:pass@:9050"), None);
     }
 
     #[test]

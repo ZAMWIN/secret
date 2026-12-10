@@ -15,7 +15,7 @@ pub struct TdSession {
     updates: UpdateStream,
     parameters: TdlibParameters,
     step: AuthStep,
-    proxy: Option<(String, u16)>,
+    proxy: Option<(String, u16, String, String)>,
     mtproto_proxy: Option<(String, u16, String)>,
     proxy_applied: bool,
     requested: bool,
@@ -51,7 +51,19 @@ impl TdSession {
 
     /// Route the connection through a SOCKS5 proxy (the local bridge).
     pub fn set_proxy(&mut self, server: impl Into<String>, port: u16) {
-        self.proxy = Some((server.into(), port));
+        self.set_proxy_with_auth(server, port, "", "");
+    }
+
+    /// Route the connection through a SOCKS5 proxy with credentials.
+    /// Credentials are handed to TDLib only; they are never logged.
+    pub fn set_proxy_with_auth(
+        &mut self,
+        server: impl Into<String>,
+        port: u16,
+        username: impl Into<String>,
+        password: impl Into<String>,
+    ) {
+        self.proxy = Some((server.into(), port, username.into(), password.into()));
     }
 
     /// Route the connection through an MTProto proxy natively in TDLib.
@@ -149,7 +161,7 @@ impl TdSession {
                 let mtproto = self.mtproto_proxy.clone();
                 let target = socks
                     .as_ref()
-                    .map(|(server, port)| (server.clone(), *port))
+                    .map(|(server, port, _username, _password)| (server.clone(), *port))
                     .or_else(|| {
                         mtproto
                             .as_ref()
@@ -178,8 +190,10 @@ impl TdSession {
                             ));
                         }
                     }
-                    if let Some((server, port)) = socks {
-                        self.client.set_socks5_proxy(&server, port, "", "").await?;
+                    if let Some((server, port, username, password)) = socks {
+                        self.client
+                            .set_socks5_proxy(&server, port, &username, &password)
+                            .await?;
                     } else if let Some((server, port, secret)) = mtproto {
                         self.client
                             .set_mtproto_proxy(&server, port, &secret)

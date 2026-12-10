@@ -8,7 +8,7 @@ description = "TDLib adapter for the tg-rs Iced client"
 
 [dependencies]
 tdlib-rs = { version = "1.4", features = ["download-tdlib"] }
-tokio = { version = "1", features = ["sync", "rt", "macros", "time"] }
+tokio = { version = "1", features = ["sync", "rt", "macros", "time", "net"] }
 anyhow = "1"
 tracing = "0.1"
 
