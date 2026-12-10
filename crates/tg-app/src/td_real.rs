@@ -586,6 +586,31 @@ impl TgClient for TdTg {
                 message.sender_name = name.clone();
             }
         }
+        // Replies without a quote/content payload carry only a placeholder;
+        // fetch those originals (same chat) so the quote shows the real
+        // sender and text instead of "Original message".
+        for message in &mut rows {
+            let Some(reply_id) = message.reply.as_ref().map(|reply| reply.id) else {
+                continue;
+            };
+            let unresolved = message.reply.as_ref().is_some_and(|reply| {
+                reply.sender == "Message" && reply.snippet == "Original message"
+            });
+            if !unresolved {
+                continue;
+            }
+            if let Ok(tdlib_rs::enums::Message::Message(original)) = td_core::call(
+                tdlib_rs::functions::get_message(chat_id, reply_id, self.client.id()),
+            )
+            .await
+            {
+                let mut original = map_message(&original);
+                if !original.outgoing && original.sender_name.is_empty() {
+                    original.sender_name = resolve_sender(original.sender_id, &self.client).await;
+                }
+                message.reply = Some(crate::model::Reply::from_message(&original));
+            }
+        }
         Ok(rows)
     }
 
@@ -1250,17 +1275,30 @@ pub fn map_message(message: &TdMessage) -> Message {
 }
 
 /// Reply reference of one message, without fetching the original.
+///
+/// Snippet priority mirrors TDLib's payload: an explicit quote first,
+/// then the replied message's own content when TDLib carries it (media
+/// and cross-chat replies), else the placeholder below. The placeholder
+/// sender/snippet pair marks the reply as unresolved; history and live
+/// paths replace it by fetching the original message.
 fn map_reply(reply: &tdlib_rs::enums::MessageReplyTo) -> Option<crate::model::Reply> {
     match reply {
         tdlib_rs::enums::MessageReplyTo::Message(original) if original.message_id != 0 => {
+            let quoted = original
+                .quote
+                .as_ref()
+                .map(|quote| quote.text.text.clone())
+                .filter(|text| !text.is_empty());
+            let from_content = original
+                .content
+                .as_ref()
+                .map(|content| content_text(content))
+                .filter(|text| !text.is_empty());
             Some(crate::model::Reply {
                 id: original.message_id,
                 sender: "Message".into(),
-                snippet: original
-                    .quote
-                    .as_ref()
-                    .map(|quote| quote.text.text.clone())
-                    .filter(|text| !text.is_empty())
+                snippet: quoted
+                    .or(from_content)
                     .unwrap_or_else(|| "Original message".into()),
             })
         }
@@ -1676,6 +1714,52 @@ mod tests {
             }
         ));
         assert_eq!(content_text(&content), "caption");
+    }
+
+    #[test]
+    fn reply_snippet_prefers_quote_then_content_then_placeholder() {
+        fn reply_to(
+            quote: Option<tdlib_rs::types::TextQuote>,
+            content: Option<tdlib_rs::enums::MessageContent>,
+        ) -> tdlib_rs::enums::MessageReplyTo {
+            tdlib_rs::enums::MessageReplyTo::Message(tdlib_rs::types::MessageReplyToMessage {
+                chat_id: 10,
+                message_id: 42,
+                quote,
+                checklist_task_id: 0,
+                origin: None,
+                origin_send_date: 0,
+                content,
+            })
+        }
+        let quote = tdlib_rs::types::TextQuote {
+            text: tdlib_rs::types::FormattedText {
+                text: "quoted words".into(),
+                entities: Vec::new(),
+            },
+            position: 0,
+            is_manual: true,
+        };
+        let text_content =
+            tdlib_rs::enums::MessageContent::MessageText(tdlib_rs::types::MessageText {
+                text: tdlib_rs::types::FormattedText {
+                    text: "answered text".into(),
+                    entities: Vec::new(),
+                },
+                link_preview: None,
+                link_preview_options: None,
+            });
+
+        let mapped = super::map_reply(&reply_to(Some(quote), Some(text_content.clone())));
+        assert_eq!(mapped.expect("reply").snippet, "quoted words");
+
+        let mapped = super::map_reply(&reply_to(None, Some(text_content)));
+        assert_eq!(mapped.expect("reply").snippet, "answered text");
+
+        let mapped = super::map_reply(&reply_to(None, None));
+        let mapped = mapped.expect("reply");
+        assert_eq!(mapped.snippet, "Original message");
+        assert_eq!(mapped.sender, "Message");
     }
 
     #[test]

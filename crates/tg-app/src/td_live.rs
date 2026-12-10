@@ -372,15 +372,36 @@ async fn named(
     if !message.outgoing && message.sender_name.is_empty() {
         if let Some(name) = cache.lock().await.get(&message.sender_id) {
             message.sender_name = name.clone();
-            return message;
+        } else {
+            let name = crate::td_real::resolve_sender(message.sender_id, client).await;
+            let mut cache = cache.lock().await;
+            if cache.len() >= 512 {
+                cache.clear();
+            }
+            cache.insert(message.sender_id, name.clone());
+            message.sender_name = name;
         }
-        let name = crate::td_real::resolve_sender(message.sender_id, client).await;
-        let mut cache = cache.lock().await;
-        if cache.len() >= 512 {
-            cache.clear();
+    }
+    // Unresolved reply placeholders (no quote/content in TDLib's payload)
+    // fetch the original so the quote shows its real sender and text.
+    let reply_id = message
+        .reply
+        .as_ref()
+        .filter(|reply| reply.sender == "Message" && reply.snippet == "Original message")
+        .map(|reply| reply.id);
+    if let Some(reply_id) = reply_id {
+        if let Ok(tdlib_rs::enums::Message::Message(original)) = td_core::call(
+            tdlib_rs::functions::get_message(message.chat_id, reply_id, client.id()),
+        )
+        .await
+        {
+            let mut original = map_message(&original);
+            if !original.outgoing && original.sender_name.is_empty() {
+                original.sender_name =
+                    crate::td_real::resolve_sender(original.sender_id, client).await;
+            }
+            message.reply = Some(crate::model::Reply::from_message(&original));
         }
-        cache.insert(message.sender_id, name.clone());
-        message.sender_name = name;
     }
     message
 }
