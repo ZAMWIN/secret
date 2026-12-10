@@ -87,8 +87,38 @@ pub struct TdClient {
 /// the database lock while the app is running.
 static SHARED: tokio::sync::Mutex<Option<TdClient>> = tokio::sync::Mutex::const_new(None);
 
+/// A TDLib failure with its typed server code, so callers can classify it
+/// (for example the silent 406) instead of parsing the message text.
+#[derive(Debug)]
+pub struct TdError {
+    /// Telegram error code (406 means "show nothing to the user").
+    pub code: i32,
+    /// Server-provided description; carries no credentials by construction.
+    pub message: String,
+}
+
+impl std::fmt::Display for TdError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "TDLib error {}: {}", self.code, self.message)
+    }
+}
+
+impl std::error::Error for TdError {}
+
+/// Whether an error chain contains the silent TDLib code 406.
+pub fn is_ignored(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        cause
+            .downcast_ref::<TdError>()
+            .is_some_and(|td| td.code == 406)
+    })
+}
+
 fn td_error(error: tdlib_rs::types::Error) -> anyhow::Error {
-    anyhow::anyhow!("TDLib error {}: {}", error.code, error.message)
+    anyhow::Error::new(TdError {
+        code: error.code,
+        message: error.message,
+    })
 }
 
 impl TdClient {

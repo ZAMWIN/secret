@@ -287,10 +287,6 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             if let Delta::Toast(text) = &delta {
                 app.notice = text.clone();
                 app.notice_since = Some(Instant::now());
-                eprintln!("tg-rs: {text}");
-            }
-            if let Delta::Status(Status::Error(text)) = &delta {
-                eprintln!("tg-rs: status: {text}");
             }
             match &delta {
                 Delta::SignedOut => {
@@ -1493,7 +1489,11 @@ fn worker_stream(attempt: &u64) -> impl Stream<Item = Message> {
                     let live = client.subscribe();
                     run_worker(client, live, authorized, &mut output).await;
                 }
-                Err(error) => report_connect_error(&mut output, format!("{error:#}")).await,
+                Err(error) => {
+                    if !tg_app::worker::is_ignored_error(&error) {
+                        report_connect_error(&mut output, format!("{error:#}")).await;
+                    }
+                }
             },
             Backend::Tdlib => match tg_app::td_real::connect(&info, id, &hash).await {
                 Ok(client) => match client.login_prompt().await {
@@ -1509,9 +1509,17 @@ fn worker_stream(attempt: &u64) -> impl Stream<Item = Message> {
                         let live = client.subscribe();
                         run_worker(client, live, true, &mut output).await;
                     }
-                    Err(error) => report_connect_error(&mut output, format!("{error:#}")).await,
+                    Err(error) => {
+                        if !tg_app::worker::is_ignored_error(&error) {
+                            report_connect_error(&mut output, format!("{error:#}")).await;
+                        }
+                    }
                 },
-                Err(error) => report_connect_error(&mut output, format!("{error:#}")).await,
+                Err(error) => {
+                    if !tg_app::worker::is_ignored_error(&error) {
+                        report_connect_error(&mut output, format!("{error:#}")).await;
+                    }
+                }
             },
         }
         // Keep the subscription alive until the user starts a new attempt.

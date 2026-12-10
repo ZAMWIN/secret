@@ -71,6 +71,13 @@ struct UploadOutcome {
     result: anyhow::Result<Message>,
 }
 
+/// Whether an error must stay hidden from the user: grammers or TDLib RPC
+/// 406, the server code reserved for silent failures. Used by the worker and
+/// by the shell's connection-error path; failure state is kept by callers.
+pub fn is_ignored_error(error: &anyhow::Error) -> bool {
+    tg_core::tg::errors::is_ignored(error) || td_core::is_ignored(error)
+}
+
 impl<C: TgClient> Worker<C> {
     /// Build a worker with its action inbox, live event stream and delta outbox.
     pub fn new(
@@ -313,7 +320,7 @@ impl<C: TgClient> Worker<C> {
             }
             UserAction::RequestFullPhoto { chat, message_id } => {
                 if let Err(error) = self.client.request_full_photo(chat, message_id).await {
-                    if tg_core::tg::errors::is_ignored(&error) {
+                    if is_ignored_error(&error) {
                         return;
                     }
                     self.apply(Delta::FullPhotoFailed {
@@ -435,7 +442,7 @@ impl<C: TgClient> Worker<C> {
 
     /// Show a failure unless the server asked for silence (code 406).
     fn report_error(&mut self, action: &str, error: &anyhow::Error) {
-        if tg_core::tg::errors::is_ignored(error) {
+        if is_ignored_error(error) {
             return;
         }
         self.apply(Delta::Toast(format!("{action}: {error}")));
@@ -443,7 +450,7 @@ impl<C: TgClient> Worker<C> {
 
     /// Publish a connection/status failure unless it should stay silent.
     fn report_status_error(&mut self, error: &anyhow::Error) {
-        if tg_core::tg::errors::is_ignored(error) {
+        if is_ignored_error(error) {
             return;
         }
         self.apply(Delta::Status(Status::Error(error.to_string())));
@@ -453,7 +460,7 @@ impl<C: TgClient> Worker<C> {
         match result {
             Ok(LoginStep::LoggedIn) => self.bootstrap().await,
             Ok(step) => self.apply(Delta::Login(step)),
-            Err(error) if tg_core::tg::errors::is_ignored(&error) => {}
+            Err(error) if is_ignored_error(&error) => {}
             Err(error) => self.apply(Delta::LoginError(format!("{error:#}"))),
         }
     }
@@ -465,7 +472,7 @@ impl<C: TgClient> Worker<C> {
             Ok(chats) => chats,
             Err(error) => {
                 tg_core::perf::record("bootstrap_total", bootstrap_started);
-                if tg_core::tg::errors::is_ignored(&error) {
+                if is_ignored_error(&error) {
                     // 406 stays silent, but the retryable failed screen remains.
                     self.apply(Delta::Login(LoginStep::Failed(String::new())));
                 } else {
@@ -2043,6 +2050,45 @@ mod tests {
         assert!(matches!(worker.state.login, LoginStep::Failed(_)));
         assert!(!matches!(worker.state.status, Status::Error(_)));
         assert!(!worker.state.loading);
+        let mut seen = Vec::new();
+        while let Ok(delta) = deltas.try_recv() {
+            seen.push(delta);
+        }
+        assert!(!seen
+            .iter()
+            .any(|delta| matches!(delta, Delta::Status(Status::Error(_)))));
+    }
+
+    #[tokio::test]
+    async fn a_typed_tdlib_406_from_login_phone_emits_no_login_error() {
+        let mock = MockTg::new();
+        mock.fail_with_td_406();
+        let (_actions, action_rx) = mpsc::unbounded_channel();
+        let (delta_tx, mut deltas) = mpsc::unbounded_channel();
+        let mut worker = Worker::new(mock.clone(), mock.subscribe(), action_rx, delta_tx);
+        worker
+            .handle(UserAction::LoginPhone("fixture".into()))
+            .await;
+        assert_ne!(worker.state.login, LoginStep::LoggedIn);
+        let mut seen = Vec::new();
+        while let Ok(delta) = deltas.try_recv() {
+            seen.push(delta);
+        }
+        assert!(!seen
+            .iter()
+            .any(|delta| matches!(delta, Delta::LoginError(_) | Delta::Toast(_))));
+    }
+
+    #[tokio::test]
+    async fn a_typed_tdlib_406_from_bootstrap_emits_no_status_error() {
+        let mock = MockTg::new();
+        mock.fail_with_td_406();
+        let (_actions, action_rx) = mpsc::unbounded_channel();
+        let (delta_tx, mut deltas) = mpsc::unbounded_channel();
+        let mut worker = Worker::new(mock.clone(), mock.subscribe(), action_rx, delta_tx);
+        worker.handle(UserAction::Bootstrap).await;
+        assert!(matches!(worker.state.login, LoginStep::Failed(_)));
+        assert!(!matches!(worker.state.status, Status::Error(_)));
         let mut seen = Vec::new();
         while let Ok(delta) = deltas.try_recv() {
             seen.push(delta);

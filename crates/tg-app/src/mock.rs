@@ -34,6 +34,8 @@ struct MockData {
     #[cfg(test)]
     fail_406: bool,
     #[cfg(test)]
+    fail_td_406: bool,
+    #[cfg(test)]
     fail_reacts: bool,
     #[cfg(test)]
     fail_uploads: bool,
@@ -76,6 +78,8 @@ impl MockTg {
                 fail_reads: false,
                 #[cfg(test)]
                 fail_406: false,
+                #[cfg(test)]
+                fail_td_406: false,
                 #[cfg(test)]
                 fail_reacts: false,
                 #[cfg(test)]
@@ -132,6 +136,12 @@ impl MockTg {
     #[cfg(test)]
     pub(crate) fn fail_with_406(&self) {
         self.lock().fail_406 = true;
+    }
+
+    /// Force chats/login/full-photo calls to fail with a typed TDLib 406.
+    #[cfg(test)]
+    pub(crate) fn fail_with_td_406(&self) {
+        self.lock().fail_td_406 = true;
     }
 
     #[cfg(test)]
@@ -389,12 +399,25 @@ fn rpc_406() -> anyhow::Error {
     ))
 }
 
+/// Typed TDLib 406 the way the td-core adapter surfaces it.
+#[cfg(test)]
+fn td_406() -> anyhow::Error {
+    anyhow::Error::new(td_core::TdError {
+        code: 406,
+        message: "fixture td 406".into(),
+    })
+}
+
 impl TgClient for MockTg {
     async fn chats(&self) -> anyhow::Result<Vec<Chat>> {
         let data = self.lock();
         #[cfg(test)]
         if data.fail_406 {
             return Err(rpc_406());
+        }
+        #[cfg(test)]
+        if data.fail_td_406 {
+            return Err(td_406());
         }
         #[cfg(test)]
         anyhow::ensure!(!data.fail_dialogs, "fixture dialog request failed");
@@ -468,6 +491,10 @@ impl TgClient for MockTg {
         #[cfg(test)]
         if self.lock().fail_406 {
             return Err(rpc_406());
+        }
+        #[cfg(test)]
+        if self.lock().fail_td_406 {
+            return Err(td_406());
         }
         Ok(())
     }
@@ -809,6 +836,10 @@ impl TgClient for MockTg {
         #[cfg(test)]
         if self.lock().fail_406 {
             return Err(rpc_406());
+        }
+        #[cfg(test)]
+        if self.lock().fail_td_406 {
+            return Err(td_406());
         }
         Ok(LoginStep::Code {
             hint: "code".into(),

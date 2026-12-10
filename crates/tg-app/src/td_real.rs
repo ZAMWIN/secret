@@ -156,7 +156,10 @@ fn socks5_addr(raw: &str) -> Option<(String, u16)> {
 }
 
 fn td_error(error: tdlib_rs::types::Error) -> anyhow::Error {
-    anyhow::anyhow!("TDLib error {}: {}", error.code, error.message)
+    anyhow::Error::new(td_core::TdError {
+        code: error.code,
+        message: error.message,
+    })
 }
 
 /// Display name for a sender id (TDLib users are positive, chats negative).
