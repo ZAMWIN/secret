@@ -21,9 +21,10 @@ carry the current status.
   chat-qualified at production and validated against the captured chat.
 - **A09 closed** — the startup banner only prints a parsed host:port or
   `invalid`, never the raw `TG_MT_PROXY_ADDR` value, with redaction tests.
-- **A02 partial (open, risky)** — reads go through `ReadQueue` + spawned task
-  and a failed read restores the badge, but `ChatRead` is still emitted
-  before server confirmation and a failed target is not retried.
+- **A02 closed in code (live receipts Manual-pending)** — `ChatRead` is
+  emitted only after server confirmation (`2777beb`); a failed read
+  restores the badge and retries its target exactly once. `MarkRead` with
+  no loaded target no longer clears the badge locally (nothing to confirm).
 - **A07 closed in code (live delivery Manual-pending)** — grammers-typed
   suppression and the worker bypasses (`0b5f736`), plus typed TDLib codes
   end-to-end (`td_core::TdError`), the shared

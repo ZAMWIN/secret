@@ -21,10 +21,11 @@ reviews the diff after the tests).
    (owner re-audit).** Fixed in `6b0c74d`; see resolutions in
    [AUDIT.md](AUDIT.md).
 2. **A02 — read errors discarded; badge clears without server receipt** — risky —
-   Partially fixed. Reads go through `ReadQueue` + a spawned task, the RPC
-   result is kept, and a failed read restores the unread badge. Still open:
-   `Delta::ChatRead` is emitted before server confirmation and a failed
-   target is not retried.
+   **Closed in code 2026-12-10** (`2777beb`): `ChatRead` is emitted only
+   after server confirmation, a failed read restores the badge and retries
+   its target exactly once. Manual-pending: live read receipts. Note:
+   `MarkRead` for a chat with no loaded messages has no target to confirm,
+   so its badge no longer clears locally.
 3. **A04 — persisted JSON has no version or struct defaults** — normal —
    **Closed 2026-12-10 (owner re-audit).** Versioned files with struct-level
    defaults, legacy-shape loading and `.invalid` preservation in
@@ -67,17 +68,25 @@ reviews the diff after the tests).
 
 ## Reactions follow-up (owner review of commit `99a3d17`)
 
-14. **RX-1 — unknown reaction kinds** — normal — Open. Emoji reactions are
-    parsed with `filter_map`, so unknown/custom kinds cannot panic, but there is
-    no explicit test for an unknown variant.
-15. **RX-2 — reactions event is a snapshot** — normal — Applied as a replacement
-    in `Delta::Reactions` (idempotent); ordering comes from the TL list. Open:
-    confirm chip order is stable and add a snapshot/idempotence test.
-16. **RX-3 — optimistic send with rollback** — normal — Open. `React` awaits the
-    RPC; on failure it shows a toast but never rolls back an optimistic chip.
+14. **RX-1 — unknown reaction kinds** — normal — **Closed 2026-12-10.**
+    Both adapters skip non-emoji kinds via `filter_map` (no panic, no
+    placeholder); explicit tests exist for custom/paid kinds in tg-core and
+    TDLib mapping (`unknown_reaction_kinds_are_skipped`,
+    `paid_and_custom_kinds_between_emojis_are_skipped_preserving_order`).
+    Custom/paid reactions are intentionally not rendered yet.
+15. **RX-2 — reactions event is a snapshot** — normal — **Closed
+    2026-12-10.** `Delta::Reactions` replaces wholesale; order is the
+    server list order as-is. Tests cover replacement, repeat-application
+    order stability, and snapshots for missing messages being dropped.
+16. **RX-3 — optimistic send with rollback** — normal — **Closed
+    (stale item).** Rollback exists: a failed `react` restores the previous
+    snapshot and toasts; covered by
+    `a_failed_reaction_rolls_back_the_optimistic_chip`.
 17. **RX-4 — restricted reaction sets** — risky — Open. Server-side allowed
-    reactions are not requested, so a restricted chat can reject a send; the
-    error is surfaced but the restriction is not known in advance.
+    reactions are not requested (`getMessageAvailableReactions` exists in
+    tdlib-rs but is unused), so a restricted chat can reject a send; the
+    rejection rolls back with a toast (RX-3) but the restriction is not
+    known in advance. Precheck design + live error codes are Manual-pending.
 
 ## Unverified during STEER-1
 
