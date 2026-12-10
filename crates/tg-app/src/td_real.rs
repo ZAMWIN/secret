@@ -113,6 +113,92 @@ async fn next_step(session: &mut td_core::TdSession) -> Result<td_core::AuthStep
     }
 }
 
+/// How TDLib reaches Telegram: directly (e.g. through a VPN), via a native
+/// MTProto proxy (tg-ws-proxy), or via the local SOCKS5 bridge. SELECTED at
+/// connect time from the UI override, else from the environment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProxyRoute {
+    /// No proxy; any proxy from a previous session is disabled in TDLib.
+    Direct,
+    /// `addProxy` with `ProxyTypeMtproto` straight to tg-ws-proxy.
+    Native,
+    /// `addProxy` SOCKS5 to the local bridge, which dials tg-ws-proxy.
+    Socks,
+}
+
+impl ProxyRoute {
+    /// Short label for the login-screen toggle.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Direct => "Proxy: Direct (VPN)",
+            Self::Native => "Proxy: MTProto (1443)",
+            Self::Socks => "Proxy: SOCKS bridge",
+        }
+    }
+
+    /// Next route in the toggle cycle.
+    pub fn next(self) -> Self {
+        match self {
+            Self::Direct => Self::Native,
+            Self::Native => Self::Socks,
+            Self::Socks => Self::Direct,
+        }
+    }
+}
+
+/// UI-selected route for the next connect; 0 means "follow the environment".
+static PROXY_ROUTE_OVERRIDE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Pick the route for the login-screen toggle's next reconnect.
+pub fn set_proxy_route_override(route: ProxyRoute) {
+    let value = match route {
+        ProxyRoute::Direct => 1,
+        ProxyRoute::Native => 2,
+        ProxyRoute::Socks => 3,
+    };
+    PROXY_ROUTE_OVERRIDE.store(value, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn proxy_route_override() -> Option<ProxyRoute> {
+    match PROXY_ROUTE_OVERRIDE.load(std::sync::atomic::Ordering::Relaxed) {
+        1 => Some(ProxyRoute::Direct),
+        2 => Some(ProxyRoute::Native),
+        3 => Some(ProxyRoute::Socks),
+        _ => None,
+    }
+}
+
+/// The route the environment alone selects: SOCKS URL wins, then an
+/// MTProxy secret, else direct.
+pub fn configured_proxy_route() -> ProxyRoute {
+    resolve_proxy_route(
+        None,
+        std::env::var("TG_PROXY_URL")
+            .ok()
+            .as_deref()
+            .and_then(socks5_addr)
+            .is_some(),
+        std::env::var("TG_MT_PROXY_SECRET").is_ok_and(|secret| !secret.trim().is_empty()),
+    )
+}
+
+fn resolve_proxy_route(
+    override_route: Option<ProxyRoute>,
+    socks_configured: bool,
+    secret_configured: bool,
+) -> ProxyRoute {
+    if let Some(route) = override_route {
+        return route;
+    }
+    if socks_configured {
+        ProxyRoute::Socks
+    } else if secret_configured {
+        ProxyRoute::Native
+    } else {
+        ProxyRoute::Direct
+    }
+}
+
 /// Start the shared SOCKS5 bridge once; reconnects reuse it.
 static PROXY_BRIDGE: tokio::sync::OnceCell<()> = tokio::sync::OnceCell::const_new();
 
@@ -126,9 +212,13 @@ pub async fn connect(
         .ok()
         .as_deref()
         .and_then(socks5_addr);
+    let secret = std::env::var("TG_MT_PROXY_SECRET")
+        .ok()
+        .filter(|secret| !secret.trim().is_empty());
+    let route = resolve_proxy_route(proxy_route_override(), socks5.is_some(), secret.is_some());
     // The local SOCKS5->obfuscated2 bridge only serves the SOCKS5 path; the
     // native MTProto path below talks to tg-ws-proxy directly, no bridge.
-    if socks5.is_some() {
+    if route == ProxyRoute::Socks {
         PROXY_BRIDGE
             .get_or_try_init(|| async {
                 if let Some(config) = tg_core::proxy_bridge::from_env()? {
@@ -145,13 +235,21 @@ pub async fn connect(
         api_hash: api_hash.to_owned(),
     })
     .await;
-    if let Some((server, port, username, password)) = socks5 {
-        session.set_proxy_with_auth(server, port, username, password);
-    } else if let Ok(secret) = std::env::var("TG_MT_PROXY_SECRET") {
-        if !secret.trim().is_empty() {
+    match route {
+        ProxyRoute::Socks => {
+            let Some((server, port, username, password)) = socks5 else {
+                anyhow::bail!("SOCKS route selected but TG_PROXY_URL is not set");
+            };
+            session.set_proxy_with_auth(server, port, username, password);
+        }
+        ProxyRoute::Native => {
+            let Some(secret) = secret else {
+                anyhow::bail!("MTProto route selected but TG_MT_PROXY_SECRET is not set");
+            };
             let (server, port) = mtproto_addr()?;
             session.set_mtproto_proxy(server, port, secret);
         }
+        ProxyRoute::Direct => session.set_direct(),
     }
     Ok(TdTg::from_session(session))
 }
@@ -1278,6 +1376,33 @@ mod tests {
             .entities
             .iter()
             .any(|entity| matches!(entity.r#type, tdlib_rs::enums::TextEntityType::Mention)));
+    }
+
+    #[test]
+    fn proxy_route_resolution_prefers_override_then_socks_then_secret() {
+        use super::{resolve_proxy_route, ProxyRoute};
+        // Environment only: SOCKS URL wins over a secret, secret over direct.
+        assert_eq!(resolve_proxy_route(None, true, true), ProxyRoute::Socks);
+        assert_eq!(resolve_proxy_route(None, true, false), ProxyRoute::Socks);
+        assert_eq!(resolve_proxy_route(None, false, true), ProxyRoute::Native);
+        assert_eq!(resolve_proxy_route(None, false, false), ProxyRoute::Direct);
+        // The login-screen toggle beats every environment combination.
+        assert_eq!(
+            resolve_proxy_route(Some(ProxyRoute::Direct), true, true),
+            ProxyRoute::Direct
+        );
+        assert_eq!(
+            resolve_proxy_route(Some(ProxyRoute::Native), true, false),
+            ProxyRoute::Native
+        );
+        assert_eq!(
+            resolve_proxy_route(Some(ProxyRoute::Socks), false, false),
+            ProxyRoute::Socks
+        );
+        // The toggle cycles through all three routes and back.
+        assert_eq!(ProxyRoute::Direct.next(), ProxyRoute::Native);
+        assert_eq!(ProxyRoute::Native.next(), ProxyRoute::Socks);
+        assert_eq!(ProxyRoute::Socks.next(), ProxyRoute::Direct);
     }
 
     #[test]

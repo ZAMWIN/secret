@@ -62,6 +62,8 @@ pub enum Message {
     LoginSubmit,
     /// Establish a fresh connection using the current startup configuration.
     Reconnect,
+    /// Cycle the proxy route (Direct / MTProto / SOCKS) and reconnect.
+    CycleProxyRoute,
     /// Copy text to the system clipboard.
     Copy(String),
     /// The clipboard write finished; show a short confirmation.

@@ -17,6 +17,7 @@ pub struct TdSession {
     step: AuthStep,
     proxy: Option<(String, u16, String, String)>,
     mtproto_proxy: Option<(String, u16, String)>,
+    direct: bool,
     proxy_applied: bool,
     requested: bool,
     pending: Option<tokio::sync::oneshot::Receiver<anyhow::Result<()>>>,
@@ -43,6 +44,7 @@ impl TdSession {
             step: AuthStep::Parameters,
             proxy: None,
             mtproto_proxy: None,
+            direct: false,
             proxy_applied: false,
             requested: false,
             pending: None,
@@ -75,6 +77,12 @@ impl TdSession {
         secret: impl Into<String>,
     ) {
         self.mtproto_proxy = Some((server.into(), port, secret.into()));
+    }
+
+    /// Connect directly, disabling any proxy a previous session on the
+    /// shared client may have registered.
+    pub fn set_direct(&mut self) {
+        self.direct = true;
     }
 
     /// The TDLib client, for requests that do not belong to sign-in.
@@ -199,6 +207,9 @@ impl TdSession {
                             .set_mtproto_proxy(&server, port, &secret)
                             .await?;
                     }
+                    self.proxy_applied = true;
+                } else if self.direct {
+                    self.client.disable_all_proxies().await?;
                     self.proxy_applied = true;
                 }
             }

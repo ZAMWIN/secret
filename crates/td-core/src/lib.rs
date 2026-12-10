@@ -244,6 +244,16 @@ impl TdClient {
         Ok(())
     }
 
+    /// Forget every proxy previously added to this client. Needed when a
+    /// reconnect on the shared client switches to a direct connection: the
+    /// old proxy would otherwise stay registered in TDLib.
+    pub async fn disable_all_proxies(&self) -> anyhow::Result<()> {
+        tdlib_rs::functions::disable_proxy(self.id)
+            .await
+            .map_err(td_error)?;
+        Ok(())
+    }
+
     /// Sign out and destroy the local TDLib data.
     pub async fn log_out(&self) -> anyhow::Result<()> {
         tdlib_rs::functions::log_out(self.id)

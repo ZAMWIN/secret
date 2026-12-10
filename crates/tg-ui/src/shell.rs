@@ -61,6 +61,8 @@ pub struct App {
     notice_since: Option<Instant>,
     /// Which adapter is active, used by the window title.
     pub mode: Mode,
+    /// Proxy route shown on the login screen; cycled by the toggle button.
+    proxy_route: tg_app::td_real::ProxyRoute,
     /// Per-chat drafts restored from disk.
     pub drafts: BTreeMap<i64, String>,
     writing_drafts: bool,
@@ -107,6 +109,7 @@ impl Default for App {
         };
         Self {
             mode,
+            proxy_route: tg_app::td_real::configured_proxy_route(),
             drafts: if mode == Mode::Real && !cfg!(test) {
                 persist::load_drafts()
             } else {
@@ -516,6 +519,11 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
                 app.login_error = None;
             }
             Task::none()
+        }
+        Message::CycleProxyRoute => {
+            app.proxy_route = app.proxy_route.next();
+            tg_app::td_real::set_proxy_route_override(app.proxy_route);
+            update(app, Message::Reconnect)
         }
         Message::Reconnect => {
             app.connection_attempt = app.connection_attempt.wrapping_add(1);
@@ -1414,6 +1422,9 @@ fn login_view(app: &App) -> Element<'_, Message> {
             }
         }
     }
+    if app.mode == Mode::Real {
+        login = login.push(button(app.proxy_route.label()).on_press(Message::CycleProxyRoute));
+    }
     container(
         login
             .spacing(12)
@@ -1674,6 +1685,17 @@ mod tests {
         assert_eq!(app.connection_attempt, attempt);
         assert_eq!(app.state.login, LoginStep::Phone);
         assert_eq!(app.state.selected, None);
+    }
+
+    #[test]
+    fn cycling_the_proxy_route_reconnects_with_the_next_route() {
+        let mut app = App::default();
+        let before = app.proxy_route;
+        let attempt = app.connection_attempt;
+        let _ = update(&mut app, Message::CycleProxyRoute);
+        assert_eq!(app.proxy_route, before.next());
+        assert_eq!(app.connection_attempt, attempt.wrapping_add(1));
+        assert_eq!(app.state.status, Status::Connecting);
     }
 
     #[test]
