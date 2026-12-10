@@ -22,6 +22,10 @@ use crate::td_live::{Download, LiveBridge};
 
 /// Upper bound for one dialog fetch, matching the app's dialog cap.
 const DIALOG_LIMIT: i32 = 1_000;
+/// Dialogs fetched from TDLib at once during `chats()` bootstrap; the rest
+/// wait on the semaphore, so round-trips overlap without unbounded tasks
+/// in flight.
+const DIALOG_FETCH_CONCURRENCY: usize = 8;
 /// Page size for search results.
 const SEARCH_LIMIT: i32 = 50;
 /// Custom folders are offset past the reserved ids 0 (All) and 1 (Archived).
@@ -385,6 +389,48 @@ fn login_step(step: td_core::AuthStep) -> LoginStep {
     }
 }
 
+/// Fetch and map one dialog behind the concurrency semaphore.
+///
+/// Returns `None` when the dialog must be skipped: the semaphore closed
+/// (logged here) or `getChat` failed (logged with the original warning,
+/// including the parse-failure panic `td_core::call` turns into an error).
+/// A failed `getUser` enrichment never drops the dialog.
+async fn fetch_dialog(
+    client: TdClient,
+    id: i64,
+    semaphore: Arc<tokio::sync::Semaphore>,
+) -> Option<Chat> {
+    // Held across the awaits below on purpose: the permit is the bound.
+    let _permit = match semaphore.acquire().await {
+        Ok(permit) => permit,
+        Err(error) => {
+            tracing::warn!(chat_id = id, %error, "skipping dialog after failed semaphore acquire");
+            return None;
+        }
+    };
+    // A chat whose payload the generated types cannot parse (schema drift
+    // in tdjson) is skipped instead of killing the bootstrap.
+    let tdlib_rs::enums::Chat::Chat(chat) =
+        match td_core::call(tdlib_rs::functions::get_chat(id, client.id())).await {
+            Ok(chat) => chat,
+            Err(error) => {
+                tracing::warn!(chat_id = id, %error, "skipping dialog after failed getChat");
+                return None;
+            }
+        };
+    let mut mapped = map_chat(&chat);
+    if let ChatType::Private(private) = &chat.r#type {
+        if let Ok(tdlib_rs::enums::User::User(user)) =
+            td_core::call(tdlib_rs::functions::get_user(private.user_id, client.id())).await
+        {
+            mapped.is_contact = user.is_contact;
+            mapped.is_bot = matches!(user.r#type, tdlib_rs::enums::UserType::Bot(_));
+            mapped.online = matches!(user.status, tdlib_rs::enums::UserStatus::Online(_));
+        }
+    }
+    Some(mapped)
+}
+
 impl TgClient for TdTg {
     async fn chats(&self) -> Result<Vec<Chat>> {
         let mut ids = self.chat_ids(None).await?;
@@ -393,34 +439,30 @@ impl TgClient for TdTg {
             let mut seen: std::collections::HashSet<i64> = ids.iter().copied().collect();
             ids.extend(archived.into_iter().filter(|id| seen.insert(*id)));
         }
-        let mut result = Vec::with_capacity(ids.len());
-        for id in ids {
-            // A chat whose payload the generated types cannot parse (schema
-            // drift in tdjson) is skipped instead of killing the bootstrap.
-            let tdlib_rs::enums::Chat::Chat(chat) = match td_core::call(
-                tdlib_rs::functions::get_chat(id, self.client.id()),
-            )
-            .await
-            {
-                Ok(chat) => chat,
+        // Fetch dialogs concurrently, bounded by a semaphore: each spawned
+        // task maps one id behind a permit, so at most
+        // DIALOG_FETCH_CONCURRENCY getChat/getUser round-trips are in flight.
+        // Handles stay in `ids` order and are awaited in that order, which
+        // preserves the original ordering regardless of completion order.
+        let semaphore = Arc::new(tokio::sync::Semaphore::new(DIALOG_FETCH_CONCURRENCY));
+        let mut handles = Vec::with_capacity(ids.len());
+        for id in ids.iter().copied() {
+            let client = self.client.clone();
+            let semaphore = Arc::clone(&semaphore);
+            handles.push(tokio::spawn(async move {
+                fetch_dialog(client, id, semaphore).await
+            }));
+        }
+        let mut result = Vec::with_capacity(handles.len());
+        for (handle, id) in handles.into_iter().zip(ids.iter().copied()) {
+            match handle.await {
+                Ok(Some(chat)) => result.push(chat),
+                // fetch_dialog already logged the failed getChat.
+                Ok(None) => {}
                 Err(error) => {
-                    tracing::warn!(chat_id = id, %error, "skipping dialog after failed getChat");
-                    continue;
-                }
-            };
-            let mut mapped = map_chat(&chat);
-            if let ChatType::Private(private) = &chat.r#type {
-                if let Ok(tdlib_rs::enums::User::User(user)) = td_core::call(
-                    tdlib_rs::functions::get_user(private.user_id, self.client.id()),
-                )
-                .await
-                {
-                    mapped.is_contact = user.is_contact;
-                    mapped.is_bot = matches!(user.r#type, tdlib_rs::enums::UserType::Bot(_));
-                    mapped.online = matches!(user.status, tdlib_rs::enums::UserStatus::Online(_));
+                    tracing::warn!(chat_id = id, %error, "skipping dialog after failed mapping");
                 }
             }
-            result.push(mapped);
         }
         Ok(result)
     }
