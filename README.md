@@ -42,6 +42,16 @@ Traffic: `grammers -> SOCKS5:1081 -> obfuscated2 -> 127.0.0.1:1443 ->
 tg-ws-proxy -> WSS -> Telegram DC`. Unset `TG_MT_PROXY_SECRET` to connect
 directly.
 
+With the TDLib backend there are three routes, switchable with the
+**Proxy** button on the login screen (Direct / MTProto / SOCKS bridge);
+switching reconnects in place. Environment precedence when no button was
+pressed: `TG_PROXY_URL` set → SOCKS bridge route; else
+`TG_MT_PROXY_SECRET` set → native MTProto proxy to
+`TG_MT_PROXY_ADDR` (default `127.0.0.1:1443`), no bridge; else direct
+connection (for example through a VPN). Route failures are named in the
+login error (`Proxy at … is unreachable`) and connection states are
+logged at `td_core::session` under `RUST_LOG=debug`.
+
 ## Build
 
 - `cargo build` — no C++ toolchain needed.
