@@ -58,7 +58,10 @@ fn spawn_on(listener: TcpListener, config: Config, tcp_nodelay: bool) -> JoinHan
                 },
                 Some(result) = connections.join_next() => match result {
                     Ok(Ok(())) => {}
-                    Ok(Err(err)) => tracing::debug!(error = %err, "proxy bridge connection closed"),
+                    // Full chain: the context alone ("bridge pipe") cannot
+                    // tell a reset from a timeout. Causes here are io errors
+                    // and local socket contexts only, never payloads/secrets.
+                    Ok(Err(err)) => tracing::debug!(error = format!("{err:#}"), "proxy bridge connection closed"),
                     Err(err) => tracing::debug!(error = %err, "proxy bridge task failed"),
                 }
             }
