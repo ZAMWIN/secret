@@ -117,7 +117,7 @@ fn display_proxy_addr(raw: Option<&str>) -> String {
 pub fn banner(startup: &Startup) -> String {
     let proxy = format!(
         "{} (proxy_url={}, bridge={})",
-        startup.proxy_addr,
+        display_proxy_addr(Some(&startup.proxy_addr)),
         if startup.has_proxy_url { "on" } else { "off" },
         if startup.has_bridge_secret {
             "on"
@@ -208,6 +208,15 @@ mod tests {
         assert_eq!(display_proxy_addr(Some("127.0.0.1:1443")), "127.0.0.1:1443");
         assert_eq!(display_proxy_addr(Some("user:pass@host:1")), "invalid");
         assert_eq!(display_proxy_addr(None), "127.0.0.1:1443");
+    }
+
+    #[test]
+    fn banner_redacts_a_raw_proxy_addr_on_a_hand_built_startup() {
+        let mut info = startup(Mode::Real);
+        info.proxy_addr = "user:pass@127.0.0.1:1443".into();
+        let text = banner(&info);
+        assert!(text.contains("invalid"));
+        assert!(!text.contains("user:pass"));
     }
 
     #[test]

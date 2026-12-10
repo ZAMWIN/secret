@@ -93,8 +93,12 @@ fn install(count: u32) {
     // SAFETY: COM initialization is idempotent per thread; failure simply
     // leaves the overlay unset for this tick.
     let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+    // SAFETY: GetForegroundWindow has no preconditions; a null handle is
+    // tolerated by the next call, leaving pid 0 and returning early below.
     let hwnd = unsafe { GetForegroundWindow() };
     let mut pid = 0u32;
+    // SAFETY: pid outlives the call and &mut pid is valid for its duration;
+    // an invalid hwnd simply leaves pid untouched at 0.
     unsafe {
         GetWindowThreadProcessId(hwnd, Some(&mut pid));
     }
