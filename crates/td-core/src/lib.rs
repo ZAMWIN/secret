@@ -87,6 +87,10 @@ pub struct TdlibParameters {
     pub api_id: i32,
     /// Telegram application hash.
     pub api_hash: String,
+    /// Use Telegram's isolated test data centers instead of production.
+    /// Test accounts there cannot see production chats and vice versa;
+    /// callers must pair this with a separate database directory.
+    pub use_test_dc: bool,
 }
 
 /// One TDLib client with its update fan-out.
@@ -258,7 +262,7 @@ impl TdClient {
     /// Submit TDLib parameters; call once the state is [`AuthStep::Parameters`].
     pub async fn configure(&self, parameters: &TdlibParameters) -> anyhow::Result<()> {
         tdlib_rs::functions::set_tdlib_parameters(
-            false,
+            parameters.use_test_dc,
             parameters.database_directory.to_string_lossy().into_owned(),
             parameters.files_directory.to_string_lossy().into_owned(),
             String::new(),
@@ -458,6 +462,7 @@ mod tests {
             files_directory: directory.join("files"),
             api_id: 1,
             api_hash: "0".repeat(32),
+            use_test_dc: false,
         };
         tokio::time::timeout(Duration::from_secs(30), client.configure(&parameters))
             .await

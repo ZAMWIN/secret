@@ -355,6 +355,7 @@ mod tests {
             files_directory: directory.join("files"),
             api_id: 1,
             api_hash: "0".repeat(32),
+            use_test_dc: false,
         };
         let mut session = TdSession::new(parameters);
 

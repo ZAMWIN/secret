@@ -49,6 +49,21 @@ pub struct Startup {
     pub has_proxy_url: bool,
     /// Whether an MTProto bridge secret is configured (value never printed).
     pub has_bridge_secret: bool,
+    /// Telegram test data centers (`TG_TD_USE_TEST_DC=1`): isolated
+    /// environment with its own database directory under `tdlib-test`.
+    pub use_test_dc: bool,
+}
+
+/// Parse the test-DC opt-in: exact `1` after trimming, like `TG_RS_PERF`.
+pub fn test_dc_from(value: Option<&str>) -> bool {
+    value.is_some_and(|value| value.trim() == "1")
+}
+
+/// TDLib data directory for a data dir. Test DCs get their own tree so a
+/// test session can never share (or lock) the production database.
+pub fn tdlib_dir(data_dir: &Path, use_test_dc: bool) -> PathBuf {
+    let leaf = if use_test_dc { "tdlib-test" } else { "tdlib" };
+    data_dir.join("tg-rs").join(leaf)
 }
 
 /// Resolve credentials from the runtime environment and build a [`Startup`].
@@ -72,6 +87,7 @@ pub fn detect(args: &[String]) -> Startup {
             has_session: false,
             has_proxy_url: false,
             has_bridge_secret: false,
+            use_test_dc: false,
         };
     }
     if !cfg!(test) {
@@ -81,7 +97,8 @@ pub fn detect(args: &[String]) -> Startup {
     let env_path = std::env::var("TG_SESSION_PATH").ok();
     let data_dir = dirs::data_dir().unwrap_or_else(|| PathBuf::from("."));
     let session_path = tg_core::tg::auth::resolve_session_path(env_path.as_deref(), &data_dir);
-    let tdlib_path = data_dir.join("tg-rs").join("tdlib");
+    let use_test_dc = test_dc_from(std::env::var("TG_TD_USE_TEST_DC").ok().as_deref());
+    let tdlib_path = tdlib_dir(&data_dir, use_test_dc);
     let has_session = match backend {
         Backend::Grammers => session_path.exists(),
         Backend::Tdlib => tdlib_path.join("db").exists(),
@@ -95,6 +112,7 @@ pub fn detect(args: &[String]) -> Startup {
         has_proxy_url: std::env::var("TG_PROXY_URL").is_ok_and(|value| !value.trim().is_empty()),
         has_bridge_secret: std::env::var("TG_MT_PROXY_SECRET")
             .is_ok_and(|value| !value.trim().is_empty()),
+        use_test_dc,
         session_path,
         tdlib_path,
         proxy_addr,
@@ -136,7 +154,7 @@ pub fn banner(startup: &Startup) -> String {
         Mode::Real => "phone-code-2fa",
     };
     format!(
-        "tg-rs {} | mode={} | backend={} | session={} | proxy={} | login={}",
+        "tg-rs {} | mode={} | backend={} | dc={} | session={} | proxy={} | login={}",
         startup.version,
         match startup.mode {
             Mode::Mock => "mock",
@@ -148,6 +166,11 @@ pub fn banner(startup: &Startup) -> String {
                 Backend::Grammers => "grammers",
                 Backend::Tdlib => "tdlib",
             },
+        },
+        match startup.mode {
+            Mode::Mock => "mock",
+            Mode::Real if startup.use_test_dc => "test",
+            Mode::Real => "prod",
         },
         session,
         proxy,
@@ -175,7 +198,30 @@ mod tests {
             has_session: true,
             has_proxy_url: true,
             has_bridge_secret: true,
+            use_test_dc: false,
         }
+    }
+
+    #[test]
+    fn test_dc_opt_in_is_exact_one_and_uses_its_own_dir() {
+        assert!(test_dc_from(Some("1")));
+        assert!(test_dc_from(Some(" 1 ")));
+        assert!(!test_dc_from(None));
+        assert!(!test_dc_from(Some("true")));
+        assert!(!test_dc_from(Some("0")));
+        let base = PathBuf::from("C:/tmp/data");
+        assert_eq!(
+            tdlib_dir(&base, false),
+            PathBuf::from("C:/tmp/data/tg-rs/tdlib")
+        );
+        assert_eq!(
+            tdlib_dir(&base, true),
+            PathBuf::from("C:/tmp/data/tg-rs/tdlib-test")
+        );
+        let mut info = startup(Mode::Real);
+        info.use_test_dc = true;
+        assert!(banner(&info).contains("dc=test"));
+        assert!(banner(&startup(Mode::Real)).contains("dc=prod"));
     }
 
     #[test]

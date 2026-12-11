@@ -41,7 +41,7 @@ call.
 | --- | --- |
 | `set_log_verbosity_level` | Errors-only TDLib logging (1), set before the first state request. |
 | `get_authorization_state` | Kicks the update stream; response deliberately discarded. |
-| `set_tdlib_parameters` | Applies DB/files dirs + api_id/api_hash (`TdClient::configure`). |
+| `set_tdlib_parameters` | Applies DB/files dirs + api_id/api_hash + `use_test_dc` (`TdClient::configure`; test-DC opt-in via `TG_TD_USE_TEST_DC=1` in tg-app startup, paired with the separate `tdlib-test` directory — see MANUAL_TESTS). |
 | `add_proxy` | Registers proxy before first connection: SOCKS5 (`ProxyTypeSocks5`, local bridge) or MTProto (`ProxyTypeMtproto`, native, hex secret). Only after parameters. |
 | `disable_proxy` | Direct route: clears any proxy left on the shared client by a previous session, so Direct does not silently stay proxied. |
 | `get_option` | Reads `version` for the pinned-version gate (runtime tdjson version vs pinned 1.8.61; mismatch hard-fails unless `TG_RS_ALLOW_TD_VERSION_MISMATCH=1`). |

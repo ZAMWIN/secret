@@ -103,6 +103,33 @@ directs otherwise for a specific check.
 | T12 | Settings toggles live | Auto-download pause, hidden view counters, sender-avatar toggle take effect without restart where designed |
 | T13 | Network drop 30 s → reconnect | Visible offline state, then reconnect and live updates resume without reopening the chat |
 
+## Test-DC smoke (TDLib test servers — owner-run, isolated environment)
+
+TDLib's test data centers are a completely separate environment: test
+accounts cannot see production chats and production cannot see them. This
+is the safest way to exercise login/flows live without touching the real
+account. Automated agent checks remain mock-only; this section is for the
+owner's interactive run (a login code still has to be entered by a human).
+
+1. Set `$env:TG_TD_USE_TEST_DC = "1"` (exact value `1`). Your own
+   `TG_API_ID`/`TG_API_HASH` are still required.
+2. The database/files live under `%APPDATA%\tg-rs\tdlib-test` (never the
+   production `tdlib` tree); the startup banner must show `dc=test`.
+3. Sign in with a **test account** (phone/code/2FA as prompted). Code
+   length is server-driven (`authenticationCodeTypeSms.length`); test
+   accounts historically used a 5-digit code — if you get
+   `PHONE_CODE_INVALID`, re-check the code from the account's other
+   logged-in session/app instead of retrying blindly.
+4. Note: registering a *brand-new* test account from third-party apps may
+   be disabled by Telegram (register once via the official client's test
+   login: iOS Settings ×10 → Login to another account → Test), then sign
+   in here with that account.
+5. Exercise send/edit/delete/react/forward/logout freely here — nothing
+   touches the production account. Delete `tdlib-test` to reset.
+6. Unset the env var to return to production (`dc=prod`, `tdlib` tree).
+
+Status: Manual-pending (switch implemented; owner to run the flow).
+
 ## Device matrix (sample at least the shaded rows for v0.1)
 
 | Dimension | Values to sample | Status |

@@ -245,6 +245,7 @@ pub async fn connect(
         files_directory: startup.tdlib_path.join("files"),
         api_id,
         api_hash: api_hash.to_owned(),
+        use_test_dc: startup.use_test_dc,
     })
     .await;
     match route {

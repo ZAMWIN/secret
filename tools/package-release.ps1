@@ -64,6 +64,10 @@ libssl-3-x64.dll, zlib1.dll) in the same folder.
 4. Run:  .\tg-rs.exe
    Sign in with phone, code and 2FA password when prompted.
 
+Optional: `$env:TG_TD_USE_TEST_DC = "1"` switches to Telegram's isolated
+test servers (separate tdlib-test data; banner shows dc=test) — useful to
+try login/flows without touching your real account. Unset to return.
+
 Data lives under %APPDATA%\tg-rs (tdlib database and downloaded files).
 The files cache is capped in Settings (default 1 GiB).
 
