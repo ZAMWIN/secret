@@ -48,6 +48,7 @@ struct BubbleOptions<'a> {
     width: u32,
     clock: String,
     avatar: Option<&'a Arc<RasterImage>>,
+    footer_inline: bool,
 }
 
 /// Return to the latest message. The offset starts at the bottom edge.
@@ -105,31 +106,42 @@ pub fn bubble_width_for(text: &str, chat_width: u32, scale: u16) -> u32 {
 /// Upper bound on memoized bubble widths, cleared wholesale when exceeded.
 const WIDTH_CACHE_CAP: usize = 4_096;
 
+/// Width-cache key: message id, content hash, chat width, font scale and
+/// footer width (the footer changes bubble geometry).
+type WidthCacheKey = (i64, u64, u32, u16, u32);
+
 thread_local! {
-    static WIDTH_CACHE: RefCell<HashMap<(i64, u64, u32, u16), u32>> =
+    static WIDTH_CACHE: RefCell<HashMap<WidthCacheKey, layout_core::BubbleGeometry>> =
         RefCell::new(HashMap::new());
 }
 
-/// Memoized [`bubble_width_for`] keyed by message content and layout inputs.
-///
-/// A rebuild after one new message would otherwise re-wrap the whole open
-/// history; unchanged rows now reuse their width.
-fn cached_bubble_width(message: &Message, chat_width: u32, scale: u16) -> u32 {
+/// Memoized bubble geometry including the footer-fit decision; the footer
+/// width is part of the key because view counts and ticks change it.
+fn cached_bubble_geometry(
+    message: &Message,
+    footer_width_value: u32,
+    chat_width: u32,
+    scale: u16,
+) -> layout_core::BubbleGeometry {
     let mut hasher = DefaultHasher::new();
     message.text.hash(&mut hasher);
     message.rich_text.hash(&mut hasher);
-    let key = (message.id, hasher.finish(), chat_width, scale);
+    let text_hash = hasher.finish();
     WIDTH_CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
-        if let Some(width) = cache.get(&key) {
-            return *width;
+        let key = (message.id, text_hash, chat_width, scale, footer_width_value);
+        if let Some(geometry) = cache.get(&key) {
+            return *geometry;
         }
         if cache.len() >= WIDTH_CACHE_CAP {
             cache.clear();
         }
-        let width = bubble_width_for(&message.text, chat_width, scale);
-        cache.insert(key, width);
-        width
+        let geometry =
+            layout_core::bubble_geometry(&message.text, chat_width, footer_width_value, |s| {
+                measure_text(s, scale)
+            });
+        cache.insert(key, geometry);
+        geometry
     })
 }
 
@@ -171,6 +183,120 @@ fn from_top_progress(relative_y: f32) -> f32 {
     } else {
         1.0
     }
+}
+
+/// True when the whole (trimmed) text is one emoji grapheme cluster,
+/// including ZWJ sequences, skin tones, flags and variation selectors.
+fn single_emoji(text: &str) -> bool {
+    fn is_emoji_base(codepoint: u32) -> bool {
+        matches!(
+            codepoint,
+            0x1f000..=0x1faff
+                | 0x2600..=0x27bf
+                | 0x2300..=0x23ff
+                | 0x25aa..=0x25ab
+                | 0x25b6
+                | 0x25c0
+                | 0x2934..=0x2935
+                | 0x2b05..=0x2b07
+                | 0x2b1b..=0x2b1c
+                | 0x2b50
+                | 0x2b55
+                | 0x3030
+                | 0x303d
+                | 0x3297
+                | 0x3299
+        )
+    }
+    fn is_extension(codepoint: u32) -> bool {
+        matches!(
+            codepoint,
+            0x0300..=0x036f
+                | 0x1ab0..=0x1aff
+                | 0x1dc0..=0x1dff
+                | 0x20d0..=0x20ff
+                | 0xfe00..=0xfe0f
+                | 0x1f3fb..=0x1f3ff
+                | 0xe0100..=0xe01ef
+        )
+    }
+    let text = text.trim();
+    if text.is_empty() {
+        return false;
+    }
+    let mut clusters = 0u32;
+    let mut has_emoji = false;
+    let mut previous: Option<char> = None;
+    let mut regional_in_cluster = 0u32;
+    for ch in text.chars() {
+        let codepoint = ch as u32;
+        let is_regional = matches!(codepoint, 0x1f1e6..=0x1f1ff);
+        let extension = is_extension(codepoint);
+        if !extension && codepoint != 0x200d && !is_emoji_base(codepoint) {
+            return false;
+        }
+        if !extension && is_emoji_base(codepoint) {
+            has_emoji = true;
+        }
+        let joins_previous = extension
+            || codepoint == 0x200d
+            || previous == Some('\u{200d}')
+            || (is_regional && regional_in_cluster % 2 == 1);
+        if !joins_previous {
+            clusters += 1;
+            if clusters > 1 {
+                return false;
+            }
+            regional_in_cluster = 0;
+        }
+        if is_regional {
+            regional_in_cluster += 1;
+        }
+        previous = Some(ch);
+    }
+    has_emoji && clusters == 1
+}
+
+/// Estimated rendered width of the footer elements for one message.
+fn footer_width(message: &Message, clock: &str, scale: u16) -> u32 {
+    let font_px = (11u32.saturating_mul(u32::from(scale)) / 100).max(1) as u16;
+    let mut parts: Vec<String> = Vec::new();
+    if message.edited {
+        parts.push("edited".into());
+    }
+    if message.views > 0 {
+        parts.push(format!("👁 {}", compact_count(message.views)));
+    }
+    parts.push(clock.to_owned());
+    if message.outgoing {
+        parts.push(send_mark(message.state).to_owned());
+    }
+    let text_width: u32 = parts
+        .iter()
+        .map(|part| layout_core::text_width(part, font_px))
+        .sum();
+    let gaps = 4u32.saturating_mul(parts.len().saturating_sub(1) as u32);
+    text_width.saturating_add(gaps)
+}
+
+/// The compact footer elements, shared by the inline and own-line layouts.
+fn footer_items(message: &Message, clock: &str, tokens: &ThemeTokens) -> Row<'static, UiMessage> {
+    let mut footer = Row::new().spacing(4);
+    if message.edited {
+        footer = footer.push(text("edited").size(10).color(tokens.muted));
+    }
+    if message.views > 0 {
+        footer = footer.push(
+            text(format!("👁 {}", compact_count(message.views)))
+                .size(11)
+                .color(tokens.muted),
+        );
+    }
+    footer = footer.push(text(clock.to_owned()).size(11).color(tokens.muted));
+    if message.outgoing {
+        footer = footer.push(text(send_mark(message.state)).size(11).color(tokens.link));
+    }
+    footer
 }
 
 /// Delivery mark shown after the bubble clock for outgoing messages.
@@ -314,7 +440,9 @@ fn build_rows(messages: &[Message], options: FeedOptions) -> Element<'static, Ui
                 }
             })
             .unwrap_or_default();
-        let text_width = cached_bubble_width(message, chat_width, scale);
+        let footer_w = footer_width(message, &clock, scale);
+        let geometry = cached_bubble_geometry(message, footer_w, chat_width, scale);
+        let text_width = geometry.width;
         let sender_width = if !grouped && !message.outgoing {
             let name = sender_label(&message.sender_name);
             measure_text(&name, scale).saturating_add(24)
@@ -341,6 +469,25 @@ fn build_rows(messages: &[Message], options: FeedOptions) -> Element<'static, Ui
                 .0 + 24
             })
             .unwrap_or_default();
+        let bubble_width = text_width
+            .max(media_width)
+            .max(sender_width)
+            .max(reply_width);
+        // The footer sits on the last text line when the final bubble
+        // (possibly widened by sender, reply or media) has room for it.
+        // Rich text keeps its own-line footer: splitting entity spans
+        // across lines is not supported by the single-widget rendering.
+        let has_text =
+            !message.text.is_empty() && !is_media_placeholder(message.media, &message.text);
+        let footer_inline = has_text
+            && message.rich_text.is_none()
+            && message.reactions.is_empty()
+            && (geometry.footer_inline
+                || geometry
+                    .last_line_width
+                    .saturating_add(layout_core::FOOTER_GAP)
+                    .saturating_add(footer_w)
+                    <= bubble_text_width(bubble_width));
         let item = bubble(
             message,
             &tokens,
@@ -348,11 +495,9 @@ fn build_rows(messages: &[Message], options: FeedOptions) -> Element<'static, Ui
                 grouped,
                 group_last,
                 scale,
-                width: text_width
-                    .max(media_width)
-                    .max(sender_width)
-                    .max(reply_width),
+                width: bubble_width,
                 clock,
+                footer_inline,
                 avatar: if chat_kind == Some(ChatKind::Group) {
                     sender_avatars.get(&message.sender_id)
                 } else if message.sender_id == message.chat_id {
@@ -468,6 +613,37 @@ fn monospace_font() -> iced::Font {
     }
 }
 
+/// Plain-text body with the footer sharing the last line: lines before the
+/// last keep the full inner width, the last line is followed by the footer.
+fn inline_text_row(
+    message: &Message,
+    clock: &str,
+    size: f32,
+    scale: u16,
+    width: u32,
+    tokens: &ThemeTokens,
+) -> Element<'static, UiMessage> {
+    let lines = layout_core::wrap_text(&message.text, width, |line| measure_text(line, scale));
+    let mut column = Column::new().width(iced::Length::Fixed(width as f32));
+    let (head, last) = lines.split_at(lines.len().saturating_sub(1));
+    for line in head {
+        column = column.push(
+            text(line.clone())
+                .size(size)
+                .color(tokens.text)
+                .width(iced::Length::Fixed(width as f32)),
+        );
+    }
+    let last_line = last.first().cloned().unwrap_or_default();
+    let row = row![
+        text(last_line).size(size).color(tokens.text),
+        Space::new().width(Fill),
+        footer_items(message, clock, tokens),
+    ]
+    .spacing(layout_core::FOOTER_GAP as f32);
+    column.push(row).into()
+}
+
 fn bubble(
     message: &Message,
     tokens: &ThemeTokens,
@@ -480,6 +656,7 @@ fn bubble(
         width,
         clock,
         avatar,
+        footer_inline,
     } = options;
     let background = if message.outgoing {
         tokens.out_bubble
@@ -611,8 +788,22 @@ fn bubble(
         };
         body = body.push(media);
     }
-    if !message.text.is_empty() && !is_media_placeholder(message.media, &message.text) {
-        body = body.push(message_body(message, size, text_width, tokens));
+    let has_text = !message.text.is_empty() && !is_media_placeholder(message.media, &message.text);
+    // A lone emoji renders at display size, like tdesktop's big emoji.
+    let big_emoji = has_text && message.rich_text.is_none() && single_emoji(&message.text);
+    let body_size = if big_emoji {
+        (36.0 * f32::from(scale) / 100.0).max(size)
+    } else {
+        size
+    };
+    let inline =
+        footer_inline && has_text && message.rich_text.is_none() && message.reactions.is_empty();
+    if inline {
+        body = body.push(inline_text_row(
+            message, &clock, body_size, scale, text_width, tokens,
+        ));
+    } else if has_text {
+        body = body.push(message_body(message, body_size, text_width, tokens));
     }
     if !message.reactions.is_empty() {
         let mut chips = Row::new().spacing(3);
@@ -639,23 +830,16 @@ fn bubble(
         }
         body = body.push(chips.wrap());
     }
-    // tdesktop lays the footer out right-to-left as [edited ][time][check].
-    let mut footer = row![Space::new().width(Fill)].spacing(4);
-    if message.edited {
-        footer = footer.push(text("edited").size(10).color(tokens.muted));
+    if !inline {
+        // tdesktop lays the footer out right-to-left as [edited ][time][check];
+        // when it did not fit on the last text line it gets its own row.
+        let footer = row![
+            Space::new().width(Fill),
+            footer_items(message, &clock, tokens)
+        ]
+        .spacing(4);
+        body = body.push(footer);
     }
-    if message.views > 0 {
-        footer = footer.push(
-            text(format!("👁 {}", compact_count(message.views)))
-                .size(11)
-                .color(tokens.muted),
-        );
-    }
-    footer = footer.push(text(clock).size(11).color(tokens.muted));
-    if message.outgoing {
-        footer = footer.push(text(send_mark(message.state)).size(11).color(tokens.link));
-    }
-    body = body.push(footer);
     let content = container(body)
         .padding([8, 11])
         .style(ThemeTokens::bubble(background, group_last));
@@ -829,15 +1013,13 @@ mod tests {
     fn cached_bubble_width_matches_the_uncached_result() {
         let mut message = sample_message();
         message.text = "hello world".into();
-        let first = cached_bubble_width(&message, 700, 100);
-        assert_eq!(cached_bubble_width(&message, 700, 100), first);
-        assert_eq!(first, bubble_width_for(&message.text, 700, 100));
+        let first = cached_bubble_geometry(&message, 0, 700, 100);
+        assert_eq!(cached_bubble_geometry(&message, 0, 700, 100), first);
 
         message.text = "word ".repeat(60);
-        assert_eq!(
-            cached_bubble_width(&message, 700, 100),
-            bubble_width_for(&message.text, 700, 100)
-        );
+        let uncached =
+            layout_core::bubble_geometry(&message.text, 700, 0, |s| measure_text(s, 100));
+        assert_eq!(cached_bubble_geometry(&message, 0, 700, 100), uncached);
     }
 
     #[test]
@@ -931,6 +1113,54 @@ mod tests {
         assert!(!top.contains(&90));
         assert!(bottom.contains(&90));
         assert!(!bottom.contains(&0));
+    }
+
+    #[test]
+    fn single_emoji_detection_covers_sequences_and_rejects_text() {
+        assert!(single_emoji("😀"));
+        assert!(single_emoji(" ❤️ "));
+        assert!(single_emoji("✌️"));
+        assert!(single_emoji("👨‍👩‍👧‍👦"));
+        assert!(single_emoji("👍🏽"));
+        assert!(!single_emoji("😀😀"));
+        assert!(!single_emoji("hi 😀"));
+        assert!(!single_emoji("a"));
+        assert!(!single_emoji(""));
+        assert!(!single_emoji("123"));
+    }
+
+    #[test]
+    fn footer_width_grows_with_views_and_the_outgoing_mark() {
+        let mut message = sample_message();
+        let plain = footer_width(&message, "12:34", 100);
+        message.views = 69_000;
+        let with_views = footer_width(&message, "12:34", 100);
+        assert!(with_views > plain);
+        message.outgoing = true;
+        let outgoing = footer_width(&message, "12:34", 100);
+        assert!(outgoing > with_views);
+        message.edited = true;
+        assert!(footer_width(&message, "12:34", 100) > outgoing);
+    }
+
+    #[test]
+    fn bubbles_build_with_an_inline_footer_for_plain_and_rich_text() {
+        let tokens = ThemeTokens::default();
+        for rich_text in [None, Some("**bold** hi".into())] {
+            let mut message = sample_message();
+            message.text = "a fairly long plain message that wraps onto a second line here".into();
+            message.rich_text = rich_text;
+            let options = BubbleOptions {
+                grouped: false,
+                group_last: true,
+                scale: 100,
+                width: 300,
+                clock: "12:34".into(),
+                avatar: None,
+                footer_inline: true,
+            };
+            let _ = bubble(&message, &tokens, options);
+        }
     }
 
     #[test]

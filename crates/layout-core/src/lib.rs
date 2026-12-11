@@ -11,7 +11,7 @@ pub mod bubble;
 pub mod date;
 pub mod wrap;
 
-pub use bubble::bubble_width;
+pub use bubble::{bubble_geometry, bubble_width, BubbleGeometry, FOOTER_GAP};
 pub use date::{
     format_day_separator, format_day_separator_at, format_dialog_date, format_dialog_date_at,
     DateFormatter,
