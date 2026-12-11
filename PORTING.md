@@ -4,14 +4,13 @@ Telegram Desktop paths are relative to `reference/tdesktop/Telegram/SourceFiles/
 That checkout is read-only. See [detailed port notes](docs/PORTING-details.md) for
 behavioral comparisons and tests of the original ports.
 
-## License note (OWNER DECISION open)
+## License note (settled 2026-12-12)
 
 Ported tdesktop code is GPLv3 with the OpenSSL exception and **no
-“or later”**. This project's declared text is currently GPL-3.0-or-later.
-Whether that text should become GPL-3.0-only to match the ported code is
-an open **OWNER DECISION** (see [PROGRESS.md](docs/PROGRESS.md) and
-README.md); agents do not decide it. `LICENSE`/`NOTICE` are not edited by
-documentation passes.
+“or later”**, cited per-file in the table below. This project's declared
+text is **GPL-3.0-or-later** — confirmed by the owner 2026-12-12 (keep the
+declared text; no relicensing claim over upstream code). `LICENSE`/`NOTICE`
+texts are unchanged by this decision.
 
 ## TDLib stack (default backend; extracted read-only from the adapter)
 

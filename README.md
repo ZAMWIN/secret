@@ -98,8 +98,10 @@ Metric names matter (see [MEMORY.md](docs/MEMORY.md)): headless
 `WorkingSetPrivate`. Indicative recorded figures: headless mock
 `--mem-report` ~13–14 MiB loaded; release GUI Working Set depends on the
 renderer (tiny-skia ~110 MB real vs wgpu ~220–280 MB real on the owner's
-machine). The numeric memory budget is an open OWNER DECISION
-(see [MVP.md](docs/MVP.md)); no absolute “low memory” promise is made.
+machine). The numeric memory budget is **≤200 MB Private Working Set**
+(release GUI, after-scroll scenario; decided 2026-12-12 — see
+[MVP.md](docs/MVP.md) and [MEMORY.md](docs/MEMORY.md) §0); no absolute
+“low memory” promise is made beyond that gate.
 
 ## Security
 
@@ -115,9 +117,8 @@ machine). The numeric memory budget is an open OWNER DECISION
 
 ## License
 
-GPL-3.0-or-later as currently declared. **OWNER DECISION (open):**
-tdesktop-derived ported code is GPLv3 with the OpenSSL exception
-(no “or later”); whether the project text should become GPL-3.0-only is
-undecided — do not treat either reading as settled. See [LICENSE](LICENSE),
+GPL-3.0-or-later (owner-confirmed 2026-12-12: keep the declared
+or-later text; tdesktop-derived ported code remains under its own
+GPLv3 + OpenSSL-exception terms as cited in PORTING/NOTICE). See [LICENSE](LICENSE),
 [NOTICE](NOTICE), [PORTING.md](PORTING.md), `assets/icons/NOTICE.md` and
 [vendor/README.md](vendor/README.md).

@@ -95,7 +95,7 @@ directs otherwise for a specific check.
 | T4 | Send / receive / reactions / reply quotes | Send acks resolve (no stuck “Sending”); reactions toggle; reply quotes show real sender+text |
 | T5 | Logout → relogin | Sign out returns to login; relogin restores dialogs |
 | T6 | Launch → dialogs ≤30 s | Wall-clock on the owner's machine, cold start |
-| T7 | GUI memory after scrolling | Private Working Set (WMI `WorkingSetPrivate`) sampled after scrolling per MEMORY.md protocol; numeric budget is an open OWNER DECISION — record the figure with binary/renderer/backend/scenario/time |
+| T7 | GUI memory after scrolling | Private Working Set (WMI `WorkingSetPrivate`) sampled after scrolling per MEMORY.md protocol; budget ≤200 MB Private Working Set — record the figure with binary/renderer/backend/scenario/time |
 | T8 | tiny-skia scroll/zoom smoothness at owner scale | Feed scroll with images and lightbox zoom to 400% feel acceptable on the default renderer |
 | T9 | `files/` actually shrinks toward the selected cap | Size (only) before/after optimizer runs; spared types + immunity window may keep it above cap transiently (see #36) |
 | T10 | System player / GIF | Voice/video/audio tiles open in the system player; GIF animates externally, first frame inline |

@@ -62,8 +62,8 @@ The removal gate above was fixed **numerically** in PROGRESS.md
 reopening, (4) send/receive + reactions + reply quotes, (5)
 logout→relogin, (6) launch→dialogs ≤30 s, (7) release-GUI memory in the
 canonical scenario (MEMORY.md §0/§4) at or below the budget. Criterion
-(7)'s numeric value is still an open OWNER DECISION (candidate
-formulations conflict; see DECISIONS.md). Retirement remains gated:
+(7)'s numeric value was settled 2026-12-12: Private Working Set
+≤200 MB, release GUI, after-scroll (see DECISIONS.md). Retirement remains gated:
 escape-hatch release first, then the removal slice, PORTING update and
 archive tag. None of this has been owner-verified live yet
 (Manual-pending).

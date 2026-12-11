@@ -21,11 +21,12 @@ Every recorded measurement must carry: binary (debug/release), renderer
 scenario (cold-start / one-chat / after-scroll), and sample time.
 A bare “MB” without those five fields is not evidence.
 
-**Budget status: OWNER DECISION (open).** Three formulations exist in the
-tree and none is chosen here: BACKLOG “measured +20%”, PROGRESS
-“≤200 MB Private proposed”, ADR 0011 “≤150 MB rule” (that rule decided
-the renderer default, not the product budget). The ×1.1 rubber-stamp
-idea was explicitly rejected at the measured numbers. See MVP.md §3.
+**Budget (owner-confirmed 2026-12-12): Private Working Set ≤200 MB,
+release GUI, after-scroll scenario, default renderer.** Supersedes the
+three conflicting formulations (BACKLOG “measured +20%” — rejected;
+PROGRESS “≤200 MB Private proposed” — adopted; ADR 0011 “≤150 MB rule”
+— that rule decided the renderer default, not this budget). The
+after-scroll sample remains Manual-pending. See MVP.md §3.
 
 ## 1. Perf-snapshot instrumentation (tg-ui)
 
@@ -175,11 +176,10 @@ Metric: **Private Working Set** (`PrivateMemorySize64`; contract: WMI
 (The earlier “WS − Private” idea produced negative values on this machine
 when the OS trimmed shared pages — see the footnote in the results table —
 so the budget metric is Private alone; WS−Private is secondary only.)
-The numeric budget is an **open OWNER DECISION** (see §0 above): the
-“≤200 MB Private after scrolling” formulation in PROGRESS/STATUS is a
-proposal, not a settled gate, and under the old wgpu default it was
-failing; under the tiny-skia default (ADR 0011) it is reachable but the
-after-scroll sample is still Manual-pending.
+The numeric budget is settled (§0 above): **≤200 MB Private Working
+Set after scrolling** (owner-confirmed 2026-12-12). Under the old wgpu
+default it was failing; under the tiny-skia default (ADR 0011) it is
+reachable, but the after-scroll sample is still Manual-pending.
 
 Scenarios (release build; run each until counters settle, then sample):
 
@@ -268,10 +268,6 @@ as a secondary column until the methodology is settled.
 
 **OWNER DECISION:** add an in-flight-download counter to `State` (new
 plumbing through tg-app) or accept its absence from perf snapshots?
-**OWNER DECISION (open):** the numeric memory budget — choose between the
-tree's existing formulations (BACKLOG “measured +20%”, PROGRESS
-“≤200 MB Private proposed”, ADR 0011 “≤150 MB rule”) or another value,
-in the canonical metric (Private Working Set, WMI `WorkingSetPrivate`)
-and scenario (release GUI, cold-start/one-chat/after-scroll) defined in
-§0/§4. This document does not decide it. The after-scroll GUI sample is
-Manual-pending either way.
+**Settled 2026-12-12 (owner, on agent recommendation):** numeric budget =
+Private Working Set ≤200 MB, release GUI, after-scroll scenario (§0/§4).
+The after-scroll GUI sample itself remains Manual-pending (owner).

@@ -107,11 +107,15 @@ never mark a release ready. Mutating checks are run by the owner only.
   renderer, backend, scenario and time. Measure live on the owner's
   machine; the headless `--mem-report` loaded working-set is a different
   metric and is regression evidence only, never proof of GUI memory.
-  **The numeric budget is an open OWNER DECISION.** Existing formulations
-  conflict and none is selected here: BACKLOG “measured +20%”, PROGRESS
-  “≤200 MB Private proposed”, ADR 0011 “≤150 MB rule” (that rule decided
-  the renderer default). A feature that exceeds the chosen limit is made
-  lazy or optional instead of being dropped without a decision.
+  **Numeric budget (owner-confirmed 2026-12-12): Private Working Set
+  ≤200 MB in the after-scroll scenario, release GUI, default renderer.**
+  Rationale recorded in DECISIONS.md: reachable under the tiny-skia
+  default (66 MB Private idle measured), it was the PROGRESS proposal;
+  ADR 0011's “≤150 MB rule” decided the renderer default, not this
+  product budget, and the BACKLOG “measured +20%” rubber-stamp stays
+  rejected. A feature that exceeds the limit is made lazy or optional
+  instead of being dropped without a decision. The after-scroll sample
+  itself is still Manual-pending (owner).
 - No reproducible crash, unbounded retry loop or high-severity data-loss issue.
 
 ### 4. Handoff
@@ -130,15 +134,15 @@ never mark a release ready. Mutating checks are run by the owner only.
    mutating checks only in Saved Messages («Избранное»).
 3. PACK-1 release zip verified from a clean directory (exe + DLLs,
    FIRST_RUN, SHA256SUMS) — code-session work, not done by docs passes.
-4. License text settled (GPL-3.0-or-later vs only — OWNER DECISION below).
+4. License text settled: **GPL-3.0-or-later** (owner-confirmed 2026-12-12).
 5. Distribution uses the recipient's own `api_id`/`api_hash` from
    environment only; no credentials ship in the zip or the repo.
 6. Device matrix in [MANUAL_TESTS.md](MANUAL_TESTS.md) sampled
    (Win10/11, DPI 100/125/150%, tiny-skia default vs wgpu DX12/Vulkan,
    old Intel driver, low RAM). Linux/macOS are Phase C, not promised.
 
-OWNER DECISION (open): confirm the release split (v0.1 daily driver, v0.2
-media, v0.3 and later); set the numeric memory budget (canonical metric
-and scenario in MEMORY.md §0 — candidate formulations conflict, see §3
-above); settle the license text (or-later vs only). Agents decide none
-of these.
+Settled by the owner 2026-12-12 (delegated for agent recommendation):
+license = GPL-3.0-or-later; memory budget = ≤200 MB Private Working Set
+after-scroll (see §3). Remaining open OWNER DECISION: confirm the release
+split (v0.1 daily driver, v0.2 media, v0.3 and later) — recommended
+keeping it as written (see DECISIONS.md).

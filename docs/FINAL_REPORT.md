@@ -5,8 +5,8 @@
 > a **headless mock** figure (`--mem-report` workload, no window, no
 > renderer, no tdjson) — explicitly **not** GUI memory. Release-GUI
 > measurements taken later (2026-12-11) are tabled after “Performance”;
-> the numeric memory budget remains an open OWNER DECISION (see
-> [MEMORY.md](MEMORY.md) §0). Ignored tests (3, td-core real-tdjson) are
+> the numeric memory budget is ≤200 MB Private Working Set after-scroll
+> (settled 2026-12-12; see [MEMORY.md](MEMORY.md) §0). Ignored tests (3, td-core real-tdjson) are
 > listed in [STATUS.md](STATUS.md) appendix. Current backend truth:
 > TDLib default, grammers frozen escape hatch (ADR 0010); tiny-skia
 > default renderer (ADR 0011).

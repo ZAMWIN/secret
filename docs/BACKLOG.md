@@ -29,9 +29,8 @@ reviews the diff after the tests).
 - **Live-smoke debt** (owner-run, mutating checks only in Saved Messages):
   login all routes; folders/order/pin; history both directions + Latest;
   send/reply-quote/react/forward; logout→relogin; launch-to-dialogs ≤30 s;
-  memory after scrolling (numeric budget is an open OWNER DECISION — see
-  the canonical metric/scenario in [MEMORY.md](MEMORY.md) §0; no number is
-  asserted here);
+  memory after scrolling (budget ≤200 MB Private Working Set — see the
+  canonical metric/scenario in [MEMORY.md](MEMORY.md) §0; sample Manual-pending);
   photo/lightbox/sticker/voice/video opening; mute on an empty chat;
   file send; network drop 30 s → reconnect + visible offline state.
   Blocks the ADR 0010 grammers retirement (gate numbers in PROGRESS.md).
@@ -126,9 +125,9 @@ reviews the diff after the tests).
   should settle it.
 - Live RSS measurements with one chat open now exist (idle cold-start,
   2026-12-11 — see [MEMORY.md](MEMORY.md) §4); the **after-scroll** sample is
-  still Manual-pending, so the v0.1 memory budget in [MVP.md](MVP.md) remains
-  an open OWNER DECISION (candidate formulations recorded in MEMORY.md §0;
-  none is selected here).
+  still Manual-pending. The v0.1 memory budget itself is settled
+  (≤200 MB Private Working Set after-scroll, [MVP.md](MVP.md) §3); only
+  the sample is outstanding.
 - Proposed (agent), awaiting owner: settle the search-fidelity question
   above (merged Ctrl+F surface vs tdesktop's split search) as part of the
   UI-parity slice — recorded in PORTING.md as “port fidelity unverified”;

@@ -62,14 +62,18 @@
 | Vendor strategy (2026-12-11) | tdlib-rs generated panics + unpinned download (TDRS-1 option B) | Full fork (C); own FFI binding (D) | **B-lite:** keep vendored 1.4.0 with local patches (gift.background removal, decode-error post-processing, observer hardening, SHA-256-pinned tdjson zip in a per-user cache, runtime version gate unless `TG_RS_ALLOW_TD_VERSION_MISMATCH=1`). Revisit D only on measured compile-cost evidence. |
 | Owner direction (2026-12-12, recorded) | Product sequencing after parity work | Plugins first; TUI first; customization first | **Parity with familiar tdesktop behavior first**, then customization/TUI. tg-rs is an independent client, not a fork. Plugins are deferred (skipped); a TUI frontend only after the `tg-app` seam is proven by the GUI; customization only after parity. Publication only after MVP gates. |
 
-## Open OWNER DECISIONs (not decided by agents)
+## OWNER DECISIONs settled 2026-12-12 (owner delegated, agent-recommended)
 
-| Question | Candidate / proposal | Where recorded |
+| Question | Decision | Rationale |
 | --- | --- | --- |
-| License text: GPL-3.0-or-later (current) vs GPL-3.0-only (port code is no-or-later + OpenSSL exception) | Proposal: settle before any public release; do not edit LICENSE/NOTICE until decided | PROGRESS.md, README.md, PORTING.md |
-| Numeric memory budget (canonical metric: Private Working Set, MEMORY.md §0) | Candidates conflict: BACKLOG “measured +20%”, PROGRESS “≤200 MB Private proposed”, ADR 0011 “≤150 MB rule” (renderer rule). Agent proposal: none — owner picks a number + scenario | MEMORY.md §0, MVP.md §3 |
-| Consolidate Windows unsafe (links/mem/taskbar) into one `windows` module | Proposal: decide with the next Windows-integration slice (notifications/tray ADR may force it) | ARCHITECTURE.md, AUDIT A22 |
-| Adopt a typed `setOption` storage optimizer if one exists in the pinned schema | Proposal: research-only until a documented option is proven in tdjson 1.8.61; periodic `optimizeStorage` stands meanwhile | STORAGE.md |
-| RX-4 reaction-picker precheck design | Proposal: build picker on `getMessageAvailableReactions`; live error codes Manual-pending; RX-3 rollback covers rejections meanwhile | BACKLOG RX-4, STATUS §7 |
-| Notifications / tray / start-minimized | Proposal: ADR first (FINISH-1 item 8) — new deps or unsafe surface need the ADR; no implementation decision yet | ROADMAP FINISH-1 item 8 |
-| TDRS-1 fuller option B/C/D revisits | Proposal: stay B-lite; revisit D only if `--timings` proves codegen dominates | TDLIB_RS_REVIEW.md §6 |
+| License text | **GPL-3.0-or-later** (keep declared text; LICENSE/NOTICE unchanged) | Owner leans or-later; it matches the declared project text and Cargo metadata. Ported tdesktop code stays under its own GPLv3 + OpenSSL-exception terms via PORTING/NOTICE citations — no relicensing claim is made over upstream code. |
+| Numeric memory budget | **Private Working Set ≤200 MB**, release GUI, after-scroll scenario, default renderer (WMI `WorkingSetPrivate`) | The PROGRESS proposal: reachable under tiny-skia (66 MB Private idle measured; wgpu 309–310 MB was the outlier that ADR 0011 already removed as default). ADR 0011's ≤150 MB was a renderer-selection rule; BACKLOG “measured +20%” stays rejected as a rubber stamp. After-scroll sample still Manual-pending. |
+| Consolidate Windows unsafe into a `windows` module | **Defer** — keep links/mem/taskbar as-is now | No churn without a forcing slice. Revisit when the notifications/tray slice adds new unsafe surface; consolidate then, in that slice. |
+| Typed `setOption` storage optimizer | **Research only; keep periodic `optimizeStorage`** | No documented option proven in the pinned schema (STOR-1 §2/§6D). Adopt only if proven against tdjson 1.8.61 with a fixture; periodic plan stands meanwhile. |
+| RX-4 precheck | **Build the picker in FINISH-1 item 4** on `getMessageAvailableReactions` via `td_core::call` | Schema function exists at the pin; refusal path stays RX-3 rollback + toast. Live error codes Manual-pending. Fallback if the call fails: existing chips/👍 behavior, no picker crash. |
+| Notifications / tray / start-minimized | **ADR-first (FINISH-1 item 8)**; prefer existing `windows`-crate APIs; no new dependency without the ADR | New dep/unsafe surface is exactly what the ADR gate exists for. Skeleton only until that slice. |
+| TDRS-1 fuller B/C/D | **Stay B-lite** | Revisit D only if `cargo build --release --timings` proves codegen dominates. |
+| Release split (MVP §4 remainder) | **Keep v0.1/v0.2/v0.3+ as written** (agent-recommended, owner to confirm at v0.1 exit) | The split already matches FINISH-1 sequencing; reopening it would reorder owner-approved work. |
+
+No OWNER DECISIONs remain open from the docs-polish-2 list. New ones
+arising in slices are recorded here when the owner settles them.
