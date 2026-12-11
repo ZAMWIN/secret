@@ -1325,7 +1325,7 @@ fn preview_of(content: &MessageContent) -> Preview {
         },
         MessageContent::MessageDocument(document) => Preview::Media {
             kind: MediaKind::File,
-            caption: document.caption.text.clone(),
+            caption: document_caption(&document.caption.text, &document.document.file_name),
         },
         MessageContent::MessageVideo(video) => Preview::Media {
             kind: MediaKind::Video,
@@ -1346,14 +1346,7 @@ fn preview_of(content: &MessageContent) -> Preview {
         MessageContent::MessageAudio(audio) => Preview::Media {
             kind: MediaKind::Audio,
             caption: if audio.caption.text.is_empty() {
-                let title = audio.audio.title.trim();
-                let performer = audio.audio.performer.trim();
-                match (title.is_empty(), performer.is_empty()) {
-                    (false, false) => format!("{title} — {performer}"),
-                    (false, true) => title.to_owned(),
-                    (true, false) => performer.to_owned(),
-                    (true, true) => audio.audio.file_name.clone(),
-                }
+                track_label(&audio.audio)
             } else {
                 audio.caption.text.clone()
             },
@@ -1556,6 +1549,28 @@ pub(crate) fn map_reactions(reactions: &tdlib_rs::types::MessageReactions) -> Ve
         .collect()
 }
 
+/// Caption text for a document, falling back to the file name so tiles
+/// and previews name the attachment instead of showing a bare "File".
+fn document_caption(caption: &str, file_name: &str) -> String {
+    if caption.is_empty() {
+        file_name.to_owned()
+    } else {
+        caption.to_owned()
+    }
+}
+
+/// "Title — Performer" (or whichever parts exist) for an audio file.
+fn track_label(audio: &tdlib_rs::types::Audio) -> String {
+    let title = audio.title.trim();
+    let performer = audio.performer.trim();
+    match (title.is_empty(), performer.is_empty()) {
+        (false, false) => format!("{title} — {performer}"),
+        (false, true) => title.to_owned(),
+        (true, false) => performer.to_owned(),
+        (true, true) => audio.file_name.clone(),
+    }
+}
+
 /// Text, media kind, dimensions and playback duration (0 when the
 /// content has none or it is unknown) of one message content.
 fn message_media_full(
@@ -1575,7 +1590,7 @@ fn message_media_full(
             0,
         ),
         MessageContent::MessageDocument(document) => (
-            document.caption.text.clone(),
+            document_caption(&document.caption.text, &document.document.file_name),
             Some(MediaKind::File),
             None,
             0,
@@ -1605,7 +1620,11 @@ fn message_media_full(
             i64::from(note.video_note.duration),
         ),
         MessageContent::MessageAudio(audio) => (
-            audio.caption.text.clone(),
+            if audio.caption.text.is_empty() {
+                track_label(&audio.audio)
+            } else {
+                audio.caption.text.clone()
+            },
             Some(MediaKind::Audio),
             None,
             i64::from(audio.audio.duration),
@@ -2065,9 +2084,10 @@ mod tests {
             },
             caption: caption(""),
         });
-        let (_, kind, _, duration) = super::message_media_full(&audio);
+        let (text, kind, _, duration) = super::message_media_full(&audio);
         assert_eq!(kind, Some(MediaKind::Audio));
         assert_eq!(duration, 180);
+        assert_eq!(text, "Song — Band", "uncaptioned audio carries its title");
         assert_eq!(super::preview_file(&audio).map(|f| f.id), Some(13));
         // The sidebar names the track when there is no caption.
         assert!(matches!(
@@ -2172,6 +2192,29 @@ mod tests {
         assert_eq!(refs[0].emoji, "🐱");
         assert_eq!(refs[0].remote_id, "remote-cat");
         assert_eq!((refs[1].width, refs[1].height), (512, 512));
+    }
+
+    #[test]
+    fn documents_without_a_caption_show_their_file_name() {
+        use tdlib_rs::types as t;
+
+        let document = tdlib_rs::enums::MessageContent::MessageDocument(t::MessageDocument {
+            document: t::Document {
+                file_name: "report.pdf".into(),
+                mime_type: "application/pdf".into(),
+                minithumbnail: None,
+                thumbnail: None,
+                document: t::File::default(),
+            },
+            caption: t::FormattedText::default(),
+        });
+        let (text, kind, _, _) = super::message_media_full(&document);
+        assert_eq!(kind, Some(MediaKind::File));
+        assert_eq!(text, "report.pdf");
+        assert!(matches!(
+            preview_of(&document),
+            Preview::Media { caption, .. } if caption == "report.pdf"
+        ));
     }
 
     #[test]
