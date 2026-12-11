@@ -28,6 +28,8 @@ pub enum Message {
     Delta(Delta),
     /// Forward an intent to the single writer.
     Action(UserAction),
+    /// Send the forwarded message to every collected target chat.
+    ConfirmForward,
     /// Open a downloaded media file in the system player/viewer.
     OpenPath(std::path::PathBuf),
     /// Composer text changed locally.

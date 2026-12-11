@@ -82,9 +82,18 @@ pub struct App {
     newer_request: Option<(i64, i64)>,
     /// Whether the in-chat search panel is open.
     pub search_open: bool,
-    /// Message waiting for a destination chat: `(source chat, message id)`.
-    forwarding: Option<(i64, i64)>,
+    /// Message waiting for destination chats, collected until confirmed.
+    forwarding: Option<Forwarding>,
     photo_viewer: Option<PhotoViewer>,
+}
+
+/// A message being forwarded: source chat, message id and the target
+/// chats toggled in the sidebar until the user confirms.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Forwarding {
+    from: i64,
+    id: i64,
+    targets: Vec<i64>,
 }
 
 #[derive(Debug, Clone)]
@@ -408,30 +417,17 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
                 }
             }
             if let UserAction::SelectChat(to) = &action {
-                if let Some((chat, id)) = app.forwarding.take() {
+                if let Some(forwarding) = app.forwarding.as_mut() {
                     let to = *to;
-                    if to != chat {
-                        app.emoji_close();
-                        app.search_open = false;
-                        app.photo_viewer = None;
-                        app.menu = None;
-                        app.pending_delete = None;
-                        let sent = send(
-                            app,
-                            UserAction::Forward {
-                                from: chat,
-                                ids: vec![id],
-                                to,
-                            },
-                        );
-                        app.notice = if sent {
-                            "Forwarded".into()
-                        } else {
-                            "Not connected — forward cancelled".into()
-                        };
-                        app.notice_since = Some(Instant::now());
-                        return Task::none();
+                    if to != forwarding.from {
+                        match forwarding.targets.iter().position(|target| *target == to) {
+                            Some(position) => {
+                                forwarding.targets.remove(position);
+                            }
+                            None => forwarding.targets.push(to),
+                        }
                     }
+                    return Task::none();
                 }
             }
             if matches!(action, UserAction::SelectChat(_)) {
@@ -601,9 +597,38 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
         Message::StartForward { chat, id } => {
             app.menu = None;
             app.pending_delete = None;
-            app.forwarding = Some((chat, id));
-            app.notice = "Pick a chat to forward to".into();
+            app.forwarding = Some(Forwarding {
+                from: chat,
+                id,
+                targets: Vec::new(),
+            });
+            app.notice = "Pick one or more chats, then confirm".into();
             app.notice_since = Some(Instant::now());
+            Task::none()
+        }
+        Message::ConfirmForward => {
+            if let Some(forwarding) = app.forwarding.take() {
+                let mut all_sent = !forwarding.targets.is_empty();
+                for to in &forwarding.targets {
+                    let sent = send(
+                        app,
+                        UserAction::Forward {
+                            from: forwarding.from,
+                            ids: vec![forwarding.id],
+                            to: *to,
+                        },
+                    );
+                    all_sent = all_sent && sent;
+                }
+                app.notice = if forwarding.targets.is_empty() {
+                    "No destination picked".into()
+                } else if all_sent {
+                    format!("Forwarded to {} chats", forwarding.targets.len())
+                } else {
+                    "Not connected — forward cancelled".into()
+                };
+                app.notice_since = Some(Instant::now());
+            }
             Task::none()
         }
         Message::CancelForward => {
@@ -1073,8 +1098,8 @@ pub fn view(app: &App) -> Element<'_, Message> {
     if app.search_open {
         chat = chat.push(search_panel(app, &tokens));
     }
-    if let Some((_, id)) = app.forwarding {
-        chat = chat.push(forward_banner(id, &tokens));
+    if let Some(forwarding) = &app.forwarding {
+        chat = chat.push(forward_banner(forwarding, &tokens));
     }
     if app.settings_open {
         chat = chat.push(settings_panel(app, &tokens));
@@ -1224,13 +1249,22 @@ fn notice_banner<'a>(notice: &'a str, tokens: &ThemeTokens) -> Element<'a, Messa
         .into()
 }
 
-/// Forward mode reminder with a way out; the next chat click is the target.
-fn forward_banner<'a>(id: i64, tokens: &ThemeTokens) -> Element<'a, Message> {
+/// Forward mode reminder with a way out; sidebar clicks toggle targets
+/// until the user confirms.
+fn forward_banner<'a>(forwarding: &Forwarding, tokens: &ThemeTokens) -> Element<'a, Message> {
+    let count = forwarding.targets.len();
     container(
         row![
-            text(format!("Forward message #{id} — choose a chat"))
-                .size(12)
-                .color(tokens.text),
+            text(format!(
+                "Forward message #{} — {count} chats selected",
+                forwarding.id
+            ))
+            .size(12)
+            .color(tokens.text),
+            button(text("Forward").size(12).color(tokens.text))
+                .padding([2, 8])
+                .on_press_maybe((count > 0).then_some(Message::ConfirmForward))
+                .style(Tokens::flat_button(tokens.chat_bg, tokens.text)),
             button(text("Cancel").size(12).color(tokens.text))
                 .padding([2, 8])
                 .on_press(Message::CancelForward)
@@ -2067,25 +2101,47 @@ mod tests {
     }
 
     #[test]
-    fn forward_mode_turns_the_next_chat_click_into_a_forward() {
+    fn forward_mode_collects_targets_until_confirmed() {
         let mut app = App::default();
         let (actions, mut rx) = mpsc::unbounded_channel();
         app.actions = Some(Arc::new(actions));
         app.state.selected = Some(10);
 
         let _ = update(&mut app, Message::StartForward { chat: 10, id: 7 });
-        assert_eq!(app.forwarding, Some((10, 7)));
+        assert_eq!(
+            app.forwarding.as_ref().map(|f| (f.from, f.id)),
+            Some((10, 7))
+        );
 
+        // Clicks toggle targets instead of forwarding immediately.
         let _ = update(&mut app, Message::Action(UserAction::SelectChat(20)));
+        let _ = update(&mut app, Message::Action(UserAction::SelectChat(30)));
+        assert!(rx.try_recv().is_err(), "nothing sent before confirming");
+        assert_eq!(app.state.selected, Some(10));
+        assert_eq!(
+            app.forwarding.as_ref().map(|f| f.targets.clone()),
+            Some(vec![20, 30])
+        );
+
+        // Clicking a selected target again removes it; the source chat
+        // can never be a target.
+        let _ = update(&mut app, Message::Action(UserAction::SelectChat(20)));
+        let _ = update(&mut app, Message::Action(UserAction::SelectChat(10)));
+        assert_eq!(
+            app.forwarding.as_ref().map(|f| f.targets.clone()),
+            Some(vec![30])
+        );
+
+        let _ = update(&mut app, Message::ConfirmForward);
         assert_eq!(
             rx.try_recv().expect("forward"),
             UserAction::Forward {
                 from: 10,
                 ids: vec![7],
-                to: 20
+                to: 30
             }
         );
-        assert_eq!(app.state.selected, Some(10));
+        assert!(rx.try_recv().is_err());
         assert_eq!(app.forwarding, None);
 
         let _ = update(&mut app, Message::StartForward { chat: 10, id: 7 });
