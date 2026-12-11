@@ -69,7 +69,9 @@ rows) is part of the goal, not decoration.
 5. Read-only text selection overlay (iced `text_editor`) — **done**
    (message menu → Select text; edit actions dropped, selection/copy
    pass through). Next open item is 6 (JumpTo anchoring).
-6. JumpTo anchoring by measured row heights.
+6. JumpTo anchoring by measured row heights — **done** (height-estimated
+   anchoring mirroring `build_rows`; replaces the row-index fraction).
+   Next open item is 7 (About/diagnostics screen).
 7. About/diagnostics screen (versions, renderer, proxy route, directory
    sizes only).
 8. System notifications + tray + start minimized — ADR first if new

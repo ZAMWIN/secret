@@ -67,29 +67,134 @@ pub(crate) fn latest() -> Task<UiMessage> {
 
 /// Bring an already-loaded message into view.
 ///
-/// Row heights are renderer-measured, so the exact pixel offset is unknown to
-/// the application. The relative offset is a close approximation that puts the
-/// target near the viewport for the common "reply a few rows up" case; a page
-/// loaded around the target places it exactly at the bottom.
-pub(crate) fn scroll_to_message(state: &State, message_id: i64) -> Task<UiMessage> {
+/// The scrollable is bottom-anchored, so the offset is the fraction of
+/// total content height *below* the target. Heights come from
+/// [`estimate_row_heights`], which mirrors `build_rows` (day pills,
+/// grouping padding, bubble padding, sender/reply/media/text/footer/
+/// reactions/signature), so tall media and long texts pull the target
+/// to the right place instead of counting rows uniformly. This replaced
+/// the index-fraction approximation (audit item 5 / FINISH-1 item 6).
+pub(crate) fn scroll_to_message(
+    state: &State,
+    message_id: i64,
+    chat_width: u32,
+    scale: u16,
+) -> Task<UiMessage> {
     let messages = state.open_messages();
     let Some(index) = messages.iter().position(|message| message.id == message_id) else {
         return Task::none();
     };
-    let last = messages.len().saturating_sub(1);
-    // `anchor_bottom` measures the offset from the bottom edge: 0 is newest.
-    let relative = if last == 0 {
-        0.0
-    } else {
-        (last - index) as f32 / last as f32
-    };
+    let heights = estimate_row_heights(messages, chat_width, scale);
+    let relative = height_relative_offset(&heights, index);
     operation::snap_to(
         SCROLL_ID,
         operation::RelativeOffset {
             x: None,
-            y: Some(relative.clamp(0.0, 1.0)),
+            y: Some(relative),
         },
     )
+}
+
+/// Bottom-anchored relative offset for `index`: share of total height
+/// strictly below the target row (0 at the newest row, 1 at the oldest).
+fn height_relative_offset(heights: &[f32], index: usize) -> f32 {
+    let total: f32 = heights.iter().sum();
+    if total <= 0.0 || heights.is_empty() {
+        return 0.0;
+    }
+    let below: f32 = heights.iter().skip(index + 1).sum();
+    (below / total).clamp(0.0, 1.0)
+}
+
+// Height estimates mirroring `build_rows`/`bubble` at the current font
+// scale. Absolute sizes (11–12 px labels) stay unscaled in the renderer;
+// only the body text size scales with the user's font percentage.
+const ROW_DAY_PILL: f32 = 20.0;
+const ROW_BUBBLE_V_PADDING: f32 = 16.0;
+const ROW_SENDER_LABEL: f32 = 15.0;
+const ROW_REPLY_QUOTE: f32 = 34.0;
+const ROW_MEDIA_TILE: f32 = 46.0;
+const ROW_FOOTER: f32 = 16.0;
+const ROW_REACTIONS: f32 = 22.0;
+const ROW_SIGNATURE: f32 = 15.0;
+
+/// Estimated rendered height of every row `build_rows` would emit for
+/// these messages, in order (day pill rows included as separate rows of
+/// the preceding message's slot is NOT done — a day break adds its pill
+/// height to that message's row, which is what the offset math needs).
+fn estimate_row_heights(messages: &[Message], chat_width: u32, scale: u16) -> Vec<f32> {
+    let times: Vec<_> = messages
+        .iter()
+        .map(|message| Local.timestamp_opt(message.date, 0).single())
+        .collect();
+    let day = |index: usize| times[index].map(|time| time.date_naive());
+    let same_group = |left: usize, right: usize| {
+        messages[left].sender_id == messages[right].sender_id
+            && day(left) == day(right)
+            && messages[right].date.saturating_sub(messages[left].date) < 300
+    };
+    let font = 14.0 * f32::from(scale) / 100.0;
+    let line = font * 1.35;
+    messages
+        .iter()
+        .enumerate()
+        .map(|(index, message)| {
+            let grouped = index > 0 && same_group(index - 1, index);
+            let bottom_pad = if grouped { 2.0 } else { 8.0 };
+            let mut height = bottom_pad + ROW_BUBBLE_V_PADDING;
+            if day(index).is_some() && (index == 0 || day(index) != day(index - 1)) {
+                height += ROW_DAY_PILL;
+            }
+            if !grouped && !message.outgoing {
+                height += ROW_SENDER_LABEL;
+            }
+            if message.reply.is_some() {
+                height += ROW_REPLY_QUOTE;
+            }
+            let text_width =
+                bubble_text_width(bubble_width_for(&message.text, chat_width, scale)).max(40);
+            if let Some(kind) = message.media {
+                height += if kind.is_image() {
+                    media_size(kind, message.media_dimensions, text_width).1 as f32
+                } else {
+                    ROW_MEDIA_TILE
+                };
+            }
+            let caption_in_tile = matches!(message.media, Some(MediaKind::Audio | MediaKind::File));
+            let has_text = !message.text.is_empty()
+                && !is_media_placeholder(message.media, &message.text)
+                && !caption_in_tile;
+            let big_emoji = has_text && message.rich_text.is_none() && single_emoji(&message.text);
+            let mut footer_inline = false;
+            if has_text {
+                if big_emoji {
+                    height += (36.0 * f32::from(scale) / 100.0).max(font) * 1.35;
+                } else {
+                    let lines = layout_core::wrap_text(&message.text, text_width, |s| {
+                        measure_text(s, scale)
+                    });
+                    let last_width = lines
+                        .last()
+                        .map(|last| measure_text(last, scale))
+                        .unwrap_or_default();
+                    footer_inline = message.rich_text.is_none()
+                        && message.reactions.is_empty()
+                        && last_width.saturating_add(64) <= text_width;
+                    height += lines.len().max(1) as f32 * line;
+                }
+            }
+            if !message.reactions.is_empty() {
+                height += ROW_REACTIONS;
+            }
+            if !footer_inline {
+                height += ROW_FOOTER;
+            }
+            if signature_label(message).is_some() {
+                height += ROW_SIGNATURE + bottom_pad;
+            }
+            height
+        })
+        .collect()
 }
 
 /// Approximate rendered width for the bubble's shrink-to-fit calculation.
@@ -1144,6 +1249,62 @@ mod tests {
     fn bubble_text_uses_the_inner_width_for_wrapping() {
         assert_eq!(bubble_text_width(120), 98);
         assert_eq!(bubble_text_width(430), 408);
+    }
+
+    #[test]
+    fn height_offset_weights_tall_rows() {
+        // Uniform heights degenerate to the old index fraction.
+        assert!((height_relative_offset(&[10.0, 10.0, 10.0], 2) - 0.0).abs() < f32::EPSILON);
+        assert!((height_relative_offset(&[10.0, 10.0, 10.0], 0) - 2.0 / 3.0).abs() < 1e-6);
+        // A tall row below pulls the offset down vs. counting rows.
+        let offset = height_relative_offset(&[10.0, 10.0, 100.0], 1);
+        assert!((offset - 100.0 / 120.0).abs() < 1e-6, "got {offset}");
+        assert_eq!(height_relative_offset(&[], 0), 0.0);
+        assert_eq!(height_relative_offset(&[0.0, 0.0], 0), 0.0);
+    }
+
+    #[test]
+    fn estimated_heights_grow_with_text_media_and_day_breaks() {
+        let mut short = sample_message();
+        short.id = 1;
+        short.date = 1_700_000_000;
+        let mut long = short.clone();
+        long.id = 2;
+        long.date = 1_700_000_100;
+        long.text = "word ".repeat(120);
+        let mut media = short.clone();
+        media.id = 3;
+        media.date = 1_700_000_200;
+        media.media = Some(MediaKind::Photo);
+        media.media_dimensions = Some((800, 600));
+        media.text = "[Media]".into();
+        let mut next_day = short.clone();
+        next_day.id = 4;
+        next_day.date = 1_700_000_000 + 90_000;
+        next_day.sender_id = 9;
+
+        let mut grouped_after = next_day.clone();
+        grouped_after.id = 5;
+        grouped_after.date = next_day.date + 100;
+
+        let heights =
+            estimate_row_heights(&[short, long, media, next_day, grouped_after], 700, 100);
+        assert_eq!(heights.len(), 5);
+        assert!(
+            heights[1] > heights[0],
+            "long text is taller: {:?}",
+            heights
+        );
+        assert!(
+            heights[2] > heights[0],
+            "media row dwarfs a text row: {:?}",
+            heights
+        );
+        assert!(
+            heights[3] > heights[4] + 20.0,
+            "day pill + sender label on the first row of a day: {:?}",
+            heights
+        );
     }
 
     #[test]

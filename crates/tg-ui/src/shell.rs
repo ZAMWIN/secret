@@ -428,7 +428,18 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
                 }
                 task
             } else if let Some(message_id) = scroll_target {
-                feed::scroll_to_message(&app.state, message_id)
+                let chat_width = app
+                    .window_width
+                    .saturating_sub(u32::from(app.config.rail_width))
+                    .saturating_sub(u32::from(
+                        app.config.clamp_sidebar(app.config.sidebar_width),
+                    ));
+                feed::scroll_to_message(
+                    &app.state,
+                    message_id,
+                    chat_width,
+                    app.preferences.font_percent,
+                )
             } else {
                 if request_sidebar_avatars {
                     request_visible_sidebar_avatars(app);
