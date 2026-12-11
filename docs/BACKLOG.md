@@ -38,10 +38,13 @@ reviews the diff after the tests).
    (grammers `InvocationError`, TDLib `TdError`) at every worker path and
    the shell connect paths. Manual-pending: a live 406 delivery was never
    exercised.
-6. **A08 — absolute paths in debug logs** — risky — Partially fixed. Direct
-   download/startup path vectors are closed and the duplicate toast/status
-   `eprintln` sinks were removed (`6fe1fe9`); error chains still reach the
-   UI unsanitized, pending boundary sanitization in tg-core/td-core.
+6. **A08 — absolute paths in debug logs** — risky — **Closed in code
+   2026-12-11** (`f351df3`): `tg_core::tg::errors::sanitize_error_text`
+   redacts Windows/UNC/Unix absolute paths (including spaced segments,
+   URLs untouched) and the worker sanitizes every user-facing error
+   string (toasts, status, login and bootstrap errors, photo failures).
+   Earlier vectors (download/startup paths, duplicate `eprintln` sinks)
+   were closed in `6fe1fe9`.
 7. **A09 — banner prints `TG_MT_PROXY_ADDR` verbatim** — normal — **Closed
    2026-12-10 (owner re-audit).** The banner prints only a parsed host:port
    or `invalid`, with redaction tests in `crates/tg-app/src/startup.rs`.
@@ -62,7 +65,10 @@ reviews the diff after the tests).
 10. **Phase B — animated stickers, voice notes, video messages** — risky — Open.
     Gate on the v0.2 memory budget in [MVP.md](MVP.md); each kind stays lazy.
 11. **Phase B stretch — lightbox zoom, multi-forward, mute, partial text
-    selection** — trivial/normal — Open.
+    selection** — trivial/normal — Mostly landed 2026-12-11: lightbox
+    zoom (`064e642`), multi-target forward (`f5b864a`), chat mute
+    (`9f1386f`). Partial text selection remains open (needs a custom
+    selectable text widget; Iced text has no selection support).
 12. **Phase C — multi-account, secret chats, calls, i18n, WASM plugins, expanded
     Vim mode, theme editor, light theme** — risky — Open, v0.3 and later.
 13. **IDEAS post-MVP backlog** — trivial/normal — Open; items and sources are in

@@ -35,18 +35,18 @@ Status key: [ ] todo, [x] done, [~] in progress.
       widened 360->480). Bubble-overflow geometry from the screenshot
       was the composite crop plus the narrow slot; re-check on the
       morning screenshot. Larger size on open is the lightbox path.
-- [ ] Live latency: bridge must not block on per-update RPCs (sender
+- [x] Live latency: bridge must not block on per-update RPCs (sender
       cache landed; check remaining sequential awaits), lag recovery =
       re-fetch affected chat history on lagged stream instead of
-      pts-style math.
+      pts-style math. Done in 6bd2a50.
 
 ## Phase 2 — design parity with the original client
 
 - [x] Bubble footer inline: time+ticks on the last text line when they
       fit (tdesktop layout), own line otherwise. Done in 94beaaa
       (plain text only; rich-text/reaction bubbles keep the own line).
-- [ ] Channel post signature under the bubble (author avatar+name),
-      views/date footer already landed.
+- [x] Channel post signature under the bubble (author avatar+name),
+      views/date footer already landed. Done in e613c9b.
 - [ ] Sidebar/header/composer metrics against tdesktop screenshots
       supplied by the owner; token tweaks only with a screenshot pair.
 - [x] Big emoji rendering for single-emoji messages (animated emoji
