@@ -370,8 +370,12 @@ async fn named(
     cache: &Arc<Mutex<HashMap<i64, String>>>,
 ) -> crate::model::Message {
     if !message.outgoing && message.sender_name.is_empty() {
-        if let Some(name) = cache.lock().await.get(&message.sender_id) {
-            message.sender_name = name.clone();
+        // Block-scoped lookup: a guard held in an `if let` scrutinee lives
+        // for the whole statement (edition 2021) and would self-deadlock
+        // the insert lock in the else branch on a cache miss.
+        let cached = { cache.lock().await.get(&message.sender_id).cloned() };
+        if let Some(name) = cached {
+            message.sender_name = name;
         } else {
             let name = crate::td_real::resolve_sender(message.sender_id, client).await;
             let mut cache = cache.lock().await;

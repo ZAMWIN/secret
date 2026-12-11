@@ -550,24 +550,54 @@ impl TgClient for TdTg {
                 tracing::warn!(chat_id, %error, "openChat failed");
             }
         }
-        let from = if offset_id == i64::MAX { 0 } else { offset_id };
-        let response = td_core::call(tdlib_rs::functions::get_chat_history(
-            chat_id,
-            from,
-            0,
-            i32::try_from(limit).unwrap_or(i32::MAX),
-            false,
-            self.client.id(),
-        ))
-        .await?;
-        let tdlib_rs::enums::Messages::Messages(messages) = response;
-        let mut rows: Vec<Message> = messages
-            .messages
-            .into_iter()
-            .flatten()
+        // TDLib chooses how many messages to return ("can be smaller than
+        // the specified limit") and a just-opened chat may only have its
+        // local tail ready. Page backwards until the requested limit is
+        // collected or a page adds nothing new — this is what makes the
+        // first open show a full page instead of only the last rows, so
+        // reopening the chat is no longer needed to see history.
+        let limit_i32 = i32::try_from(limit).unwrap_or(i32::MAX);
+        let mut raw: Vec<TdMessage> = Vec::new();
+        let mut seen: std::collections::HashSet<i64> = std::collections::HashSet::new();
+        let mut from = if offset_id == i64::MAX { 0 } else { offset_id };
+        loop {
+            let response = td_core::call(tdlib_rs::functions::get_chat_history(
+                chat_id,
+                from,
+                0,
+                limit_i32,
+                false,
+                self.client.id(),
+            ))
+            .await?;
+            let tdlib_rs::enums::Messages::Messages(messages) = response;
+            let mut added = 0;
+            for message in messages.messages.into_iter().flatten() {
+                if seen.insert(message.id) {
+                    raw.push(message);
+                    added += 1;
+                }
+            }
+            if raw.len() >= limit || added == 0 {
+                break;
+            }
+            let Some(oldest) = raw.iter().map(|message| message.id).min() else {
+                break;
+            };
+            if oldest <= 0 {
+                break;
+            }
+            // Inclusive anchor: TDLib returns the from-message itself;
+            // the dedupe above absorbs the overlap.
+            from = oldest;
+        }
+        raw.sort_by_key(|message| std::cmp::Reverse(message.id));
+        raw.truncate(limit);
+        let mut rows: Vec<Message> = raw
+            .iter()
             // TDLib includes the anchor message; the app pages strictly older.
             .filter(|message| offset_id == i64::MAX || message.id != offset_id)
-            .map(|message| map_message(&message))
+            .map(map_message)
             .collect();
         // TDLib returns newest first; the feed renders oldest first.
         rows.reverse();
@@ -586,19 +616,36 @@ impl TgClient for TdTg {
                 message.sender_name = name.clone();
             }
         }
-        // Replies without a quote/content payload carry only a placeholder;
-        // fetch those originals (same chat) so the quote shows the real
-        // sender and text instead of "Original message".
-        for message in &mut rows {
-            let Some(reply_id) = message.reply.as_ref().map(|reply| reply.id) else {
-                continue;
-            };
-            let unresolved = message.reply.as_ref().is_some_and(|reply| {
-                reply.sender == "Message" && reply.snippet == "Original message"
-            });
-            if !unresolved {
-                continue;
+        // Replies without a quote/content payload carry only a placeholder.
+        // Resolve them without new RPCs when the original is in this page,
+        // and fetch each distinct missing original at most once (bounded),
+        // so the quote shows the real sender and text.
+        let unresolved = |reply: &crate::model::Reply| {
+            reply.sender == "Message" && reply.snippet == "Original message"
+        };
+        let mut resolved: std::collections::HashMap<i64, crate::model::Reply> =
+            std::collections::HashMap::new();
+        for target in &rows {
+            if let Some(reply) = &target.reply {
+                if unresolved(reply) && !resolved.contains_key(&reply.id) {
+                    if let Some(original) = rows.iter().find(|row| row.id == reply.id) {
+                        resolved.insert(reply.id, crate::model::Reply::from_message(original));
+                    }
+                }
             }
+        }
+        let mut missing: Vec<i64> = Vec::new();
+        for message in &rows {
+            if let Some(reply) = &message.reply {
+                if unresolved(reply)
+                    && !resolved.contains_key(&reply.id)
+                    && !missing.contains(&reply.id)
+                {
+                    missing.push(reply.id);
+                }
+            }
+        }
+        for reply_id in missing.into_iter().take(20) {
             if let Ok(tdlib_rs::enums::Message::Message(original)) = td_core::call(
                 tdlib_rs::functions::get_message(chat_id, reply_id, self.client.id()),
             )
@@ -608,7 +655,16 @@ impl TgClient for TdTg {
                 if !original.outgoing && original.sender_name.is_empty() {
                     original.sender_name = resolve_sender(original.sender_id, &self.client).await;
                 }
-                message.reply = Some(crate::model::Reply::from_message(&original));
+                resolved.insert(reply_id, crate::model::Reply::from_message(&original));
+            }
+        }
+        for message in &mut rows {
+            if let Some(reply) = &message.reply {
+                if unresolved(reply) {
+                    if let Some(resolved_reply) = resolved.get(&reply.id) {
+                        message.reply = Some(resolved_reply.clone());
+                    }
+                }
             }
         }
         Ok(rows)
