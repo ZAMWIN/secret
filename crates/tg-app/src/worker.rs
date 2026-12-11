@@ -778,6 +778,7 @@ impl<C: TgClient> Worker<C> {
             edited: false,
             reactions: Vec::new(),
             views: 0,
+            media_duration: 0,
             random_id,
         };
         self.deliver(message);
@@ -841,6 +842,7 @@ impl<C: TgClient> Worker<C> {
             edited: false,
             reactions: Vec::new(),
             views: 0,
+            media_duration: 0,
             random_id,
         };
         self.apply(Delta::MessageUpsert(placeholder));
@@ -1298,6 +1300,7 @@ mod tests {
                 edited: false,
                 random_id: 0,
                 views: 0,
+                media_duration: 0,
                 reactions: Vec::new(),
             }))
             .await;
@@ -1355,6 +1358,7 @@ mod tests {
                 edited: false,
                 random_id: 0,
                 views: 0,
+                media_duration: 0,
                 reactions: Vec::new(),
             }))
             .await;
@@ -1395,6 +1399,7 @@ mod tests {
                 edited: false,
                 random_id: 0,
                 views: 3,
+                media_duration: 0,
                 reactions: Vec::new(),
             }],
             prepend: false,
@@ -2160,6 +2165,7 @@ mod tests {
             edited: false,
             random_id: 0,
             views: 0,
+            media_duration: 0,
             reactions: Vec::new(),
         }
     }

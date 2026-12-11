@@ -75,6 +75,9 @@ pub enum MediaKind {
     Sticker,
     Gif,
     Video,
+    VideoNote,
+    Voice,
+    Audio,
     File,
 }
 
@@ -86,8 +89,19 @@ impl MediaKind {
             Self::Sticker => "Sticker",
             Self::Gif => "GIF",
             Self::Video => "Video",
+            Self::VideoNote => "Video message",
+            Self::Voice => "Voice message",
+            Self::Audio => "Audio",
             Self::File => "File",
         }
+    }
+
+    /// Whether the feed renders this kind through the image widget.
+    /// Everything else gets a labeled tile (opening the downloaded file
+    /// in the system player on click), because the image widget cannot
+    /// decode video, audio or arbitrary documents.
+    pub fn is_image(self) -> bool {
+        matches!(self, Self::Photo | Self::Sticker | Self::Gif)
     }
 
     /// Guess the kind from a file extension; unknown files stay generic.
@@ -101,8 +115,26 @@ impl MediaKind {
             Some("jpg" | "jpeg" | "png" | "webp") => Self::Photo,
             Some("gif") => Self::Gif,
             Some("mp4" | "mov" | "webm") => Self::Video,
+            Some("mp3" | "wav" | "flac" | "m4a") => Self::Audio,
+            Some("ogg" | "opus") => Self::Voice,
             _ => Self::File,
         }
+    }
+}
+
+/// Playback duration as `M:SS` (or `H:MM:SS` past an hour); 0 when unknown.
+pub fn format_duration(seconds: i64) -> String {
+    let seconds = seconds.max(0);
+    let whole_minutes = seconds / 60;
+    if whole_minutes >= 60 {
+        format!(
+            "{}:{:02}:{:02}",
+            whole_minutes / 60,
+            whole_minutes % 60,
+            seconds % 60
+        )
+    } else {
+        format!("{whole_minutes}:{:02}", seconds % 60)
     }
 }
 
@@ -250,6 +282,8 @@ pub struct Message {
     pub state: SendState,
     pub reply: Option<Reply>,
     pub media: Option<MediaKind>,
+    /// Playback length in seconds for voice/video/audio; 0 when unknown.
+    pub media_duration: i64,
     pub media_dimensions: Option<(u32, u32)>,
     pub media_path: Option<PathBuf>,
     pub edited: bool,
@@ -400,8 +434,35 @@ mod tests {
         assert_eq!(MediaKind::from_path(Path::new("a.png")), MediaKind::Photo);
         assert_eq!(MediaKind::from_path(Path::new("a.gif")), MediaKind::Gif);
         assert_eq!(MediaKind::from_path(Path::new("a.mp4")), MediaKind::Video);
+        assert_eq!(MediaKind::from_path(Path::new("a.mp3")), MediaKind::Audio);
+        assert_eq!(MediaKind::from_path(Path::new("a.ogg")), MediaKind::Voice);
+        assert_eq!(MediaKind::from_path(Path::new("a.opus")), MediaKind::Voice);
         assert_eq!(MediaKind::from_path(Path::new("a.zip")), MediaKind::File);
         assert_eq!(MediaKind::from_path(Path::new("README")), MediaKind::File);
+    }
+
+    #[test]
+    fn durations_format_as_clock_time() {
+        assert_eq!(format_duration(0), "0:00");
+        assert_eq!(format_duration(7), "0:07");
+        assert_eq!(format_duration(42), "0:42");
+        assert_eq!(format_duration(180), "3:00");
+        assert_eq!(format_duration(3661), "1:01:01");
+        assert_eq!(format_duration(-5), "0:00");
+        assert_eq!(MediaKind::Voice.label(), "Voice message");
+        assert_eq!(MediaKind::VideoNote.label(), "Video message");
+        assert_eq!(MediaKind::Audio.label(), "Audio");
+    }
+
+    #[test]
+    fn media_kind_knows_whether_it_renders_as_an_image() {
+        assert!(MediaKind::Photo.is_image());
+        assert!(MediaKind::Sticker.is_image());
+        assert!(MediaKind::Gif.is_image());
+        assert!(!MediaKind::Video.is_image());
+        assert!(!MediaKind::Voice.is_image());
+        assert!(!MediaKind::Audio.is_image());
+        assert!(!MediaKind::File.is_image());
     }
 
     #[test]
@@ -433,6 +494,7 @@ mod tests {
             reactions: Vec::new(),
             random_id: 0,
             views: 0,
+            media_duration: 0,
         };
         let quote = Reply::from_message(&target);
 

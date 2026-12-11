@@ -605,6 +605,7 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::OpenUrl(url) => Task::perform(open_link(url), Message::LinkOpened),
+        Message::OpenPath(path) => Task::perform(open_media_path(path), Message::LinkOpened),
         Message::PickFile => match app.state.selected {
             Some(chat) => Task::perform(pick_file(), move |path| match path {
                 Some(path) => Message::Action(UserAction::Attach { chat, path }),
@@ -819,6 +820,14 @@ async fn pick_file() -> Option<std::path::PathBuf> {
 
 async fn open_link(url: String) -> Option<String> {
     match tokio::task::spawn_blocking(move || crate::links::open(&url)).await {
+        Ok(Ok(())) => None,
+        Ok(Err(error)) => Some(error.to_string()),
+        Err(error) => Some(error.to_string()),
+    }
+}
+
+async fn open_media_path(path: std::path::PathBuf) -> Option<String> {
+    match tokio::task::spawn_blocking(move || crate::links::open_path(&path)).await {
         Ok(Ok(())) => None,
         Ok(Err(error)) => Some(error.to_string()),
         Err(error) => Some(error.to_string()),
@@ -1861,6 +1870,7 @@ mod tests {
                 edited: false,
                 random_id: 0,
                 views: 0,
+                media_duration: 0,
                 reactions: Vec::new(),
             }],
         );
@@ -1906,6 +1916,7 @@ mod tests {
                 edited: false,
                 random_id: 0,
                 views: 0,
+                media_duration: 0,
                 reactions: Vec::new(),
             }],
         );
@@ -1963,6 +1974,7 @@ mod tests {
                 edited: false,
                 random_id: 0,
                 views: 0,
+                media_duration: 0,
                 reactions: Vec::new(),
             }],
         );
@@ -2118,6 +2130,7 @@ mod tests {
                 edited: false,
                 random_id: 0,
                 views: 0,
+                media_duration: 0,
                 reactions: Vec::new(),
             }],
         );

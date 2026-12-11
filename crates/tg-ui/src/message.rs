@@ -28,6 +28,8 @@ pub enum Message {
     Delta(Delta),
     /// Forward an intent to the single writer.
     Action(UserAction),
+    /// Open a downloaded media file in the system player/viewer.
+    OpenPath(std::path::PathBuf),
     /// Composer text changed locally.
     ComposerInput(String),
     /// Search field changed; debounced before `CommitSearch`.

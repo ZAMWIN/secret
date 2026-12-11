@@ -644,6 +644,63 @@ fn inline_text_row(
     column.push(row).into()
 }
 
+/// One-line label for a non-image media tile: the track/file title when
+/// the message text carries one, otherwise the kind, plus the duration.
+fn media_tile_label(message: &Message) -> String {
+    let kind = message.media.unwrap_or(MediaKind::File);
+    let title = match kind {
+        MediaKind::Audio | MediaKind::File if !message.text.trim().is_empty() => {
+            message.text.trim().to_owned()
+        }
+        _ => kind.label().to_owned(),
+    };
+    if message.media_duration > 0 {
+        format!(
+            "{title} · {}",
+            tg_app::model::format_duration(message.media_duration)
+        )
+    } else {
+        title
+    }
+}
+
+/// Labeled tile for media the image widget cannot decode. While the file
+/// is still downloading it reads as loading; once local, the surrounding
+/// button opens it in the system player.
+fn media_tile(
+    message: &Message,
+    kind: MediaKind,
+    width: u32,
+    tokens: &ThemeTokens,
+) -> Element<'static, UiMessage> {
+    let play = match kind {
+        MediaKind::Voice | MediaKind::Audio => "🎙",
+        MediaKind::VideoNote => "📹",
+        _ => "▶",
+    };
+    let state = if message.media_path.is_some() {
+        "open in player"
+    } else {
+        "loading…"
+    };
+    let label = crate::sidebar::ellipsis(&media_tile_label(message), 42);
+    let content = row![
+        text(play).size(18).color(tokens.text),
+        column![
+            text(label).size(12).color(tokens.text),
+            text(state).size(10).color(tokens.muted),
+        ]
+        .spacing(1),
+    ]
+    .spacing(8)
+    .align_y(iced::alignment::Vertical::Center);
+    container(content)
+        .padding([8, 10])
+        .width(iced::Length::Fixed(width as f32))
+        .style(ThemeTokens::panel(tokens.header_bg))
+        .into()
+}
+
 fn bubble(
     message: &Message,
     tokens: &ThemeTokens,
@@ -746,7 +803,19 @@ fn bubble(
     }
     if let Some(kind) = message.media {
         let (media_width, media_height) = media_size(kind, message.media_dimensions, text_width);
-        let media: Element<'static, UiMessage> = if let Some(path) = &message.media_path {
+        let media: Element<'static, UiMessage> = if !kind.is_image() {
+            // Video, voice, audio and documents cannot go through the
+            // image widget: a labeled tile that opens the downloaded
+            // file in the system player on click.
+            let tile = media_tile(message, kind, text_width, tokens);
+            match &message.media_path {
+                Some(path) if crate::links::is_openable_media_path(path) => button(tile)
+                    .on_press(UiMessage::OpenPath(path.clone()))
+                    .style(ThemeTokens::flat_button(tokens.chat_bg, tokens.text))
+                    .into(),
+                _ => tile,
+            }
+        } else if let Some(path) = &message.media_path {
             let preview = image(image::Handle::from_path(path.clone()))
                 .width(media_width)
                 .height(media_height)
@@ -758,6 +827,12 @@ fn bubble(
                         chat: message.chat_id,
                         id: message.id,
                     })
+                    .style(ThemeTokens::flat_button(tokens.chat_bg, tokens.text))
+                    .into()
+            } else if kind == MediaKind::Gif {
+                // Static first frame inline; the system viewer animates.
+                button(preview)
+                    .on_press(UiMessage::OpenPath(path.clone()))
                     .style(ThemeTokens::flat_button(tokens.chat_bg, tokens.text))
                     .into()
             } else {
@@ -788,7 +863,11 @@ fn bubble(
         };
         body = body.push(media);
     }
-    let has_text = !message.text.is_empty() && !is_media_placeholder(message.media, &message.text);
+    // Audio and file tiles already carry the text as their title.
+    let caption_in_tile = matches!(message.media, Some(MediaKind::Audio | MediaKind::File));
+    let has_text = !message.text.is_empty()
+        && !is_media_placeholder(message.media, &message.text)
+        && !caption_in_tile;
     // A lone emoji renders at display size, like tdesktop's big emoji.
     let big_emoji = has_text && message.rich_text.is_none() && single_emoji(&message.text);
     let body_size = if big_emoji {
@@ -999,6 +1078,7 @@ mod tests {
             edited: false,
             random_id: 0,
             views: 0,
+            media_duration: 0,
             reactions: Vec::new(),
         }
     }
@@ -1141,6 +1221,29 @@ mod tests {
         assert!(outgoing > with_views);
         message.edited = true;
         assert!(footer_width(&message, "12:34", 100) > outgoing);
+    }
+
+    #[test]
+    fn media_tiles_label_the_kind_and_duration() {
+        let mut voice = sample_message();
+        voice.media = Some(MediaKind::Voice);
+        voice.media_duration = 42;
+        assert_eq!(media_tile_label(&voice), "Voice message · 0:42");
+
+        let mut audio = sample_message();
+        audio.media = Some(MediaKind::Audio);
+        audio.media_duration = 180;
+        audio.text = "Song — Band".into();
+        assert_eq!(media_tile_label(&audio), "Song — Band · 3:00");
+
+        let mut doc = sample_message();
+        doc.media = Some(MediaKind::File);
+        doc.text = "report.pdf".into();
+        assert_eq!(media_tile_label(&doc), "report.pdf");
+
+        let mut video = sample_message();
+        video.media = Some(MediaKind::Video);
+        assert_eq!(media_tile_label(&video), "Video");
     }
 
     #[test]

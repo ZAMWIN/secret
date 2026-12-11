@@ -1236,6 +1236,29 @@ fn preview_of(content: &MessageContent) -> Preview {
             kind: MediaKind::Gif,
             caption: animation.caption.text.clone(),
         },
+        MessageContent::MessageVoiceNote(note) => Preview::Media {
+            kind: MediaKind::Voice,
+            caption: note.caption.text.clone(),
+        },
+        MessageContent::MessageVideoNote(note) => Preview::Media {
+            kind: MediaKind::VideoNote,
+            caption: crate::model::format_duration(i64::from(note.video_note.duration)),
+        },
+        MessageContent::MessageAudio(audio) => Preview::Media {
+            kind: MediaKind::Audio,
+            caption: if audio.caption.text.is_empty() {
+                let title = audio.audio.title.trim();
+                let performer = audio.audio.performer.trim();
+                match (title.is_empty(), performer.is_empty()) {
+                    (false, false) => format!("{title} — {performer}"),
+                    (false, true) => title.to_owned(),
+                    (true, false) => performer.to_owned(),
+                    (true, true) => audio.audio.file_name.clone(),
+                }
+            } else {
+                audio.caption.text.clone()
+            },
+        },
         _ => Preview::Empty,
     }
 }
@@ -1296,7 +1319,7 @@ pub fn map_message(message: &TdMessage) -> Message {
         MessageSender::User(user) => user.user_id,
         MessageSender::Chat(chat) => chat.chat_id,
     };
-    let (text, media, media_dimensions) = message_media(&message.content);
+    let (text, media, media_dimensions, media_duration) = message_media_full(&message.content);
     let state = match &message.sending_state {
         Some(tdlib_rs::enums::MessageSendingState::Failed(_)) => SendState::Failed,
         Some(tdlib_rs::enums::MessageSendingState::Pending(_)) => SendState::Sending,
@@ -1320,6 +1343,7 @@ pub fn map_message(message: &TdMessage) -> Message {
         state,
         reply: message.reply_to.as_ref().and_then(map_reply),
         media,
+        media_duration,
         media_dimensions,
         media_path: preview_file(&message.content).and_then(|file| {
             (file.local.is_downloading_completed && !file.local.path.is_empty())
@@ -1390,33 +1414,61 @@ pub(crate) fn map_reactions(reactions: &tdlib_rs::types::MessageReactions) -> Ve
         .collect()
 }
 
-/// Text, media kind and dimensions of one message content.
-fn message_media(content: &MessageContent) -> (String, Option<MediaKind>, Option<(u32, u32)>) {
+/// Text, media kind, dimensions and playback duration (0 when the
+/// content has none or it is unknown) of one message content.
+fn message_media_full(
+    content: &MessageContent,
+) -> (String, Option<MediaKind>, Option<(u32, u32)>, i64) {
     match content {
         MessageContent::MessagePhoto(photo) => (
             photo.caption.text.clone(),
             Some(MediaKind::Photo),
             largest_photo(&photo.photo).and_then(|size| dimensions_of(size.width, size.height)),
+            0,
         ),
         MessageContent::MessageSticker(sticker) => (
             String::new(),
             Some(MediaKind::Sticker),
             dimensions_of(sticker.sticker.width, sticker.sticker.height),
+            0,
         ),
-        MessageContent::MessageDocument(document) => {
-            (document.caption.text.clone(), Some(MediaKind::File), None)
-        }
+        MessageContent::MessageDocument(document) => (
+            document.caption.text.clone(),
+            Some(MediaKind::File),
+            None,
+            0,
+        ),
         MessageContent::MessageVideo(video) => (
             video.caption.text.clone(),
             Some(MediaKind::Video),
             dimensions_of(video.video.width, video.video.height),
+            i64::from(video.video.duration),
         ),
         MessageContent::MessageAnimation(animation) => (
             animation.caption.text.clone(),
             Some(MediaKind::Gif),
             dimensions_of(animation.animation.width, animation.animation.height),
+            i64::from(animation.animation.duration),
         ),
-        other => (content_text(other), None, None),
+        MessageContent::MessageVoiceNote(note) => (
+            note.caption.text.clone(),
+            Some(MediaKind::Voice),
+            None,
+            i64::from(note.voice_note.duration),
+        ),
+        MessageContent::MessageVideoNote(note) => (
+            String::new(),
+            Some(MediaKind::VideoNote),
+            dimensions_of(note.video_note.length, note.video_note.length),
+            i64::from(note.video_note.duration),
+        ),
+        MessageContent::MessageAudio(audio) => (
+            audio.caption.text.clone(),
+            Some(MediaKind::Audio),
+            None,
+            i64::from(audio.audio.duration),
+        ),
+        other => (content_text(other), None, None, 0),
     }
 }
 
@@ -1470,6 +1522,7 @@ fn preview_file(content: &MessageContent) -> Option<&TdFile> {
         MessageContent::MessageVideo(video) => Some(&video.video.video),
         MessageContent::MessageDocument(document) => Some(&document.document.document),
         MessageContent::MessageVoiceNote(note) => Some(&note.voice_note.voice),
+        MessageContent::MessageVideoNote(note) => Some(&note.video_note.video),
         MessageContent::MessageAudio(audio) => Some(&audio.audio.audio),
         _ => None,
     }
@@ -1801,6 +1854,90 @@ mod tests {
     }
 
     #[test]
+    fn voice_video_note_and_audio_map_to_durations_and_media() {
+        use tdlib_rs::types as t;
+
+        let file = |id: i32| t::File {
+            id,
+            ..Default::default()
+        };
+        let caption = |text: &str| t::FormattedText {
+            text: text.into(),
+            entities: Vec::new(),
+        };
+
+        let voice = tdlib_rs::enums::MessageContent::MessageVoiceNote(t::MessageVoiceNote {
+            voice_note: t::VoiceNote {
+                duration: 42,
+                waveform: String::new(),
+                mime_type: "audio/ogg".into(),
+                speech_recognition_result: None,
+                voice: file(11),
+            },
+            caption: caption("listen"),
+            is_listened: false,
+        });
+        let (text, kind, dims, duration) = super::message_media_full(&voice);
+        assert_eq!(text, "listen");
+        assert_eq!(kind, Some(MediaKind::Voice));
+        assert_eq!(duration, 42);
+        assert_eq!(dims, None);
+        assert_eq!(super::preview_file(&voice).map(|f| f.id), Some(11));
+        assert!(matches!(
+            preview_of(&voice),
+            Preview::Media {
+                kind: MediaKind::Voice,
+                ..
+            }
+        ));
+
+        let note = tdlib_rs::enums::MessageContent::MessageVideoNote(t::MessageVideoNote {
+            video_note: t::VideoNote {
+                duration: 7,
+                waveform: String::new(),
+                length: 30,
+                minithumbnail: None,
+                thumbnail: None,
+                speech_recognition_result: None,
+                video: file(12),
+            },
+            is_viewed: false,
+            is_secret: false,
+        });
+        let (_, kind, dims, duration) = super::message_media_full(&note);
+        assert_eq!(kind, Some(MediaKind::VideoNote));
+        assert_eq!((dims, duration), (Some((30, 30)), 7));
+        assert_eq!(super::preview_file(&note).map(|f| f.id), Some(12));
+
+        let audio = tdlib_rs::enums::MessageContent::MessageAudio(t::MessageAudio {
+            audio: t::Audio {
+                duration: 180,
+                title: "Song".into(),
+                performer: "Band".into(),
+                file_name: "song.mp3".into(),
+                mime_type: "audio/mpeg".into(),
+                album_cover_minithumbnail: None,
+                album_cover_thumbnail: None,
+                external_album_covers: Vec::new(),
+                audio: file(13),
+            },
+            caption: caption(""),
+        });
+        let (_, kind, _, duration) = super::message_media_full(&audio);
+        assert_eq!(kind, Some(MediaKind::Audio));
+        assert_eq!(duration, 180);
+        assert_eq!(super::preview_file(&audio).map(|f| f.id), Some(13));
+        // The sidebar names the track when there is no caption.
+        assert!(matches!(
+            preview_of(&audio),
+            Preview::Media {
+                kind: MediaKind::Audio,
+                caption,
+            } if caption.contains("Song")
+        ));
+    }
+
+    #[test]
     fn reply_snippet_prefers_quote_then_content_then_placeholder() {
         fn reply_to(
             quote: Option<tdlib_rs::types::TextQuote>,
@@ -1870,7 +2007,7 @@ mod tests {
             },
         );
         assert_eq!(content_text(&content), "🔥");
-        let (text, media, _) = super::message_media(&content);
+        let (text, media, _, _) = super::message_media_full(&content);
         assert_eq!(text, "🔥");
         assert_eq!(media, None);
     }

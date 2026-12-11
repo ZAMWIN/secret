@@ -18,6 +18,44 @@ pub fn open(url: &str) -> anyhow::Result<()> {
     imp::open(url.trim())
 }
 
+/// Whether a downloaded file may be handed to the system player/viewer:
+/// media and plain documents only, never executables or scripts.
+pub fn is_openable_media_path(path: &std::path::Path) -> bool {
+    matches!(
+        path.extension()
+            .and_then(|extension| extension.to_str())
+            .map(str::to_ascii_lowercase)
+            .as_deref(),
+        Some(
+            "mp3"
+                | "wav"
+                | "ogg"
+                | "opus"
+                | "m4a"
+                | "flac"
+                | "mp4"
+                | "mov"
+                | "webm"
+                | "gif"
+                | "pdf"
+                | "txt"
+                | "md"
+                | "jpg"
+                | "jpeg"
+                | "png"
+                | "webp"
+        )
+    )
+}
+
+/// Open a downloaded media file in the platform's default application.
+pub fn open_path(path: &std::path::Path) -> anyhow::Result<()> {
+    if !is_openable_media_path(path) {
+        anyhow::bail!("refusing to open this file type");
+    }
+    imp::open(&path.to_string_lossy())
+}
+
 #[cfg(windows)]
 mod imp {
     use anyhow::{bail, Result};
@@ -50,6 +88,20 @@ mod imp {
 #[cfg(test)]
 mod tests {
     use super::is_web_link;
+
+    #[test]
+    fn only_media_and_document_paths_open_externally() {
+        use std::path::Path;
+
+        assert!(super::is_openable_media_path(Path::new("voice.ogg")));
+        assert!(super::is_openable_media_path(Path::new("clip.MP4")));
+        assert!(super::is_openable_media_path(Path::new("doc.pdf")));
+        assert!(super::is_openable_media_path(Path::new("song.mp3")));
+        assert!(!super::is_openable_media_path(Path::new("setup.exe")));
+        assert!(!super::is_openable_media_path(Path::new("script.bat")));
+        assert!(!super::is_openable_media_path(Path::new("archive.zip")));
+        assert!(!super::is_openable_media_path(Path::new("noext")));
+    }
 
     #[test]
     fn only_web_links_are_accepted() {

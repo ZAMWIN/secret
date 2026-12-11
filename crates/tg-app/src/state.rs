@@ -586,6 +586,7 @@ mod tests {
             edited: false,
             reactions: Vec::new(),
             views: 0,
+            media_duration: 0,
             random_id,
         }
     }
