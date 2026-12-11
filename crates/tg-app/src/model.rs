@@ -285,6 +285,10 @@ pub struct Message {
     pub state: SendState,
     pub reply: Option<Reply>,
     pub media: Option<MediaKind>,
+    /// Decoded preview raster for image kinds. Rendering goes through
+    /// this (never a file path): tiny-skia panics on undecodable image
+    /// handles, so paths are only trusted after a successful decode.
+    pub media_image: Option<Arc<RasterImage>>,
     /// Playback length in seconds for voice/video/audio; 0 when unknown.
     pub media_duration: i64,
     pub media_dimensions: Option<(u32, u32)>,
@@ -296,6 +300,16 @@ pub struct Message {
     /// Author signature for channel posts / anonymous admins; empty when none.
     pub author_signature: String,
     pub random_id: i64,
+}
+
+impl Message {
+    /// Whether this row still needs its media fetched/decoded: no file
+    /// yet, or an image kind whose preview raster is not decoded.
+    pub fn media_pending(&self) -> bool {
+        self.media.is_some()
+            && (self.media_path.is_none()
+                || (self.media.is_some_and(MediaKind::is_image) && self.media_image.is_none()))
+    }
 }
 
 impl Reply {
@@ -506,6 +520,7 @@ mod tests {
             media: None,
             media_dimensions: None,
             media_path: None,
+            media_image: None,
             edited: false,
             reactions: Vec::new(),
             random_id: 0,

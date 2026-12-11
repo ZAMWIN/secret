@@ -466,6 +466,7 @@ fn map_message(info: CoreMessage, chat: ChatId, self_id: Option<PeerId>) -> Mess
         }),
         media_dimensions,
         media_path: info.media_path,
+        media_image: None,
         edited: info.edited,
         reactions: info.reactions.into_iter().map(Reaction::from).collect(),
         views: 0,
@@ -736,6 +737,7 @@ impl TgClient for RealTg {
                                 chat_id,
                                 message_id,
                                 path,
+                                image: None,
                             })
                             .is_err()
                         {
@@ -1141,6 +1143,7 @@ mod tests {
             media: None,
             media_dimensions: None,
             media_path: None,
+            media_image: None,
             edited: false,
             reactions: Vec::new(),
             random_id: 0,

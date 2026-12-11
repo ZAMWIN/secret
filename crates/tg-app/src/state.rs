@@ -323,6 +323,7 @@ impl State {
                 for feed in self.messages.values_mut() {
                     for message in feed.iter_mut() {
                         message.media_path = None;
+                        message.media_image = None;
                     }
                 }
                 self.sender_avatars = Arc::new(HashMap::new());
@@ -683,6 +684,7 @@ mod tests {
             media: None,
             media_dimensions: None,
             media_path: None,
+            media_image: None,
             edited: false,
             reactions: Vec::new(),
             views: 0,

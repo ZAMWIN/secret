@@ -160,6 +160,7 @@ mod tests {
             media: None,
             media_dimensions: None,
             media_path: None,
+            media_image: None,
             edited: false,
             reactions: Vec::new(),
             random_id: 0,

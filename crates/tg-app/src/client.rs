@@ -33,6 +33,10 @@ pub enum LiveEvent {
         chat_id: ChatId,
         message_id: MsgId,
         path: PathBuf,
+        /// Decoded preview raster (image kinds); `None` when decoding
+        /// failed or the file is not an image. Rendering must use this,
+        /// never the path, for image kinds.
+        image: Option<std::sync::Arc<RasterImage>>,
     },
     /// A bounded high-resolution photo finished loading for the lightbox.
     FullPhotoReady {

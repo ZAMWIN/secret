@@ -1442,6 +1442,7 @@ pub fn map_message(message: &TdMessage) -> Message {
             (file.local.is_downloading_completed && !file.local.path.is_empty())
                 .then(|| PathBuf::from(&file.local.path))
         }),
+        media_image: None,
         edited: message.edit_date > 0,
         reactions: message
             .interaction_info

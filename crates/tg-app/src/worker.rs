@@ -600,9 +600,7 @@ impl<C: TgClient> Worker<C> {
                         .flatten()
                         .rev()
                         .filter(|message| {
-                            message.id > 0
-                                && message.media.is_some()
-                                && message.media_path.is_none()
+                            message.id > 0 && message.media.is_some() && message.media_pending()
                         })
                         .take(8)
                         .map(|message| message.id)
@@ -654,7 +652,7 @@ impl<C: TgClient> Worker<C> {
                     .iter()
                     .rev()
                     .filter(|message| {
-                        message.id > 0 && message.media.is_some() && message.media_path.is_none()
+                        message.id > 0 && message.media.is_some() && message.media_pending()
                     })
                     .take(32)
                     .map(|message| message.id)
@@ -698,7 +696,7 @@ impl<C: TgClient> Worker<C> {
                     .iter()
                     .rev()
                     .filter(|message| {
-                        message.id > 0 && message.media.is_some() && message.media_path.is_none()
+                        message.id > 0 && message.media.is_some() && message.media_pending()
                     })
                     .take(32)
                     .map(|message| message.id)
@@ -752,7 +750,7 @@ impl<C: TgClient> Worker<C> {
                     .iter()
                     .rev()
                     .filter(|message| {
-                        message.id > 0 && message.media.is_some() && message.media_path.is_none()
+                        message.id > 0 && message.media.is_some() && message.media_pending()
                     })
                     .take(32)
                     .map(|message| message.id)
@@ -810,6 +808,7 @@ impl<C: TgClient> Worker<C> {
             media: None,
             media_dimensions: None,
             media_path: None,
+            media_image: None,
             edited: false,
             reactions: Vec::new(),
             views: 0,
@@ -841,6 +840,7 @@ impl<C: TgClient> Worker<C> {
             author_signature: String::new(),
             media_dimensions: Some((sticker.width.max(1), sticker.height.max(1))),
             media_path: None,
+            media_image: None,
             edited: false,
             reactions: Vec::new(),
             views: 0,
@@ -928,6 +928,7 @@ impl<C: TgClient> Worker<C> {
             media: Some(crate::model::MediaKind::from_path(&path)),
             media_dimensions: None,
             media_path: None,
+            media_image: None,
             edited: false,
             reactions: Vec::new(),
             views: 0,
@@ -955,7 +956,7 @@ impl<C: TgClient> Worker<C> {
                 message.state = SendState::Sent;
                 let chat = message.chat_id;
                 let id = message.id;
-                let needs_preview = message.media.is_some() && message.media_path.is_none();
+                let needs_preview = message.media.is_some() && message.media_pending();
                 self.apply(Delta::MessageUpsert(message));
                 self.apply(Delta::Toast("Attachment sent".into()));
                 if needs_preview && self.state.selected == Some(chat) {
@@ -1114,7 +1115,7 @@ impl<C: TgClient> Worker<C> {
                 self.apply(Delta::MessageUpsert(message.clone()));
                 if self.state.selected == Some(chat)
                     && message.media.is_some()
-                    && message.media_path.is_none()
+                    && message.media_pending()
                 {
                     self.request_media(chat, vec![message.id]).await;
                 }
@@ -1149,6 +1150,7 @@ impl<C: TgClient> Worker<C> {
                 chat_id,
                 message_id,
                 path,
+                image,
             } => {
                 if let Some(mut message) = self
                     .state
@@ -1157,7 +1159,23 @@ impl<C: TgClient> Worker<C> {
                     .and_then(|feed| feed.iter().find(|row| row.id == message_id))
                     .cloned()
                 {
-                    message.media_path = Some(path);
+                    message.media_path = Some(path.clone());
+                    message.media_image = image;
+                    // Adapters that only deliver a path (grammers) still
+                    // owe the feed a verified raster for image kinds:
+                    // decode here, once, instead of trusting the path
+                    // at render time.
+                    if message.media_image.is_none()
+                        && message.media.is_some_and(crate::model::MediaKind::is_image)
+                    {
+                        if let Ok(pixels) = tg_core::tg::pixels::load(path, 720).await {
+                            message.media_image = Some(Arc::new(crate::model::RasterImage {
+                                width: pixels.width,
+                                height: pixels.height,
+                                rgba: Arc::from(pixels.bytes),
+                            }));
+                        }
+                    }
                     self.apply(Delta::MessageUpsert(message));
                 }
             }
@@ -1420,6 +1438,7 @@ mod tests {
                 media: None,
                 media_dimensions: None,
                 media_path: None,
+                media_image: None,
                 edited: false,
                 random_id: 0,
                 views: 0,
@@ -1480,6 +1499,7 @@ mod tests {
                 media: None,
                 media_dimensions: None,
                 media_path: None,
+                media_image: None,
                 edited: false,
                 random_id: 0,
                 views: 0,
@@ -1522,6 +1542,7 @@ mod tests {
                 media: None,
                 media_dimensions: None,
                 media_path: None,
+                media_image: None,
                 edited: false,
                 random_id: 0,
                 views: 3,
@@ -1558,6 +1579,81 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn media_ready_decodes_a_preview_raster_for_image_kinds() {
+        const TINY_PNG: [u8; 74] = [
+            137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 2, 0, 0, 0, 2,
+            8, 6, 0, 0, 0, 114, 182, 13, 36, 0, 0, 0, 17, 73, 68, 65, 84, 120, 156, 99, 248, 207,
+            192, 240, 31, 132, 25, 96, 12, 0, 71, 202, 7, 249, 103, 89, 110, 183, 0, 0, 0, 0, 73,
+            69, 78, 68, 174, 66, 96, 130,
+        ];
+        let mock = MockTg::new();
+        let live = mock.subscribe();
+        let (_actions, action_rx) = mpsc::unbounded_channel();
+        let (delta_tx, _deltas) = mpsc::unbounded_channel();
+        let mut worker = Worker::new(mock, live, action_rx, delta_tx);
+        let mut seeded = Message {
+            id: 7,
+            chat_id: 10,
+            sender_id: 2,
+            sender_name: "Ada".into(),
+            sender_color: 0x5288c1,
+            text: String::new(),
+            rich_text: None,
+            date: 1,
+            outgoing: false,
+            state: SendState::Sent,
+            reply: None,
+            media: Some(crate::model::MediaKind::Photo),
+            media_duration: 0,
+            media_dimensions: Some((2, 2)),
+            media_path: None,
+            media_image: None,
+            edited: false,
+            random_id: 0,
+            views: 0,
+            author_signature: String::new(),
+            reactions: Vec::new(),
+        };
+        worker.state.apply(Delta::Messages {
+            chat_id: 10,
+            messages: vec![seeded.clone()],
+            prepend: false,
+        });
+
+        let good = std::env::temp_dir().join("tg-rs-worker-test-good.png");
+        std::fs::write(&good, TINY_PNG).expect("write fixture png");
+        worker
+            .live_event(LiveEvent::MediaReady {
+                chat_id: 10,
+                message_id: 7,
+                path: good.clone(),
+                image: None,
+            })
+            .await;
+        let _ = std::fs::remove_file(&good);
+        let row = &worker.state.messages[&10][0];
+        let raster = row.media_image.as_ref().expect("preview decoded");
+        assert_eq!((raster.width, raster.height), (2, 2));
+        assert!(!row.media_pending());
+
+        // A corrupt file leaves the row pending instead of panicking.
+        seeded.media_image = None;
+        worker.state.apply(Delta::MessageUpsert(seeded));
+        let bad = std::env::temp_dir().join("tg-rs-worker-test-bad.png");
+        std::fs::write(&bad, b"not a png").expect("write corrupt fixture");
+        worker
+            .live_event(LiveEvent::MediaReady {
+                chat_id: 10,
+                message_id: 7,
+                path: bad.clone(),
+                image: None,
+            })
+            .await;
+        let _ = std::fs::remove_file(&bad);
+        assert!(worker.state.messages[&10][0].media_image.is_none());
+    }
+
+    #[tokio::test]
     async fn clearing_the_cache_emits_a_delta_and_forgets_media_paths() {
         let mock = MockTg::new();
         let live = mock.subscribe();
@@ -1567,6 +1663,11 @@ mod tests {
         let mut row = message(1, 10, 2, false);
         row.media = Some(crate::model::MediaKind::Photo);
         row.media_path = Some(std::path::PathBuf::from("media/1.jpg"));
+        row.media_image = Some(Arc::new(crate::model::RasterImage {
+            width: 1,
+            height: 1,
+            rgba: Arc::from(vec![1, 2, 3, 255]),
+        }));
         worker.state.apply(Delta::Messages {
             chat_id: 10,
             messages: vec![row],
@@ -1576,6 +1677,7 @@ mod tests {
         worker.handle(UserAction::ClearCache).await;
 
         assert!(worker.state.messages[&10][0].media_path.is_none());
+        assert!(worker.state.messages[&10][0].media_image.is_none());
         let mut saw_cleared = false;
         while let Ok(delta) = delta_rx.try_recv() {
             saw_cleared |= delta == Delta::CacheCleared;
@@ -2224,6 +2326,7 @@ mod tests {
                 author_signature: String::new(),
                 media_dimensions: None,
                 media_path: None,
+                media_image: None,
                 edited: false,
                 random_id: 0,
                 views: 0,
@@ -2313,6 +2416,7 @@ mod tests {
             media_duration: 0,
             media_dimensions: None,
             media_path: None,
+            media_image: None,
             edited: false,
             random_id: 99,
             views: 0,
@@ -2491,6 +2595,7 @@ mod tests {
             media: None,
             media_dimensions: None,
             media_path: None,
+            media_image: None,
             edited: false,
             random_id: 0,
             views: 0,

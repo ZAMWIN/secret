@@ -19,6 +19,7 @@ pub enum ContextTarget {
 
 /// Application message.
 #[derive(Debug, Clone)]
+#[allow(clippy::large_enum_variant)] // Delta payloads dominate; iced boxes messages at runtime anyway
 pub enum Message {
     /// Transport message tagged with its connection attempt.
     Connection(u64, Box<Message>),

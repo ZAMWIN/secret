@@ -342,7 +342,7 @@ pub fn view(
     let media_candidates: Vec<_> = messages
         .iter()
         .map(|message| {
-            (message.id > 0 && message.media.is_some() && message.media_path.is_none())
+            (message.id > 0 && message.media.is_some() && message.media_pending())
                 .then_some(message.id)
         })
         .collect();
@@ -865,8 +865,10 @@ fn bubble(
                     .into(),
                 _ => tile,
             }
-        } else if let Some(path) = &message.media_path {
-            let preview = image(image::Handle::from_path(path.clone()))
+        } else if let Some(raster) = &message.media_image {
+            // Image kinds render only from the decoded raster: a path
+            // handle to a not-yet-valid file panics tiny-skia.
+            let preview = image(crate::avatar::handle_plain(raster))
                 .width(media_width)
                 .height(media_height)
                 .content_fit(ContentFit::Contain)
@@ -881,10 +883,13 @@ fn bubble(
                     .into()
             } else if kind == MediaKind::Gif {
                 // Static first frame inline; the system viewer animates.
-                button(preview)
-                    .on_press(UiMessage::OpenPath(path.clone()))
-                    .style(ThemeTokens::flat_button(tokens.chat_bg, tokens.text))
-                    .into()
+                match &message.media_path {
+                    Some(path) => button(preview)
+                        .on_press(UiMessage::OpenPath(path.clone()))
+                        .style(ThemeTokens::flat_button(tokens.chat_bg, tokens.text))
+                        .into(),
+                    None => preview.into(),
+                }
             } else {
                 preview.into()
             }
@@ -1125,6 +1130,7 @@ mod tests {
             media: None,
             media_dimensions: None,
             media_path: None,
+            media_image: None,
             edited: false,
             random_id: 0,
             views: 0,

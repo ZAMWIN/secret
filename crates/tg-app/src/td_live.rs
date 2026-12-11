@@ -22,6 +22,9 @@ use crate::td_real::{map_message, map_reactions};
 /// Decoded long edge for a lightbox photo.
 const LIGHTBOX_EDGE: u32 = 1440;
 
+/// Decoded long edge for inline media previews (display slot ≈480 px).
+const MEDIA_PREVIEW_EDGE: u32 = 720;
+
 /// What a pending file download should become when TDLib completes it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Download {
@@ -439,7 +442,7 @@ impl LiveBridge {
     }
 
     /// Track a requested file; deliver it now when TDLib already has it.
-    pub async fn expect(&self, file: &tdlib_rs::types::File, download: Download) {
+    pub async fn expect(self: &Arc<Self>, file: &tdlib_rs::types::File, download: Download) {
         self.pending.lock().await.insert(file.id, download);
         if file.local.is_downloading_completed && !file.local.path.is_empty() {
             let path = PathBuf::from(&file.local.path);
@@ -447,7 +450,7 @@ impl LiveBridge {
         }
     }
 
-    async fn file(&self, file: tdlib_rs::types::File) {
+    async fn file(self: &Arc<Self>, file: tdlib_rs::types::File) {
         let local = &file.local;
         if local.is_downloading_completed && !local.path.is_empty() {
             self.finish(file.id, PathBuf::from(&local.path)).await;
@@ -470,7 +473,7 @@ impl LiveBridge {
     }
 
     /// Deliver a completed file to the event its request asked for.
-    async fn finish(&self, file_id: i32, path: PathBuf) {
+    async fn finish(self: &Arc<Self>, file_id: i32, path: PathBuf) {
         let Some(target) = self.pending.lock().await.take(file_id) else {
             return;
         };
@@ -478,11 +481,26 @@ impl LiveBridge {
             Download::Media {
                 chat_id,
                 message_id,
-            } => self.emit(LiveEvent::MediaReady {
-                chat_id,
-                message_id,
-                path,
-            }),
+            } => {
+                // Decode off-loop: the feed must render image kinds from
+                // a verified raster, never from the path (tiny-skia
+                // panics on undecodable image handles). Non-image files
+                // simply fail the decode and keep their path for the
+                // system-player tile.
+                let bridge = Arc::clone(self);
+                tokio::spawn(async move {
+                    let image = tg_core::tg::pixels::load(path.clone(), MEDIA_PREVIEW_EDGE)
+                        .await
+                        .ok()
+                        .map(|pixels| Arc::new(raster(pixels)));
+                    bridge.emit(LiveEvent::MediaReady {
+                        chat_id,
+                        message_id,
+                        path,
+                        image,
+                    });
+                });
+            }
             Download::FullPhoto {
                 chat_id,
                 message_id,

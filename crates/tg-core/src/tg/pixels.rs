@@ -116,6 +116,12 @@ pub(crate) fn decode(bytes: Vec<u8>, edge: u32) -> Result<Pixels> {
     } else {
         decoded.into_rgba8()
     };
+    // Zero-size results must never reach an image handle: tiny-skia's
+    // raster cache panics on them ("Image should be allocated").
+    anyhow::ensure!(
+        resized.width() > 0 && resized.height() > 0,
+        "decoded image is empty"
+    );
     Ok(Pixels {
         width: resized.width(),
         height: resized.height(),
@@ -126,6 +132,12 @@ pub(crate) fn decode(bytes: Vec<u8>, edge: u32) -> Result<Pixels> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn empty_and_truncated_inputs_are_decode_errors() {
+        assert!(decode(Vec::new(), 128).is_err());
+        assert!(decode(vec![0u8; 32], 128).is_err());
+    }
 
     #[test]
     fn a_large_image_is_downsampled_without_upscaling() -> anyhow::Result<()> {

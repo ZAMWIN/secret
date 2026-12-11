@@ -105,7 +105,7 @@ struct Forwarding {
 struct PhotoViewer {
     chat_id: i64,
     message_id: i64,
-    preview_path: Option<std::path::PathBuf>,
+    preview_image: Option<Arc<tg_app::model::RasterImage>>,
     image: Option<image::Handle>,
     error: Option<String>,
     /// Fit-to-window is 1.0; larger values render into a scrollable.
@@ -717,7 +717,7 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             app.photo_viewer = Some(PhotoViewer {
                 chat_id: chat,
                 message_id: id,
-                preview_path: message.media_path.clone(),
+                preview_image: message.media_image.clone(),
                 image: None,
                 error: None,
                 zoom: 1.0,
@@ -1327,8 +1327,8 @@ fn photo_viewer(
                 .height(height)
                 .content_fit(ContentFit::Contain)
                 .into()
-        } else if let Some(path) = &viewer.preview_path {
-            image(image::Handle::from_path(path.clone()))
+        } else if let Some(raster) = &viewer.preview_image {
+            image(crate::avatar::handle_plain(raster))
                 .width(width)
                 .height(height)
                 .content_fit(ContentFit::Contain)
@@ -2297,6 +2297,7 @@ mod tests {
                 media: None,
                 media_dimensions: None,
                 media_path: None,
+                media_image: None,
                 edited: false,
                 random_id: 0,
                 views: 0,
@@ -2344,6 +2345,7 @@ mod tests {
                 media: None,
                 media_dimensions: None,
                 media_path: None,
+                media_image: None,
                 edited: false,
                 random_id: 0,
                 views: 0,
@@ -2403,6 +2405,7 @@ mod tests {
                 media: None,
                 media_dimensions: None,
                 media_path: None,
+                media_image: None,
                 edited: false,
                 random_id: 0,
                 views: 0,
@@ -2628,6 +2631,7 @@ mod tests {
                 media: Some(MediaKind::Photo),
                 media_dimensions: Some((800, 600)),
                 media_path: Some("preview.png".into()),
+                media_image: None,
                 edited: false,
                 random_id: 0,
                 views: 0,
@@ -2676,6 +2680,7 @@ mod tests {
                 media: Some(MediaKind::Photo),
                 media_dimensions: Some((800, 600)),
                 media_path: Some("preview.png".into()),
+                media_image: None,
                 edited: false,
                 random_id: 0,
                 views: 0,

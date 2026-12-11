@@ -80,6 +80,7 @@ fn fixture_message(id: i64, chat_id: i64) -> Message {
         media: None,
         media_dimensions: None,
         media_path: None,
+        media_image: None,
         edited: false,
         reactions: Vec::new(),
         random_id: 0,
