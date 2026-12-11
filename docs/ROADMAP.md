@@ -54,8 +54,10 @@ rows) is part of the goal, not decoration.
 1. STOR-2 — **done** (recorded in PROGRESS): cap the TDLib files directory
    (default 1 GiB, TTL 14 days, periodic `optimizeStorage`; see
    [STORAGE.md](STORAGE.md)).
-2. PACK-1 — release packaging script (exe + DLLs beside it, FIRST_RUN,
-   SHA256SUMS, clean-dir smoke). **Next open item.**
+2. PACK-1 — **done**: release packaging script (`tools/package-release.ps1`,
+   exe + DLLs beside it, FIRST_RUN, SHA256SUMS, clean-dir smoke verified:
+   extracted zip, PATH without `~/.cargo/bin`, `--mock --smoke` exit 0).
+   Next open item is 3 (UI parity pass).
 3. UI parity pass — main-menu drawer, exact folder badge counts,
    emoji/sticker/GIF panel tabs, dialog-row details from owner screenshots.
 4. Reaction picker via `getMessageAvailableReactions` (RX-4).

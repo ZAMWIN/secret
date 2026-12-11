@@ -87,8 +87,8 @@ and scenario named per row; do not compare across metrics (§0 vocabulary):
 | Real, idle | tiny-skia (now default, ADR 0011) | 110 MB | 66 MB |
 | Real grammers, idle | wgpu default | 253 MB | 303 MB |
 
-After-scroll GUI sample: **Manual-pending**. Numeric budget: **OWNER
-DECISION (open)** — candidate formulations conflict (MEMORY.md §0).
+After-scroll GUI sample: **Manual-pending**. Numeric budget: **≤200 MB
+Private Working Set** (settled 2026-12-12; MEMORY.md §0).
 
 ## Toolchain adaptations
 
