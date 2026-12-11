@@ -873,6 +873,21 @@ impl<C: TgClient> Worker<C> {
     fn finish_send(&mut self, outcome: SendOutcome) {
         match outcome.result {
             Ok(Acknowledgement { id, date }) => {
+                // The direct response id is TDLib's local id; if the live
+                // ack already landed on the server id, keep that row and
+                // its id instead of inserting a local-id duplicate.
+                let already_acked = self
+                    .state
+                    .messages
+                    .values()
+                    .flatten()
+                    .find(|row| row.random_id == outcome.message.random_id && row.id > 0)
+                    .cloned();
+                if let Some(mut existing) = already_acked {
+                    existing.state = SendState::Sent;
+                    self.apply(Delta::MessageUpsert(existing));
+                    return;
+                }
                 let mut accepted = outcome.message;
                 accepted.id = id;
                 accepted.state = SendState::Sent;
@@ -2267,6 +2282,58 @@ mod tests {
             })
             .await;
         assert!(!worker.state.chats[0].muted);
+    }
+
+    #[tokio::test]
+    async fn a_direct_response_with_a_local_id_does_not_duplicate_an_acked_row() {
+        // TDLib's sendMessage response carries a local id; the live
+        // ack already landed on the server id. finish_send must keep
+        // the server row instead of inserting the local-id copy.
+        let mock = MockTg::new();
+        let live = mock.subscribe();
+        let (_actions, action_rx) = mpsc::unbounded_channel();
+        let (delta_tx, _deltas) = mpsc::unbounded_channel();
+        let mut worker = Worker::new(mock, live, action_rx, delta_tx);
+        let optimistic = Message {
+            id: -99,
+            chat_id: 10,
+            sender_id: 1,
+            sender_name: "Me".into(),
+            sender_color: 0x5288c1,
+            text: "hi".into(),
+            rich_text: None,
+            date: 1,
+            outgoing: true,
+            state: SendState::Sending,
+            reply: None,
+            media: None,
+            media_duration: 0,
+            media_dimensions: None,
+            media_path: None,
+            edited: false,
+            random_id: 99,
+            views: 0,
+            author_signature: String::new(),
+            reactions: Vec::new(),
+        };
+        let mut acked = optimistic.clone();
+        acked.id = 50;
+        acked.state = SendState::Sent;
+        worker.state.apply(Delta::Messages {
+            chat_id: 10,
+            messages: vec![acked],
+            prepend: false,
+        });
+
+        worker.finish_send(SendOutcome {
+            message: optimistic,
+            result: Ok(crate::client::Acknowledgement { id: 77, date: 2 }),
+        });
+
+        let feed = &worker.state.messages[&10];
+        assert_eq!(feed.len(), 1, "one row survives: {feed:?}");
+        assert_eq!(feed[0].id, 50, "the server id wins over the local id");
+        assert_eq!(feed[0].state, SendState::Sent);
     }
 
     #[tokio::test]

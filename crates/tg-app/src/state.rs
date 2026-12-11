@@ -208,10 +208,41 @@ impl State {
             Delta::PageLoadFailed { .. } => {}
             Delta::MessageUpsert(message) => {
                 let feed = self.messages.entry(message.chat_id).or_default();
-                if message.id > 0 && message.random_id != 0 {
-                    feed.retain(|row| row.id > 0 || row.random_id != message.random_id);
+                // One send arrives through several copies: the optimistic
+                // row, the server's NewMessage (no random id) and the ack
+                // (random id, server id), plus the direct send response
+                // carrying a *local* id. Merge by random id so every order
+                // converges to a single row instead of duplicating.
+                let mut merged = false;
+                if message.random_id != 0 {
+                    if message.id > 0 {
+                        let server_id = message.id;
+                        let random_id = message.random_id;
+                        feed.retain(|row| !(row.id == server_id && row.random_id != random_id));
+                    }
+                    if let Some(old) = feed
+                        .iter_mut()
+                        .find(|row| row.random_id == message.random_id)
+                    {
+                        *old = message.clone();
+                        merged = true;
+                    }
                 }
-                if let Some(old) = feed.iter_mut().find(|m| m.id == message.id) {
+                if merged {
+                    // fall through to trim below
+                } else if message.id > 0 && message.random_id != 0 {
+                    feed.retain(|row| row.id > 0 || row.random_id != message.random_id);
+                    if let Some(old) = feed.iter_mut().find(|m| m.id == message.id) {
+                        *old = message;
+                    } else {
+                        let order = message_order(&message);
+                        let append = feed.last().is_none_or(|last| message_order(last) <= order);
+                        feed.push(message);
+                        if !append {
+                            feed.sort_by_key(message_order);
+                        }
+                    }
+                } else if let Some(old) = feed.iter_mut().find(|m| m.id == message.id) {
                     *old = message;
                 } else {
                     // Live messages arrive newest-last, so the common case is
@@ -597,6 +628,49 @@ mod tests {
             random_id,
         }
     }
+
+    #[test]
+    fn optimistic_server_and_ack_copies_of_one_send_merge_to_one_row() {
+        // Order 1: optimistic (-99) -> server NewMessage (id 50, no random
+        // id) -> acknowledgement (id 50, carries the random id) -> the
+        // direct send response (local id 77, same random id). Every order
+        // must converge to a single row.
+        let mut state = State::new();
+        let optimistic = Message {
+            id: -99,
+            state: SendState::Sending,
+            random_id: 99,
+            text: "hi".into(),
+            ..message(0, 10, 0)
+        };
+        state.apply(Delta::MessageUpsert(optimistic.clone()));
+
+        let server = Message {
+            id: 50,
+            random_id: 0,
+            text: "hi".into(),
+            ..message(0, 10, 0)
+        };
+        state.apply(Delta::MessageUpsert(server));
+
+        let mut acked = optimistic.clone();
+        acked.id = 50;
+        acked.state = SendState::Sent;
+        state.apply(Delta::MessageUpsert(acked));
+
+        let feed = &state.messages[&10];
+        assert_eq!(feed.len(), 1, "ack merged the copies: {feed:?}");
+        assert_eq!(feed[0].id, 50);
+
+        // The direct-response copy (local id) must not reappear as a row.
+        let mut direct = optimistic;
+        direct.id = 77;
+        direct.state = SendState::Sent;
+        state.apply(Delta::MessageUpsert(direct));
+        let feed = &state.messages[&10];
+        assert_eq!(feed.len(), 1, "direct copy merged by random id: {feed:?}");
+    }
+
 
     #[test]
     fn an_upsert_moves_the_row_into_date_order_without_duplicates() {
