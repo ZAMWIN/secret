@@ -75,10 +75,13 @@ code -> password -> ready, then a plain update loop. Our
 - Available-reactions RPC (`getMessageAvailableReactions`,
   RX-4) exists in the schema but is unused; progressive JPEG prefixes
   (`PhotoSize.progressive_sizes`) are unused.
-- Content kinds we still placeholder as text: video notes, location,
-  contact, call, dice, game, story, invoice, poll details in history
-  (see `content_text` in td_real). Animated sticker playback (.tgs)
-  is out of scope until a decoder exists.
+- Content kinds we still placeholder as text: location, contact,
+  call, dice, game, story, invoice, poll details in history
+  (see `content_text` in td_real); voice notes, video notes, audio,
+  video and documents render as labeled tiles opening the downloaded
+  file externally. Animated sticker playback (.tgs) is out of scope
+  until a decoder exists; the sticker picker shows emoji glyphs and
+  sends by remote file id.
 
 ## Rule of thumb for new work
 

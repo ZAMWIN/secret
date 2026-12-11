@@ -66,8 +66,11 @@ Status key: [ ] todo, [x] done, [~] in progress.
 
 ## Out of scope tonight
 
-- Animated sticker playback (.tgs), voice/video notes playback,
-  calls, secret chats (Phase B/C in BACKLOG.roadmap).
+- Animated sticker playback (.tgs) and in-app voice/video playback,
+  calls, secret chats (Phase B/C in BACKLOG.roadmap). Voice notes,
+  video notes, audio and documents now render as labeled tiles that
+  open the downloaded file in the system player (4354f0e); sticker
+  sending landed in e1c2988.
 - RX-4 available-reactions precheck (needs live error codes first).
 - Vendored tdlib-rs patch for schema drift (isolation via td_core::call
   is the interim; revisit if panics appear in uncovered call paths).
