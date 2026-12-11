@@ -42,14 +42,17 @@ Status key: [ ] todo, [x] done, [~] in progress.
 
 ## Phase 2 — design parity with the original client
 
-- [ ] Bubble footer inline: time+ticks on the last text line when they
-      fit (tdesktop layout), own line otherwise.
+- [x] Bubble footer inline: time+ticks on the last text line when they
+      fit (tdesktop layout), own line otherwise. Done in 94beaaa
+      (plain text only; rich-text/reaction bubbles keep the own line).
 - [ ] Channel post signature under the bubble (author avatar+name),
       views/date footer already landed.
 - [ ] Sidebar/header/composer metrics against tdesktop screenshots
       supplied by the owner; token tweaks only with a screenshot pair.
-- [ ] Big emoji rendering for single-emoji messages (animated emoji
+- [x] Big emoji rendering for single-emoji messages (animated emoji
       sticker is animation; glyph at display size is the v1).
+      Done in 94beaaa; live view counters in b4e2b7c, search epochs
+      (A05) in 1a7f676.
 
 ## Phase 3 — gates before grammers retirement (ADR 0010)
 

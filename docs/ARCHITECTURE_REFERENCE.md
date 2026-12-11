@@ -69,8 +69,9 @@ code -> password -> ready, then a plain update loop. Our
   `td_core::call` spawn isolation is the mitigation, not the cure.
 - No `td_execute` synchronous-query API is exposed (local queries such
   as `getTextEntities` are unavailable; we convert markup ourselves).
-- `updateMessageViews` is not translated yet (channel view counts are
-  snapshots from history fetches only).
+- There is no `updateMessageViews` in this schema; live channel view
+  counts ride in `updateMessageInteractionInfo.view_count` and are
+  translated by the bridge (`LiveEvent::MessageViews`, 2026-12-11).
 - Available-reactions RPC (`getMessageAvailableReactions`,
   RX-4) exists in the schema but is unused; progressive JPEG prefixes
   (`PhotoSize.progressive_sizes`) are unused.
