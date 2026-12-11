@@ -83,6 +83,9 @@ rows) is part of the goal, not decoration.
    deferred to an owner-verified live slice. Next open item is 9
    (keyboard navigation audit).
 9. Keyboard navigation audit against docs; implement listed shortcuts only.
+   — **done** (documented set verified in code; Esc now also closes
+   drawer/about; Ctrl+F and ↑ scope to the logged-in main view).
+   Next open item is 10 (audit hygiene).
 10. Audit hygiene: remaining open findings (A10, A13–A17, A19–A22 in
     [STATUS.md](STATUS.md)).
 

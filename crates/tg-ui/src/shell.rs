@@ -1360,6 +1360,8 @@ fn key_event(app: &mut App, event: keyboard::Event) -> Task<Message> {
         app.emoji_close();
         app.search_open = false;
         app.settings_open = false;
+        app.about_open = false;
+        app.drawer_open = false;
         app.forwarding = None;
         if app.state.editing.is_some() {
             send(app, UserAction::CancelEdit);
@@ -1368,14 +1370,18 @@ fn key_event(app: &mut App, event: keyboard::Event) -> Task<Message> {
         }
         return Task::none();
     }
-    if modifiers.control()
+    let logged_in = matches!(app.state.login, LoginStep::LoggedIn);
+    if logged_in
+        && modifiers.control()
         && matches!(key, keyboard::Key::Character(ref name) if name.eq_ignore_ascii_case("f"))
     {
         app.search_open = true;
         app.emoji_close();
         return operation::focus(search_input_id());
     }
-    if matches!(key, keyboard::Key::Named(keyboard::key::Named::ArrowUp))
+    if logged_in
+        && !app.search_open
+        && matches!(key, keyboard::Key::Named(keyboard::key::Named::ArrowUp))
         && app.state.draft.is_empty()
     {
         send(app, UserAction::EditLast);
@@ -3121,6 +3127,66 @@ mod tests {
         // Opening Settings closes About (mutually exclusive panels).
         let _ = update(&mut app, Message::ToggleSettings);
         assert!(!app.about_open);
+    }
+
+    #[test]
+    fn escape_closes_every_panel_and_arrow_up_is_scoped() {
+        fn pressed(key: keyboard::Key, modifiers: keyboard::Modifiers) -> Message {
+            Message::KeyEvent(keyboard::Event::KeyPressed {
+                modified_key: key.clone(),
+                physical_key: keyboard::key::Physical::Unidentified(
+                    keyboard::key::NativeCode::Unidentified,
+                ),
+                location: keyboard::Location::Standard,
+                key,
+                modifiers,
+                text: None,
+                repeat: false,
+            })
+        }
+        let escape = || {
+            pressed(
+                keyboard::Key::Named(keyboard::key::Named::Escape),
+                keyboard::Modifiers::NONE,
+            )
+        };
+
+        // Esc closes drawer/about too (audit gap found in FINISH-1 item 9).
+        let mut app = App::default();
+        app.drawer_open = true;
+        app.about_open = true;
+        app.settings_open = true;
+        app.search_open = true;
+        app.state.emoji_open = true;
+        let _ = update(&mut app, escape());
+        assert!(!app.drawer_open);
+        assert!(!app.about_open);
+        assert!(!app.settings_open);
+        assert!(!app.search_open);
+        assert!(!app.state.emoji_open);
+
+        // ArrowUp edits the last message only in the logged-in main view
+        // with the search panel closed.
+        let mut app = App::default();
+        let (actions, mut rx) = mpsc::unbounded_channel();
+        app.actions = Some(Arc::new(actions));
+        let up = || {
+            pressed(
+                keyboard::Key::Named(keyboard::key::Named::ArrowUp),
+                keyboard::Modifiers::NONE,
+            )
+        };
+        let _ = update(&mut app, up());
+        assert!(rx.try_recv().is_err(), "logged out: no EditLast");
+
+        app.state.login = LoginStep::LoggedIn;
+        app.search_open = true;
+        let _ = update(&mut app, up());
+        assert!(rx.try_recv().is_err(), "search open: no EditLast");
+
+        app.search_open = false;
+        let _ = update(&mut app, up());
+        assert_eq!(rx.try_recv().expect("EditLast"), UserAction::EditLast);
     }
 
     #[test]
