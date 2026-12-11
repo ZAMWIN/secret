@@ -160,9 +160,10 @@ where
     match tokio::spawn(future).await {
         Ok(Ok(value)) => Ok(value),
         Ok(Err(error)) => Err(td_error(error)),
-        Err(join_error) => {
-            tracing::warn!(%join_error, "TDLib request task failed");
-            Err(anyhow::anyhow!("TDLib request task failed: {join_error}"))
+        Err(_join_error) => {
+            // No payload: a panic message could embed a tdjson response.
+            tracing::warn!("TDLib request task failed");
+            Err(anyhow::anyhow!("TDLib request task failed"))
         }
     }
 }

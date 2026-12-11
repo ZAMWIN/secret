@@ -56,6 +56,11 @@ pub fn open_path(path: &std::path::Path) -> anyhow::Result<()> {
     imp::open(&path.to_string_lossy())
 }
 
+/// Windows platform glue: hand the already-validated target to the shell
+/// via `ShellExecuteW("open")`. Callers enforce the web-link/media
+/// allowlists above; this module never decides policy itself, and native
+/// dispatch is exercised only by live manual checks (no automated test
+/// may spawn the system shell).
 #[cfg(windows)]
 mod imp {
     use anyhow::{bail, Result};
@@ -76,6 +81,8 @@ mod imp {
     }
 }
 
+/// Non-Windows fallback: opening links/media externally is unimplemented
+/// (the client targets Windows first; see ROADMAP Phase C).
 #[cfg(not(windows))]
 mod imp {
     use anyhow::{bail, Result};

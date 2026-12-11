@@ -9,7 +9,7 @@ use std::sync::Arc;
 use crate::delta::{Delta, LoginStep, Profile, Settings, Status};
 use crate::model::{
     AvatarTarget, Chat, ChatId, DeleteScope, Folder, Message, MsgId, RasterImage, SearchHit,
-    StickerRef,
+    SendState, StickerRef,
 };
 
 /// Keep sender photos bounded while sharing one decoded image across messages.
@@ -24,6 +24,12 @@ const TOMBSTONE_CAP: usize = 512;
 /// Maximum history rows kept per chat. Unsent rows are always retained.
 pub const HISTORY_CAP: usize = 500;
 
+/// Maximum chats whose histories stay resident (A17). Visiting more
+/// chats evicts the least-recently-touched sent-only history; the
+/// selected chat and chats with unsent rows are never evicted (the bound
+/// is soft if every resident chat is protected).
+pub const MAX_HISTORY_CHATS: usize = 32;
+
 /// Complete client state visible to the Iced shell.
 #[derive(Debug, Clone)]
 pub struct State {
@@ -31,6 +37,8 @@ pub struct State {
     pub messages: BTreeMap<ChatId, Vec<Message>>,
     /// Recently deleted ids per chat; see [`TOMBSTONE_CAP`].
     tombstones: HashMap<ChatId, VecDeque<MsgId>>,
+    /// Visit order of resident histories, least recent first (A17 bound).
+    history_order: VecDeque<ChatId>,
     /// Bounded, shared sender photos used by visible group messages.
     ///
     /// Behind an `Arc` so a view clones one pointer instead of the whole map
@@ -82,6 +90,7 @@ impl Default for State {
             chats: Vec::new(),
             messages: BTreeMap::new(),
             tombstones: HashMap::new(),
+            history_order: VecDeque::new(),
             sender_avatar_order: VecDeque::new(),
             sender_avatars: Arc::new(HashMap::new()),
             title_keys: HashMap::new(),
@@ -196,6 +205,7 @@ impl State {
                 let mut messages = messages;
                 messages
                     .retain(|message| !(message.id > 0 && self.is_tombstoned(chat_id, message.id)));
+                self.touch_history(chat_id);
                 let feed = self.messages.entry(chat_id).or_default();
                 if prepend {
                     // Keep the existing copy when a page overlaps an edit/live update.
@@ -218,6 +228,7 @@ impl State {
                 let mut messages = messages;
                 messages
                     .retain(|message| !(message.id > 0 && self.is_tombstoned(chat_id, message.id)));
+                self.touch_history(chat_id);
                 let feed = self.messages.entry(chat_id).or_default();
                 feed.extend(messages);
                 feed.sort_by_key(message_order);
@@ -228,6 +239,7 @@ impl State {
             Delta::PageLoadFailed { .. } => {}
             Delta::MessageUpsert(message) => {
                 let tombstoned = message.id > 0 && self.is_tombstoned(message.chat_id, message.id);
+                self.touch_history(message.chat_id);
                 let feed = self.messages.entry(message.chat_id).or_default();
                 // One send arrives through several copies: the optimistic
                 // row, the server's NewMessage (no random id) and the ack
@@ -487,6 +499,35 @@ impl State {
         }
     }
 
+    /// Record a history touch and enforce [`MAX_HISTORY_CHATS`] (A17).
+    /// Call before inserting into `messages` for `chat`: if the chat is
+    /// new and the cache is full, evict least-recently-touched eligible
+    /// histories first. Eligible = not selected, not the touched chat,
+    /// and no unsent rows (local id or Sending/Failed state).
+    fn touch_history(&mut self, chat: ChatId) {
+        self.history_order.retain(|id| *id != chat);
+        self.history_order.push_back(chat);
+        let already_cached = self.messages.contains_key(&chat);
+        while !already_cached && self.messages.len() >= MAX_HISTORY_CHATS {
+            let position = self.history_order.iter().position(|id| {
+                *id != chat
+                    && self.selected != Some(*id)
+                    && self.messages.get(id).is_some_and(|feed| {
+                        feed.iter().all(|row| {
+                            row.id > 0
+                                && row.state != SendState::Sending
+                                && row.state != SendState::Failed
+                        })
+                    })
+            });
+            let Some(position) = position else { break };
+            let Some(evicted) = self.history_order.remove(position) else {
+                break;
+            };
+            self.messages.remove(&evicted);
+        }
+    }
+
     /// Whether this message id was deleted in this chat (see
     /// [`TOMBSTONE_CAP`]); stale copies of it must not re-enter the feed.
     fn is_tombstoned(&self, chat: ChatId, id: MsgId) -> bool {
@@ -699,6 +740,53 @@ mod tests {
             author_signature: String::new(),
             random_id,
         }
+    }
+
+    #[test]
+    fn resident_histories_stay_bounded_and_protect_unsent_rows() {
+        fn sent(id: i64, chat_id: i64) -> Message {
+            Message {
+                state: SendState::Sent,
+                ..message(id, chat_id, 0)
+            }
+        }
+        let mut state = State::new();
+        state.selected = Some(1);
+        for chat in 1..=40 {
+            state.apply(Delta::Messages {
+                chat_id: chat,
+                messages: vec![sent(chat, chat)],
+                prepend: false,
+            });
+        }
+        assert!(
+            state.messages.len() <= MAX_HISTORY_CHATS,
+            "resident histories bounded, got {}",
+            state.messages.len()
+        );
+        assert!(state.messages.contains_key(&1), "selected chat retained");
+        assert!(state.messages.contains_key(&40), "freshest chat retained");
+
+        // A chat holding an unsent row is never evicted, even when oldest:
+        // touch it first, then flood with other chats.
+        let mut state = State::new();
+        state.apply(Delta::Messages {
+            chat_id: 1,
+            messages: vec![message(-5, 1, 55)],
+            prepend: false,
+        });
+        for chat in 2..=40 {
+            state.apply(Delta::Messages {
+                chat_id: chat,
+                messages: vec![sent(chat, chat)],
+                prepend: false,
+            });
+        }
+        assert!(
+            state.messages.contains_key(&1),
+            "unsent rows pin their chat: {:?}",
+            state.messages.keys().collect::<Vec<_>>()
+        );
     }
 
     #[test]

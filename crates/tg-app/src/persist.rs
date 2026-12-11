@@ -186,8 +186,8 @@ fn load_preferences_from(dir: &Path) -> Preferences {
     };
     match serde_json::from_str::<Preferences>(&text) {
         Ok(preferences) => preferences.sanitized(),
-        Err(error) => {
-            tracing::warn!(%error, "preferences file is unreadable; keeping it");
+        Err(_) => {
+            tracing::warn!("preferences file is unreadable; keeping it");
             keep_unreadable(&path);
             Preferences::default()
         }
@@ -197,8 +197,8 @@ fn load_preferences_from(dir: &Path) -> Preferences {
 /// Move an unreadable file aside instead of letting the next save overwrite it.
 fn keep_unreadable(path: &Path) {
     let backup = path.with_extension("invalid");
-    if let Err(error) = std::fs::rename(path, &backup) {
-        tracing::warn!(%error, "could not keep the unreadable file");
+    if std::fs::rename(path, &backup).is_err() {
+        tracing::warn!("could not keep the unreadable file");
     }
 }
 
@@ -228,8 +228,8 @@ fn load_drafts_from(dir: &Path) -> BTreeMap<i64, String> {
         Ok(map) => map,
         Err(_) => match serde_json::from_str::<DraftsFile>(&text) {
             Ok(file) => file.drafts,
-            Err(error) => {
-                tracing::warn!(%error, "drafts file is unreadable; keeping it");
+            Err(_) => {
+                tracing::warn!("drafts file is unreadable; keeping it");
                 keep_unreadable(&path);
                 return BTreeMap::new();
             }

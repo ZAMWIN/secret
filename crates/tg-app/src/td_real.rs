@@ -18,7 +18,7 @@ use crate::model::{
     initials, sender_color, AvatarTarget, Chat, ChatId, ChatKind, DeleteScope, Folder, MediaKind,
     Message, MsgId, Preview, RasterImage, Reaction, SearchHit, SendState,
 };
-use crate::td_live::{Download, LiveBridge};
+use crate::td_live::{error_class, Download, LiveBridge};
 
 /// Upper bound for one dialog fetch, matching the app's dialog cap.
 const DIALOG_LIMIT: i32 = 1_000;
@@ -407,8 +407,11 @@ async fn fetch_dialog(
     // Held across the awaits below on purpose: the permit is the bound.
     let _permit = match semaphore.acquire().await {
         Ok(permit) => permit,
-        Err(error) => {
-            tracing::warn!(chat_id = id, %error, "skipping dialog after failed semaphore acquire");
+        Err(_) => {
+            tracing::warn!(
+                chat_id = id,
+                "skipping dialog after failed semaphore acquire"
+            );
             return None;
         }
     };
@@ -418,7 +421,11 @@ async fn fetch_dialog(
         match td_core::call(tdlib_rs::functions::get_chat(id, client.id())).await {
             Ok(chat) => chat,
             Err(error) => {
-                tracing::warn!(chat_id = id, %error, "skipping dialog after failed getChat");
+                tracing::warn!(
+                    chat_id = id,
+                    class = error_class(&error),
+                    "skipping dialog after failed getChat"
+                );
                 return None;
             }
         };
@@ -446,7 +453,11 @@ async fn fetch_one_folder(
         match td_core::call(tdlib_rs::functions::get_chat_folder(info.id, client.id())).await {
             Ok(folder) => folder,
             Err(error) => {
-                tracing::warn!(folder_id = info.id, %error, "skipping folder after failed fetch");
+                tracing::warn!(
+                    folder_id = info.id,
+                    class = error_class(&error),
+                    "skipping folder after failed fetch"
+                );
                 return None;
             }
         };
@@ -536,8 +547,9 @@ impl TgClient for TdTg {
                 Ok(Some(chat)) => result.push(chat),
                 // fetch_dialog already logged the failed getChat.
                 Ok(None) => {}
-                Err(error) => {
-                    tracing::warn!(chat_id = id, %error, "skipping dialog after failed mapping");
+                Err(_) => {
+                    // JoinError payload dropped (may embed a tdjson response).
+                    tracing::warn!(chat_id = id, "skipping dialog after failed mapping");
                 }
             }
         }
@@ -584,7 +596,7 @@ impl TgClient for TdTg {
             if let Err(error) =
                 td_core::call(tdlib_rs::functions::open_chat(chat_id, self.client.id())).await
             {
-                tracing::warn!(chat_id, %error, "openChat failed");
+                tracing::warn!(chat_id, class = error_class(&error), "openChat failed");
             }
         }
         // TDLib chooses how many messages to return ("can be smaller than
@@ -934,7 +946,12 @@ impl TgClient for TdTg {
             {
                 Ok(message) => message,
                 Err(error) => {
-                    tracing::warn!(chat_id, message_id = id, %error, "skipping media request");
+                    tracing::warn!(
+                        chat_id,
+                        message_id = id,
+                        class = error_class(&error),
+                        "skipping media request"
+                    );
                     continue;
                 }
             };

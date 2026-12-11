@@ -87,7 +87,11 @@ rows) is part of the goal, not decoration.
    drawer/about; Ctrl+F and ↑ scope to the logged-in main view).
    Next open item is 10 (audit hygiene).
 10. Audit hygiene: remaining open findings (A10, A13–A17, A19–A22 in
-    [STATUS.md](STATUS.md)).
+    [STATUS.md](STATUS.md)) — **done** (A10/A17/A19/A20/A21/A22 fixed in
+    code; A13/A14 verified by re-reading the frozen scopes; A15 exercised
+    by a shutdown test; A16 verified with bounded live paths). FINISH-1
+    list complete except ADR 0012 phase 2 (tray/balloons, owner-verified
+    live slice) and the owner live-smoke gate.
 
 Live smoke (owner, mutating checks only in Saved Messages) gates the
 ADR 0010 grammers retirement; it is tracked as debt in BACKLOG.md, not

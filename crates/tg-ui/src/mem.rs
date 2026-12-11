@@ -3,8 +3,9 @@
 //! No window is opened and no Telegram client is created. The fixture ingests
 //! 1,000 dialogs and 10,000 messages into the app `State`, runs a bounded
 //! scroll simulation and prints working-set measurements. The Windows code
-//! uses `K32GetProcessMemoryInfo`; the only `unsafe` in the new tree is this
-//! Win32 call, documented in `DECISIONS.md`.
+//! uses `K32GetProcessMemoryInfo`. Other Windows-gated `unsafe` lives in
+//! `links.rs` and `taskbar.rs`, each block carrying its `// SAFETY:` note
+//! (see the inventory in `docs/AUDIT.md`).
 
 use std::time::Instant;
 

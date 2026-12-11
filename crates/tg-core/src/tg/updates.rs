@@ -4,8 +4,6 @@
 //! gaps. This module only drives `Client::stream_updates` and translates the
 //! resulting updates into plain events for the application layer.
 
-use std::time::Duration;
-
 use anyhow::{Context as _, Result};
 use grammers_client::sender::UpdatesConfiguration;
 use grammers_client::session::types::{PeerId, PeerKind, PeerRef};
@@ -17,9 +15,6 @@ use tokio::sync::mpsc;
 use super::client::message_info;
 use super::downloader::DownloadableMessage;
 use super::MessageInfo;
-
-/// Wait this long before retrying a failed update stream.
-pub const RECONNECT_DELAY: Duration = Duration::from_secs(5);
 
 /// Something that happened on Telegram while the app was running.
 #[derive(Debug)]
@@ -206,14 +201,8 @@ pub async fn stream_once(
 #[cfg(test)]
 mod tests {
     use std::sync::mpsc;
-    use std::time::Duration;
 
-    use super::{LiveEvent, RECONNECT_DELAY};
-
-    #[test]
-    fn reconnect_delay_is_five_seconds() {
-        assert_eq!(RECONNECT_DELAY, Duration::from_secs(5));
-    }
+    use super::LiveEvent;
 
     #[test]
     fn live_events_travel_over_the_channel() {

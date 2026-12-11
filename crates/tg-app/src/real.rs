@@ -327,8 +327,9 @@ impl RealTg {
     {
         let mut tasks = self.update_tasks.lock().await;
         while let Some(result) = tasks.try_join_next() {
-            if let Err(error) = result {
-                tracing::warn!(%error, "background task failed");
+            if result.is_err() {
+                // JoinError's Display can embed a panic payload; log none.
+                tracing::warn!("background task failed");
             }
         }
         tasks.spawn(future);
@@ -609,7 +610,10 @@ impl TgClient for RealTg {
                             Some(tx) => {
                                 let _ = tx.send(Err(error));
                             }
-                            None => tracing::warn!(%error, "dialog paging stopped"),
+                            None => tracing::warn!(
+                                class = crate::td_live::error_class(&error),
+                                "dialog paging stopped"
+                            ),
                         }
                         break;
                     }
@@ -745,7 +749,12 @@ impl TgClient for RealTg {
                         }
                     }
                     Err(error) => {
-                        tracing::warn!(chat_id, message_id, %error, "media preview failed");
+                        tracing::warn!(
+                            chat_id,
+                            message_id,
+                            class = crate::td_live::error_class(&error),
+                            "media preview failed"
+                        );
                         retries
                             .lock()
                             .await
@@ -801,7 +810,12 @@ impl TgClient for RealTg {
                     }
                 }
                 Err(error) => {
-                    tracing::warn!(chat_id, message_id, %error, "full photo request failed");
+                    tracing::warn!(
+                        chat_id,
+                        message_id,
+                        class = crate::td_live::error_class(&error),
+                        "full photo request failed"
+                    );
                     if live
                         .send(LiveEvent::FullPhotoFailed {
                             chat_id,
@@ -878,7 +892,10 @@ impl TgClient for RealTg {
                             .insert(target, Instant::now() + AVATAR_RETRY_COOLDOWN);
                     }
                     Err(error) => {
-                        tracing::debug!(?target, %error, "avatar request failed");
+                        tracing::debug!(
+                            class = crate::td_live::error_class(&error),
+                            "avatar request failed"
+                        );
                         retry_after
                             .lock()
                             .await

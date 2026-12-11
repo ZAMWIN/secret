@@ -1136,7 +1136,13 @@ impl<C: TgClient> Worker<C> {
         tokio::spawn(async move {
             let result = client.read(chat, id).await;
             if let Err(error) = &result {
-                tracing::warn!(chat_id = chat, message_id = id, retry = is_retry, %error, "could not mark the chat as read");
+                tracing::warn!(
+                    chat_id = chat,
+                    message_id = id,
+                    retry = is_retry,
+                    class = crate::td_live::error_class(error),
+                    "could not mark the chat as read"
+                );
             }
             let _ = done.send(ReadOutcome {
                 chat,
@@ -1359,7 +1365,11 @@ impl<C: TgClient> Worker<C> {
             return;
         }
         if let Err(error) = self.client.request_media(chat, message_ids).await {
-            tracing::warn!(chat_id = chat, %error, "could not queue visible media");
+            tracing::warn!(
+                chat_id = chat,
+                class = crate::td_live::error_class(&error),
+                "could not queue visible media"
+            );
             self.report_error("Media request failed", &error);
         }
     }
@@ -1370,7 +1380,10 @@ impl<C: TgClient> Worker<C> {
             return;
         }
         if let Err(error) = self.client.request_avatars(targets).await {
-            tracing::warn!(%error, "could not queue visible avatars");
+            tracing::warn!(
+                class = crate::td_live::error_class(&error),
+                "could not queue visible avatars"
+            );
         }
     }
 }
@@ -1789,6 +1802,42 @@ mod tests {
         assert_eq!(feed[0].text, "photo.jpg");
         assert!(feed[0].outgoing);
         assert_eq!(mock.media_requests(), vec![(10, vec![feed[0].id])]);
+    }
+
+    #[tokio::test]
+    async fn dropping_the_worker_during_a_blocked_send_is_clean() {
+        // A15: outcome channels are owned by the Worker; dropping the
+        // worker while a background send is gated must not panic or hang
+        // when the send later completes into closed receivers (outcome
+        // sends use `let _ =`, delta tx drops with the worker).
+        let mock = MockTg::new();
+        let (gate, mut started) = mock.hold_sends();
+        let (action_tx, action_rx) = mpsc::unbounded_channel();
+        let (delta_tx, mut delta_rx) = mpsc::unbounded_channel();
+        let mut worker = Worker::new(mock.clone(), mock.subscribe(), action_rx, delta_tx);
+        let worker_task = tokio::spawn(async move { worker.run().await });
+
+        action_tx
+            .send(UserAction::Send {
+                chat: 10,
+                text: "hello".into(),
+                reply_to: None,
+            })
+            .expect("send queued");
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(2), delta_rx.recv())
+            .await
+            .expect("optimistic row published");
+        started.recv().await.expect("mock send started");
+
+        worker_task.abort();
+        gate.add_permits(1);
+        // The delta sender drops with the worker: the receiver drains
+        // queued deltas then reports closed, promptly and without panic.
+        let drained = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while delta_rx.recv().await.is_some() {}
+        })
+        .await;
+        assert!(drained.is_ok(), "delta channel closes cleanly on drop");
     }
 
     #[tokio::test]

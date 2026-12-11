@@ -2523,8 +2523,8 @@ fn format_bytes(bytes: u64) -> String {
 
 pub fn run() -> iced::Result {
     if std::env::args().any(|arg| arg == "--mem-report") {
-        if let Err(error) = crate::mem::run() {
-            eprintln!("memory report: {error:#}");
+        if crate::mem::run().is_err() {
+            eprintln!("memory report failed");
         }
         return Ok(());
     }
