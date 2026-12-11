@@ -469,6 +469,7 @@ fn map_message(info: CoreMessage, chat: ChatId, self_id: Option<PeerId>) -> Mess
         reactions: info.reactions.into_iter().map(Reaction::from).collect(),
         views: 0,
         media_duration: 0,
+        author_signature: String::new(),
         random_id: info.random_id,
     }
 }
@@ -1140,6 +1141,7 @@ mod tests {
             random_id: 0,
             views: 0,
             media_duration: 0,
+            author_signature: String::new(),
         }
     }
 

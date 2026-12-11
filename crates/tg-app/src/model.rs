@@ -290,6 +290,8 @@ pub struct Message {
     pub reactions: Vec<Reaction>,
     /// Channel-post view count; 0 means unknown/not shown.
     pub views: i64,
+    /// Author signature for channel posts / anonymous admins; empty when none.
+    pub author_signature: String,
     pub random_id: i64,
 }
 
@@ -506,6 +508,7 @@ mod tests {
             random_id: 0,
             views: 0,
             media_duration: 0,
+            author_signature: String::new(),
         };
         let quote = Reply::from_message(&target);
 

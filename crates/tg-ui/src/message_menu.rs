@@ -165,6 +165,7 @@ mod tests {
             random_id: 0,
             views: 0,
             media_duration: 0,
+            author_signature: String::new(),
         };
         assert!(matches(
             Some(ContextTarget::Message { chat: 9, id: 7 }),

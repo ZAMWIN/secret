@@ -1444,6 +1444,7 @@ pub fn map_message(message: &TdMessage) -> Message {
             .interaction_info
             .as_ref()
             .map_or(0, |info| i64::from(info.view_count)),
+        author_signature: message.author_signature.clone(),
         random_id: 0,
     }
 }
@@ -2135,6 +2136,16 @@ mod tests {
         assert_eq!(refs[0].emoji, "🐱");
         assert_eq!(refs[0].remote_id, "remote-cat");
         assert_eq!((refs[1].width, refs[1].height), (512, 512));
+    }
+
+    #[test]
+    fn channel_post_author_signature_maps_to_the_model() {
+        // TdMessage has no Default; deserialize a minimal wire payload.
+        let raw: super::TdMessage = serde_json::from_str(
+            r#"{"id":5,"sender_id":{"@type":"messageSenderUser","user_id":2},"chat_id":13,"sending_state":null,"scheduling_state":null,"is_outgoing":false,"is_pinned":false,"is_from_offline":false,"can_be_saved":true,"has_timestamped_media":false,"is_channel_post":true,"is_paid_star_suggested_post":false,"is_paid_ton_suggested_post":false,"contains_unread_mention":false,"date":1,"edit_date":0,"forward_info":null,"import_info":null,"interaction_info":null,"unread_reactions":[],"fact_check":null,"suggested_post_info":null,"reply_to":null,"topic_id":null,"self_destruct_type":null,"self_destruct_in":0.0,"auto_delete_in":0.0,"via_bot_user_id":0,"sender_business_bot_user_id":0,"sender_boost_count":0,"paid_message_star_count":0,"author_signature":"Alice (admin)","media_album_id":"0","effect_id":"0","restriction_info":null,"summary_language_code":"","content":{"@type":"messageText","text":{"@type":"formattedText","text":"post","entities":[]},"link_preview":null,"link_preview_options":null},"reply_markup":null}"#,
+        )
+        .expect("wire message parses");
+        assert_eq!(super::map_message(&raw).author_signature, "Alice (admin)");
     }
 
     #[test]

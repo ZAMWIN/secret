@@ -546,6 +546,27 @@ fn build_rows(messages: &[Message], options: FeedOptions) -> Element<'static, Ui
             bottom: if grouped { 2.0 } else { 8.0 },
             ..iced::Padding::ZERO
         }));
+        if let Some(signature) = signature_label(message) {
+            // Channel-post author signature under the bubble, aligned
+            // with the bubble (right for own posts, avatar-inset left
+            // for incoming ones).
+            let label = text(format!("— {signature}")).size(11).color(tokens.muted);
+            let (row, left) = if message.outgoing {
+                (row![Space::new().width(Fill), label], 0.0)
+            } else {
+                (row![label], 12.0 + FEED_AVATAR_GUTTER + 6.0)
+            };
+            feed = feed.push(
+                container(row.width(Fill))
+                    .width(Fill)
+                    .padding(iced::Padding {
+                        left,
+                        right: 12.0,
+                        bottom: if grouped { 2.0 } else { 8.0 },
+                        ..iced::Padding::ZERO
+                    }),
+            );
+        }
     }
     feed.into()
 }
@@ -659,6 +680,12 @@ fn inline_text_row(
     ]
     .spacing(layout_core::FOOTER_GAP as f32);
     column.push(row).into()
+}
+
+/// Trimmed author signature shown under channel posts, when present.
+fn signature_label(message: &Message) -> Option<String> {
+    let signature = message.author_signature.trim();
+    (!signature.is_empty()).then(|| signature.to_owned())
 }
 
 /// One-line label for a non-image media tile: the track/file title when
@@ -1097,6 +1124,7 @@ mod tests {
             random_id: 0,
             views: 0,
             media_duration: 0,
+            author_signature: String::new(),
             reactions: Vec::new(),
         }
     }
@@ -1246,6 +1274,16 @@ mod tests {
             footer_width(&hidden_views, "12:34", 100, false),
             footer_width(&sample_message(), "12:34", 100, false)
         );
+    }
+
+    #[test]
+    fn signature_label_is_the_trimmed_author_signature() {
+        let mut message = sample_message();
+        assert_eq!(signature_label(&message), None);
+        message.author_signature = "  Alice (admin) ".into();
+        assert_eq!(signature_label(&message), Some("Alice (admin)".into()));
+        message.author_signature = "   ".into();
+        assert_eq!(signature_label(&message), None);
     }
 
     #[test]

@@ -84,6 +84,7 @@ fn fixture_message(id: i64, chat_id: i64) -> Message {
         random_id: 0,
         views: 0,
         media_duration: 0,
+        author_signature: String::new(),
     }
 }
 

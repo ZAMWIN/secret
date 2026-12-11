@@ -794,6 +794,7 @@ impl<C: TgClient> Worker<C> {
             reactions: Vec::new(),
             views: 0,
             media_duration: 0,
+            author_signature: String::new(),
             random_id,
         };
         self.deliver(message);
@@ -817,6 +818,7 @@ impl<C: TgClient> Worker<C> {
             reply: None,
             media: Some(crate::model::MediaKind::Sticker),
             media_duration: 0,
+            author_signature: String::new(),
             media_dimensions: Some((sticker.width.max(1), sticker.height.max(1))),
             media_path: None,
             edited: false,
@@ -895,6 +897,7 @@ impl<C: TgClient> Worker<C> {
             reactions: Vec::new(),
             views: 0,
             media_duration: 0,
+            author_signature: String::new(),
             random_id,
         };
         self.apply(Delta::MessageUpsert(placeholder));
@@ -1385,6 +1388,7 @@ mod tests {
                 random_id: 0,
                 views: 0,
                 media_duration: 0,
+                author_signature: String::new(),
                 reactions: Vec::new(),
             }))
             .await;
@@ -1443,6 +1447,7 @@ mod tests {
                 random_id: 0,
                 views: 0,
                 media_duration: 0,
+                author_signature: String::new(),
                 reactions: Vec::new(),
             }))
             .await;
@@ -1484,6 +1489,7 @@ mod tests {
                 random_id: 0,
                 views: 3,
                 media_duration: 0,
+                author_signature: String::new(),
                 reactions: Vec::new(),
             }],
             prepend: false,
@@ -2178,6 +2184,7 @@ mod tests {
                 reply: None,
                 media: None,
                 media_duration: 0,
+                author_signature: String::new(),
                 media_dimensions: None,
                 media_path: None,
                 edited: false,
@@ -2351,6 +2358,7 @@ mod tests {
             random_id: 0,
             views: 0,
             media_duration: 0,
+            author_signature: String::new(),
             reactions: Vec::new(),
         }
     }

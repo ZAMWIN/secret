@@ -209,6 +209,7 @@ impl MockTg {
                 random_id: 0,
                 views: 0,
                 media_duration: 0,
+                author_signature: String::new(),
                 reactions: Vec::new(),
             });
             id
@@ -249,6 +250,7 @@ impl MockTg {
                 random_id: 0,
                 views: 0,
                 media_duration: 0,
+                author_signature: String::new(),
                 reactions: Vec::new(),
             })
     }
@@ -399,6 +401,11 @@ fn fixture_history(chat_id: ChatId) -> Vec<Message> {
             random_id: 0,
             views: 0,
             media_duration: 0,
+            author_signature: if chat_id == 13 {
+                "Newsroom".into()
+            } else {
+                String::new()
+            },
             reactions: Vec::new(),
         })
         .collect()
@@ -655,6 +662,7 @@ impl TgClient for MockTg {
             random_id: 0,
             views: 0,
             media_duration: 0,
+            author_signature: String::new(),
             reactions: Vec::new(),
         };
         {
@@ -961,6 +969,7 @@ mod tests {
             edited: false,
             views: 0,
             media_duration: 0,
+            author_signature: String::new(),
             random_id: 77,
             reactions: Vec::new(),
         };

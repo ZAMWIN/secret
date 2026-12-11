@@ -1933,6 +1933,7 @@ mod tests {
                 random_id: 0,
                 views: 0,
                 media_duration: 0,
+                author_signature: String::new(),
                 reactions: Vec::new(),
             }],
         );
@@ -1979,6 +1980,7 @@ mod tests {
                 random_id: 0,
                 views: 0,
                 media_duration: 0,
+                author_signature: String::new(),
                 reactions: Vec::new(),
             }],
         );
@@ -2037,6 +2039,7 @@ mod tests {
                 random_id: 0,
                 views: 0,
                 media_duration: 0,
+                author_signature: String::new(),
                 reactions: Vec::new(),
             }],
         );
@@ -2208,6 +2211,7 @@ mod tests {
                 random_id: 0,
                 views: 0,
                 media_duration: 0,
+                author_signature: String::new(),
                 reactions: Vec::new(),
             }],
         );

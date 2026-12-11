@@ -593,6 +593,7 @@ mod tests {
             reactions: Vec::new(),
             views: 0,
             media_duration: 0,
+            author_signature: String::new(),
             random_id,
         }
     }
