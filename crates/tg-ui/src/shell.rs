@@ -82,6 +82,8 @@ pub struct App {
     newer_request: Option<(i64, i64)>,
     /// Whether the in-chat search panel is open.
     pub search_open: bool,
+    /// `--mock --smoke`: exit by itself after the smoke timer fires.
+    smoke: bool,
     /// Message waiting for destination chats, collected until confirmed.
     forwarding: Option<Forwarding>,
     photo_viewer: Option<PhotoViewer>,
@@ -133,13 +135,16 @@ impl Default for App {
         state.settings.auto_download_media = preferences.auto_download_media;
         state.settings.show_views = preferences.show_views;
         state.settings.show_sender_avatars = preferences.show_sender_avatars;
-        let mode = if std::env::args().any(|arg| arg == "--mock") {
+        let args: Vec<String> = std::env::args().collect();
+        let mode = if args.iter().any(|arg| arg == "--mock") {
             Mode::Mock
         } else {
             Mode::Real
         };
+        let smoke = mode == Mode::Mock && args.iter().any(|arg| arg == "--smoke");
         Self {
             mode,
+            smoke,
             proxy_route: tg_app::td_real::configured_proxy_route(),
             drafts: if mode == Mode::Real && !cfg!(test) {
                 persist::load_drafts()
@@ -873,6 +878,13 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
                 app.state.apply(Delta::Typing(None));
             }
             write_preferences(app)
+        }
+        Message::SmokeElapsed => {
+            if app.smoke {
+                iced::exit()
+            } else {
+                Task::none()
+            }
         }
     }
 }
@@ -1683,13 +1695,17 @@ fn login_view(app: &App) -> Element<'_, Message> {
 
 /// Passive subscriptions: worker deltas, keyboard and periodic ticks.
 pub fn subscription(app: &App) -> Subscription<Message> {
-    Subscription::batch([
+    let mut subscriptions = vec![
         Subscription::run_with(app.connection_attempt, worker_stream),
         keyboard::listen().map(Message::KeyEvent),
         iced::window::close_requests().map(Message::CloseRequested),
         iced::window::resize_events().map(|(_, size)| Message::Resized(size)),
         time::every(Duration::from_secs(5)).map(|_| Message::Tick),
-    ])
+    ];
+    if app.smoke {
+        subscriptions.push(time::every(Duration::from_secs(2)).map(|_| Message::SmokeElapsed));
+    }
+    Subscription::batch(subscriptions)
 }
 
 async fn forward_deltas(
@@ -1906,6 +1922,15 @@ mod tests {
         assert!(!typing_expired(Some(start), start + Duration::from_secs(5)));
         assert!(typing_expired(Some(start), start + Duration::from_secs(6)));
         assert!(!typing_expired(None, start));
+    }
+
+    #[test]
+    fn smoke_elapsed_is_ignored_outside_smoke_mode() {
+        // Outside `--mock --smoke` the subscription never fires this, and
+        // even a stray message must not exit the app.
+        let mut app = App::default();
+        assert!(!app.smoke);
+        let _ = update(&mut app, Message::SmokeElapsed);
     }
 
     #[test]

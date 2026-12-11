@@ -124,6 +124,8 @@ pub enum Message {
     Resized(iced::Size),
     /// Periodic tick used to expire typing indicators.
     Tick,
+    /// Smoke timer fired (`--mock --smoke`); exit the application.
+    SmokeElapsed,
 }
 
 #[cfg(test)]

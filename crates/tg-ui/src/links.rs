@@ -104,6 +104,49 @@ mod tests {
     }
 
     #[test]
+    fn double_trailing_and_ads_extensions_do_not_open() {
+        use std::path::Path;
+
+        // Final extension wins: a media-looking stem must not smuggle
+        // an executable/script final extension through.
+        assert!(!super::is_openable_media_path(Path::new("a.mp3.exe")));
+        assert!(!super::is_openable_media_path(Path::new("a.mp3.")));
+        assert!(!super::is_openable_media_path(Path::new("a.mp3 ")));
+        assert!(!super::is_openable_media_path(Path::new("a.mp3:stream")));
+    }
+
+    #[test]
+    fn executable_and_script_extensions_do_not_open() {
+        use std::path::Path;
+
+        for name in [
+            "x.lnk", "x.scr", "x.js", "x.hta", "x.bat", "x.cmd", "x.ps1", "x.msi", "x.jar",
+        ] {
+            assert!(
+                !super::is_openable_media_path(Path::new(name)),
+                "{name} must not open"
+            );
+        }
+    }
+
+    #[test]
+    fn executable_extensions_with_path_separators_do_not_open() {
+        use std::path::Path;
+
+        assert!(!super::is_openable_media_path(Path::new("dir/x.exe")));
+        assert!(!super::is_openable_media_path(Path::new("dir\\x.lnk")));
+        assert!(!super::is_openable_media_path(Path::new(
+            "C:\\tmp\\a.mp3.exe"
+        )));
+        assert!(!super::is_openable_media_path(Path::new(
+            "C:/tmp/deep/x.ps1"
+        )));
+        // A media extension at the end of a path still opens.
+        assert!(super::is_openable_media_path(Path::new("dir/song.mp3")));
+        assert!(super::is_openable_media_path(Path::new("dir\\clip.mp4")));
+    }
+
+    #[test]
     fn only_web_links_are_accepted() {
         assert!(is_web_link("https://example.com/a?b=c"));
         assert!(is_web_link("HTTP://example.com"));
