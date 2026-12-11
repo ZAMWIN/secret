@@ -75,6 +75,7 @@ call.
 | `send_chat_action` | Typing action. |
 | `forward_messages` | Forward copies to another chat. |
 | `add_message_reaction` / `remove_message_reaction` | Reaction toggle (emoji/custom type from the app model). |
+| `get_message_available_reactions` | RX-4 picker precheck via `td_core::call`: top/recent/popular lists mapped to emoji glyphs (premium-needed and non-emoji kinds skipped, deduped). |
 | `toggle_chat_is_pinned` | Pin/unpin in the chat list. |
 | `add_chat_to_list` | Archive/unarchive (`ChatList::Archive` / main). |
 

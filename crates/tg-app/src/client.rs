@@ -168,6 +168,13 @@ pub trait TgClient: Send + Sync + 'static {
         id: MsgId,
         emoji: String,
     ) -> impl Future<Output = anyhow::Result<()>> + Send;
+    /// Emoji reactions the account may add to one message (RX-4 picker),
+    /// in display order, premium-gated and non-emoji kinds excluded.
+    fn available_reactions(
+        &self,
+        chat_id: ChatId,
+        id: MsgId,
+    ) -> impl Future<Output = anyhow::Result<Vec<String>>> + Send;
     fn pin(&self, chat_id: ChatId, pin: bool) -> impl Future<Output = anyhow::Result<()>> + Send;
     fn archive(
         &self,

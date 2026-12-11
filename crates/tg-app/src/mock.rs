@@ -827,6 +827,17 @@ impl TgClient for MockTg {
         Ok(())
     }
 
+    async fn available_reactions(
+        &self,
+        _chat_id: ChatId,
+        _id: MsgId,
+    ) -> anyhow::Result<Vec<String>> {
+        Ok(["👍", "❤️", "🔥", "🎉", "😮", "😢", "👏", "😡"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect())
+    }
+
     async fn pin(&self, chat_id: ChatId, pin: bool) -> anyhow::Result<()> {
         if let Ok(mut data) = self.data.lock() {
             if let Some(chat) = data.chats.iter_mut().find(|c| c.id == chat_id) {

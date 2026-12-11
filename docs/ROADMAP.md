@@ -62,7 +62,10 @@ rows) is part of the goal, not decoration.
    Emoji/Stickers/GIFs tabs, main-menu drawer with working actions only;
    dialog-row detail remains conditional on the owner's screenshot check).
    Next open item is 4 (RX-4 reaction picker).
-4. Reaction picker via `getMessageAvailableReactions` (RX-4).
+4. Reaction picker via `getMessageAvailableReactions` (RX-4) — **done**
+   (picker precheck + optimistic toggle with RX-3 rollback; live error
+   codes Manual-pending, owner may verify on the test DC). Next open
+   item is 5 (read-only text selection).
 5. Read-only text selection overlay (iced `text_editor`).
 6. JumpTo anchoring by measured row heights.
 7. About/diagnostics screen (versions, renderer, proxy route, directory

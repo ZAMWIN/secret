@@ -1003,6 +1003,11 @@ impl TgClient for RealTg {
         tg_core::tg::actions::send_reaction(&self.client, peer, i32::try_from(id)?, &emoji).await
     }
 
+    async fn available_reactions(&self, _chat_id: ChatId, _id: MsgId) -> Result<Vec<String>> {
+        // Frozen grammers path has no available-reactions call (ADR 0010).
+        anyhow::bail!("available reactions require the TDLib backend")
+    }
+
     async fn pin(&self, chat_id: ChatId, pin: bool) -> Result<()> {
         self.guard_write()?;
         let peer = self.peer(chat_id).await?;

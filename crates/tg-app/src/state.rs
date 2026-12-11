@@ -47,6 +47,9 @@ pub struct State {
     pub search: Vec<SearchHit>,
     /// Sendable stickers shown by the composer picker.
     pub stickers: Vec<StickerRef>,
+    /// Latest available-reactions answer: (chat, message, emoji glyphs).
+    /// Single-entry by design; the shell renders it only for its target.
+    pub reaction_options: Option<(i64, i64, Vec<String>)>,
     pub query: String,
     /// Epoch of the current query, assigned by the shell on each change.
     search_epoch: u64,
@@ -87,6 +90,7 @@ impl Default for State {
             folders: Vec::new(),
             search: Vec::new(),
             stickers: Vec::new(),
+            reaction_options: None,
             query: String::new(),
             search_epoch: 0,
             selection_epoch: 0,
@@ -358,6 +362,9 @@ impl State {
                 self.search.clear();
             }
             Delta::Stickers(stickers) => self.stickers = stickers,
+            Delta::AvailableReactions { chat, id, emojis } => {
+                self.reaction_options = Some((chat, id, emojis));
+            }
             Delta::Draft(draft) => self.draft = draft,
             Delta::Reply(id) => self.reply_to = id,
             Delta::Editing(id) => self.editing = id,

@@ -63,6 +63,11 @@ pub enum UserAction {
         id: MsgId,
         emoji: String,
     },
+    /// Fetch the reactions available on one message (picker precheck).
+    RequestAvailableReactions {
+        chat: ChatId,
+        id: MsgId,
+    },
     CancelReply,
     Forward {
         from: ChatId,

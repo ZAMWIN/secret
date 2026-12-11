@@ -177,6 +177,12 @@ pub enum Delta {
     EmojiToggle,
     /// The sticker picker's current contents.
     Stickers(Vec<StickerRef>),
+    /// Reactions available on one message, for the reaction picker.
+    AvailableReactions {
+        chat: ChatId,
+        id: MsgId,
+        emojis: Vec<String>,
+    },
     Toast(String),
 }
 

@@ -83,6 +83,8 @@ pub struct App {
     emoji_tab: composer::EmojiTab,
     /// Main-menu drawer visibility (shell-local).
     drawer_open: bool,
+    /// Reaction picker target (chat, message); options live in State.
+    reaction_picker: Option<(i64, i64)>,
     /// Oldest message id already requested for the open chat.
     older_request: Option<(i64, i64)>,
     /// Newest message id already requested for the open chat.
@@ -178,6 +180,7 @@ impl Default for App {
             storage_bytes: None,
             emoji_tab: composer::EmojiTab::Emoji,
             drawer_open: false,
+            reaction_picker: None,
             photo_viewer: None,
             last_perf_snapshot: None,
             state,
@@ -210,6 +213,7 @@ impl App {
     fn emoji_close(&mut self) {
         self.state.emoji_open = false;
         self.emoji_tab = composer::EmojiTab::Emoji;
+        self.reaction_picker = None;
     }
 }
 
@@ -430,6 +434,12 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
         Message::Action(action) => {
             app.notice.clear();
             app.notice_since = None;
+            if matches!(
+                &action,
+                UserAction::SelectChat(_) | UserAction::React { .. }
+            ) {
+                app.reaction_picker = None;
+            }
             if let UserAction::Send { chat, text, .. } = &action {
                 if app.state.selected != Some(*chat)
                     || app.state.editing.is_some()
@@ -784,6 +794,16 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
         Message::DrawerAction(action) => {
             app.drawer_open = false;
             send(app, action);
+            Task::none()
+        }
+        Message::OpenReactionPicker { chat, id } => {
+            app.reaction_picker = Some((chat, id));
+            app.menu = None;
+            send(app, UserAction::RequestAvailableReactions { chat, id });
+            Task::none()
+        }
+        Message::CloseReactionPicker => {
+            app.reaction_picker = None;
             Task::none()
         }
         Message::ToggleSettings => {
@@ -1324,6 +1344,12 @@ pub fn view(app: &App) -> Element<'_, Message> {
     if app.drawer_open {
         chat = chat.push(drawer_panel(app, &tokens));
     }
+    if app
+        .reaction_picker
+        .is_some_and(|(chat_id, _)| app.state.selected == Some(chat_id))
+    {
+        chat = chat.push(reaction_picker_panel(app, &tokens));
+    }
     if let Some(ContextTarget::Chat(id)) = app.menu {
         if let Some(row) = app.state.chats.iter().find(|row| row.id == id) {
             chat = chat.push(chat_menu(id, row.pinned, row.archived, row.muted, &tokens));
@@ -1715,6 +1741,48 @@ fn action_button(
         .padding([4, 8])
         .on_press(message)
         .style(Tokens::flat_button(tokens.chat_bg, tokens.text))
+        .into()
+}
+
+/// Available-reactions picker for the targeted message (RX-4). Options
+/// arrive via `Delta::AvailableReactions`; until they match the target
+/// the panel says so instead of showing a stale set. Choosing an emoji
+/// reuses the optimistic `React` path (rollback on server rejection).
+fn reaction_picker_panel<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message> {
+    let mut row = iced::widget::row![].spacing(4);
+    let matching = match (&app.reaction_picker, &app.state.reaction_options) {
+        (Some((chat, id)), Some((c, m, emojis))) if c == chat && m == id => {
+            Some((*chat, *id, emojis))
+        }
+        _ => None,
+    };
+    match matching {
+        Some((chat, id, emojis)) => {
+            for emoji in emojis {
+                row = row.push(
+                    button(text(emoji.as_str()).size(20))
+                        .on_press(Message::Action(UserAction::React {
+                            chat,
+                            id,
+                            emoji: emoji.clone(),
+                        }))
+                        .style(Tokens::flat_button(tokens.header_bg, tokens.text)),
+                );
+            }
+        }
+        _ => {
+            row = row.push(text("Loading reactions…").size(12).color(tokens.muted));
+        }
+    }
+    row = row.push(
+        button(text("✕").size(12).color(tokens.muted))
+            .on_press(Message::CloseReactionPicker)
+            .style(Tokens::flat_button(tokens.header_bg, tokens.muted)),
+    );
+    container(row)
+        .width(Fill)
+        .padding(6)
+        .style(Tokens::panel(tokens.header_bg))
         .into()
 }
 
@@ -2768,6 +2836,37 @@ mod tests {
         let _ = update(&mut app, Message::ToggleSettings);
         assert!(!app.drawer_open);
         assert!(app.settings_open);
+    }
+
+    #[test]
+    fn reaction_picker_opens_targets_and_closes_on_choice() {
+        let mut app = App::default();
+        app.menu = Some(ContextTarget::Message { chat: 10, id: 7 });
+        let _ = update(&mut app, Message::OpenReactionPicker { chat: 10, id: 7 });
+        assert_eq!(app.reaction_picker, Some((10, 7)));
+        assert!(app.menu.is_none(), "picker replaces the context menu");
+
+        // Panel builds both while loading and once options arrive.
+        let tokens = ThemeTokens::default();
+        let _ = reaction_picker_panel(&app, &tokens);
+        app.state.reaction_options = Some((10, 7, vec!["👍".into(), "❤️".into()]));
+        let _ = reaction_picker_panel(&app, &tokens);
+
+        // Choosing clears the picker via the generic Action path.
+        let _ = update(
+            &mut app,
+            Message::Action(UserAction::React {
+                chat: 10,
+                id: 7,
+                emoji: "❤️".into(),
+            }),
+        );
+        assert!(app.reaction_picker.is_none());
+
+        // Close button path.
+        let _ = update(&mut app, Message::OpenReactionPicker { chat: 10, id: 7 });
+        let _ = update(&mut app, Message::CloseReactionPicker);
+        assert!(app.reaction_picker.is_none());
     }
 
     #[test]

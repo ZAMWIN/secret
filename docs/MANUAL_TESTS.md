@@ -126,6 +126,9 @@ owner's interactive run (a login code still has to be entered by a human).
    in here with that account.
 5. Exercise send/edit/delete/react/forward/logout freely here — nothing
    touches the production account. Delete `tdlib-test` to reset.
+   RX-4: open a message menu → React → the picker must list the server's
+   available reactions for that message; picking one toggles it, and a
+   rejected pick rolls back with a toast (live error codes Manual-pending).
 6. Unset the env var to return to production (`dc=prod`, `tdlib` tree).
 
 Status: Manual-pending (switch implemented; owner to run the flow).

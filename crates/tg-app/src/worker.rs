@@ -335,6 +335,12 @@ impl<C: TgClient> Worker<C> {
                     self.report_error("Reaction failed", &error);
                 }
             }
+            UserAction::RequestAvailableReactions { chat, id } => {
+                match self.client.available_reactions(chat, id).await {
+                    Ok(emojis) => self.apply(Delta::AvailableReactions { chat, id, emojis }),
+                    Err(error) => self.report_error("Could not load reactions", &error),
+                }
+            }
             UserAction::CancelReply => self.apply(Delta::Reply(None)),
             UserAction::Forward { from, ids, to } => {
                 match self.client.forward(from, ids, to).await {
@@ -2044,6 +2050,30 @@ mod tests {
             .expect("reacted row")
             .reactions
             .is_empty());
+    }
+
+    #[tokio::test]
+    async fn requesting_available_reactions_stores_the_picker_options() {
+        let mock = MockTg::new();
+        let live = mock.subscribe();
+        let (_actions, action_rx) = mpsc::unbounded_channel();
+        let (delta_tx, _deltas) = mpsc::unbounded_channel();
+        let mut worker = Worker::new(mock.clone(), live, action_rx, delta_tx);
+        worker.handle(UserAction::SelectChat(10)).await;
+        let id = worker.state.open_messages()[0].id;
+
+        worker
+            .handle(UserAction::RequestAvailableReactions { chat: 10, id })
+            .await;
+
+        let (chat, message, emojis) = worker
+            .state
+            .reaction_options
+            .clone()
+            .expect("picker options stored");
+        assert_eq!((chat, message), (10, id));
+        assert!(emojis.contains(&"👍".to_owned()));
+        assert!(emojis.len() > 1, "picker offers more than the quick action");
     }
 
     #[tokio::test]

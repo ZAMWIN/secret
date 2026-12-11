@@ -53,6 +53,10 @@ pub enum Message {
     DrawerAction(UserAction),
     /// Switch the composer emoji panel tab (Emoji / Stickers / GIFs).
     SelectEmojiTab(crate::composer::EmojiTab),
+    /// Open the available-reactions picker for one message (RX-4).
+    OpenReactionPicker { chat: i64, id: i64 },
+    /// Close the reaction picker without choosing.
+    CloseReactionPicker,
     /// Apply a font scale and persist it.
     SetFontPercent(u16),
     /// Flip whether Enter sends or only the button does.

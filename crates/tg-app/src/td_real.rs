@@ -1089,6 +1089,18 @@ impl TgClient for TdTg {
         }
     }
 
+    async fn available_reactions(&self, chat_id: ChatId, id: MsgId) -> Result<Vec<String>> {
+        let response = td_core::call(tdlib_rs::functions::get_message_available_reactions(
+            chat_id,
+            id,
+            8,
+            self.client.id(),
+        ))
+        .await?;
+        let tdlib_rs::enums::AvailableReactions::AvailableReactions(list) = response;
+        Ok(available_emoji_glyphs(&list))
+    }
+
     async fn pin(&self, chat_id: ChatId, pin: bool) -> Result<()> {
         // A chat is pinned inside the list it belongs to.
         let list =
@@ -1590,6 +1602,30 @@ pub(crate) fn map_reactions(reactions: &tdlib_rs::types::MessageReactions) -> Ve
         .collect()
 }
 
+/// Emoji glyphs the picker may offer for one message, in display order:
+/// top, then recent, then popular; premium-gated and non-emoji kinds
+/// (custom/paid) are skipped and duplicates collapse to first sighting.
+pub(crate) fn available_emoji_glyphs(list: &tdlib_rs::types::AvailableReactions) -> Vec<String> {
+    let mut glyphs: Vec<String> = Vec::new();
+    let rows = list
+        .top_reactions
+        .iter()
+        .chain(&list.recent_reactions)
+        .chain(&list.popular_reactions);
+    for row in rows {
+        if row.needs_premium {
+            continue;
+        }
+        let tdlib_rs::enums::ReactionType::Emoji(emoji) = &row.r#type else {
+            continue;
+        };
+        if !glyphs.contains(&emoji.emoji) {
+            glyphs.push(emoji.emoji.clone());
+        }
+    }
+    glyphs
+}
+
 /// Caption text for a document, falling back to the file name so tiles
 /// and previews name the attachment instead of showing a bare "File".
 fn document_caption(caption: &str, file_name: &str) -> String {
@@ -1858,6 +1894,45 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn available_glyphs_skip_premium_custom_paid_and_duplicates() {
+        fn row(
+            kind: tdlib_rs::enums::ReactionType,
+            needs_premium: bool,
+        ) -> tdlib_rs::types::AvailableReaction {
+            tdlib_rs::types::AvailableReaction {
+                r#type: kind,
+                needs_premium,
+            }
+        }
+        fn emoji(glyph: &str) -> tdlib_rs::enums::ReactionType {
+            tdlib_rs::enums::ReactionType::Emoji(tdlib_rs::types::ReactionTypeEmoji {
+                emoji: glyph.into(),
+            })
+        }
+        let list = tdlib_rs::types::AvailableReactions {
+            top_reactions: vec![row(emoji("👍"), false), row(emoji("🔥"), true)],
+            recent_reactions: vec![
+                row(
+                    tdlib_rs::enums::ReactionType::CustomEmoji(
+                        tdlib_rs::types::ReactionTypeCustomEmoji { custom_emoji_id: 5 },
+                    ),
+                    false,
+                ),
+                row(emoji("👍"), false),
+            ],
+            popular_reactions: vec![
+                row(emoji("❤️"), false),
+                row(tdlib_rs::enums::ReactionType::Paid, false),
+            ],
+            allow_custom_emoji: false,
+            are_tags: false,
+            unavailability_reason: None,
+        };
+
+        assert_eq!(super::available_emoji_glyphs(&list), vec!["👍", "❤️"]);
     }
 
     #[test]

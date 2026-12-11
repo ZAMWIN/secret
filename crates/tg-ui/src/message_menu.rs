@@ -68,6 +68,14 @@ pub(crate) fn view(
                 tokens,
             ));
             actions.push(action_button(
+                "React",
+                UiMessage::OpenReactionPicker {
+                    chat: message.chat_id,
+                    id: message.id,
+                },
+                tokens,
+            ));
+            actions.push(action_button(
                 "Forward",
                 UiMessage::StartForward {
                     chat: message.chat_id,
