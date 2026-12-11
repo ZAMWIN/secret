@@ -462,8 +462,14 @@ impl State {
     }
 
     /// Insert or replace one row without re-sorting the whole list.
-    fn place_chat(&mut self, chat: Chat) {
+    /// A row without a decoded avatar never erases one already shown:
+    /// `avatar: None` on a fresh server snapshot means "not decoded
+    /// yet", and the replacement image arrives via `AvatarReady`.
+    fn place_chat(&mut self, mut chat: Chat) {
         if let Some(index) = self.chats.iter().position(|row| row.id == chat.id) {
+            if chat.avatar.is_none() {
+                chat.avatar = self.chats[index].avatar.clone();
+            }
             self.chats.remove(index);
         }
         let at = self.chats.partition_point(|row| ordered_before(row, &chat));
@@ -671,6 +677,28 @@ mod tests {
         assert_eq!(feed.len(), 1, "direct copy merged by random id: {feed:?}");
     }
 
+    #[test]
+    fn a_chat_upsert_without_an_avatar_keeps_the_decoded_one() {
+        let mut state = State::new();
+        let image = Arc::new(RasterImage {
+            width: 1,
+            height: 1,
+            rgba: Arc::from(vec![9, 9, 9, 255]),
+        });
+        let mut row = chat(1, 10, false);
+        row.avatar = Some(image.clone());
+        state.apply(Delta::Chats(vec![row]));
+
+        let mut refreshed = chat(1, 20, false);
+        refreshed.avatar = None;
+        state.apply(Delta::ChatUpsert(refreshed));
+        assert_eq!(
+            state.chats[0].avatar,
+            Some(image),
+            "decoded avatar survives"
+        );
+        assert_eq!(state.chats[0].date, 20, "other fields still refresh");
+    }
 
     #[test]
     fn an_upsert_moves_the_row_into_date_order_without_duplicates() {
