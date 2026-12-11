@@ -22,3 +22,32 @@ Other dependencies, including Tokio, RustCrypto, chrono, serde, toml, arboard
 and rfd, retain their respective copyright notices and license terms.
 Cargo.lock identifies the exact dependency versions and their sources.
 This attribution file does not replace the notices shipped with those packages.
+
+Vendored dependency: tdlib-rs
+-----------------------------
+
+- Location: vendor/tdlib-rs/, loaded via [patch.crates-io] in the
+  workspace Cargo.toml.
+- Version: tdlib-rs 1.4.0 from crates.io, registry checksum
+  22b81aaf77a285bb07e6e5f53d5309964af5a79d2e70fc3d03300a6ae1db4da7.
+- Upstream: https://github.com/FedericoBruzzone/tdlib-rs
+  (homepage and repository as recorded in vendor/tdlib-rs/Cargo.toml).
+- License as declared in the vendored Cargo.toml: MIT OR Apache-2.0.
+  No separate license text file is present in the vendored copy.
+- Native library: the package's build downloads the pinned tdjson
+  1.8.61 archive from the tdlib-rs GitHub release, exactly as the
+  crates.io package does (see vendor/README.md). tdjson itself is
+  Telegram's TDLib JSON interface library; its own licensing is
+  upstream's, not restated here.
+- Local patches (2, detailed in vendor/README.md):
+  1. tl/api.tl: the gift.background field is removed from the Gift
+     constructor (tdjson 1.8.61 omits it; the generated struct
+     previously panicked in get_chat).
+  2. build.rs: cargo:rerun-if-changed=tl/api.tl so schema edits
+     regenerate types.
+- Rebase procedure: vendor/README.md.
+
+GPLv3 note: tdlib-rs is used as a library dependency of this
+GPL-3.0-or-later program. The vendored copy's MIT/Apache-2.0 terms
+apply to that copy; this project's own code and the combination as
+distributed remain under GPL-3.0-or-later.
