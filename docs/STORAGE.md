@@ -1,6 +1,18 @@
-# STORAGE — TDLib on-disk storage investigation (STOR-1, 2026-12-11)
+# STORAGE — TDLib on-disk storage investigation (STOR-1) + policy (STOR-2)
 
-Analysis only: no code changed, nothing implemented. Every claim below is
+> **Status banner (2026-12-12 docs-polish-2):** §§1–7 are the STOR-1
+> analysis as written 2026-12-11 — historical evidence, kept verbatim in
+> substance. The **current policy is the “Implemented (STOR-2)” section at
+> the end**, plus this banner: default cap 1 GiB (500 MiB/1/2/5 GiB
+> options), TTL 14 days, immunity 3600 s, periodic `optimizeStorage`
+> (first run ~60 s after bootstrap, then every 6 h, cancelled on logout).
+> Where §1–§7 say “nothing bounds it” / “cap 200 MiB proposed”, read them
+> as the pre-STOR-2 state. The 200 MiB figure belongs only to the frozen
+> grammers cache (`DISK_LIMIT` 200 / `COMPLETED_LIMIT` 152); it is not
+> the TDLib policy and no absolute “files/ ≤ cap” is promised — see the
+> spared-types/immunity nuance under “Implemented”.
+
+STOR-1 was analysis only. Every claim below is
 tied to a `file:line` reading of the code or of the generated `tdlib-rs`
 schema; anything not verifiable locally is marked **Unverified**.
 Rules honoured: no `.env*`, session or log contents were read; the TDLib
@@ -404,19 +416,22 @@ the migration/lockout risk?
 - Whether any typed `setOption` for a storage optimizer exists in the
   pinned tdlib-rs schema (none found by name search) (§6D).
 
-## OWNER DECISION lines (consolidated)
+## OWNER DECISION lines (consolidated) — resolution status 2026-12-12
 
-- **OWNER DECISION:** storage cap for the TDLib `files` directory —
-  confirm 200 MiB (per MVP.md/ARCHITECTURE.md) or pick another value;
-  TTL none vs. e.g. 30 days; immunity delay (proposed 3600 s).
-- **OWNER DECISION:** manual "Clear cache" — keep clear-to-(almost)-
-  zero (current `size=1`) or change to clear-to-cap?
-- **OWNER DECISION:** if a documented TDLib storage-optimizer option
-  exists in the pinned schema, prefer it (continuous enforcement,
-  Option D) over startup-only `optimizeStorage` (Option A)?
-- **OWNER DECISION:** `database_encryption_key = ""` (§7) — keep
-  plaintext for this personal client, or require a key and accept
-  migration/lockout risk?
+- **Closed (owner-approved, implemented in STOR-2):** storage cap — not
+  200 MiB; the preference offers 500 MiB / 1 GiB (default) / 2 GiB / 5 GiB;
+  TTL 14 days; immunity delay 3600 s. (The periodic timer replaces the
+  startup-only shape proposed in §6.)
+- **Closed:** manual “Clear cache” keeps clear-to-(almost)-zero
+  (`size=1`), unchanged by STOR-2.
+- **Closed:** `database_encryption_key = ""` — plaintext at rest is the
+  accepted owner decision for this personal client (§7 considerations
+  stand as the record of the trade-off).
+- **Still open (research only):** if a documented typed `setOption`
+  storage-optimizer option exists in the pinned schema (1.8.61, none
+  found by name search in STOR-1 §2/§6D), preferring continuous
+  enforcement over periodic `optimizeStorage` remains an owner decision.
+  Do not adopt it on agent judgement alone.
 
 ## Implemented (2026-12-11, STOR-2)
 
@@ -436,5 +451,14 @@ here as the personal-client decision):
   failures logged by error class only, no retry loop.
 - Settings shows the current `files/` size (measured on panel open,
   sizes only). Manual Clear Cache unchanged (clear-to-zero).
+- **Nuance — the cap is a target, not an absolute bound:** the plan passes
+  empty `file_types`, and per the generated schema doc empty means
+  *all types except thumbnails, profile photos, stickers and wallpapers*
+  (spared by TDLib defaults, same selection as Clear Cache). Combined
+  with the 3600 s immunity window and runs only every 6 h, `files/` may
+  sit above the selected cap at any given moment. That is the documented
+  policy working as designed, not a violation; no document may claim
+  “files/ ≤ cap” absolutely. Whether “size” counts only `files/` or also
+  `db/` stays **Unverified** (see consolidated list above).
 - Manual-pending: owner confirms the directory actually shrinks
   toward the cap after the first runs (live TDLib behaviour).

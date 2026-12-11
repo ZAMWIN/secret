@@ -3,7 +3,29 @@
 Instrumentation-only pass: no behaviour changes. The GUI counters below are
 opt-in (`TG_RS_PERF=1`); everything else is from reading code plus one
 sizes-only directory measurement. Claims not re-verified here are marked
-**Unverified**.
+**Unverified**. Later measurements (2026-12-11, PROGRESS.md) are recorded
+in §4 as facts of record; this pass ran no new measurements.
+
+## 0. Metric vocabulary (canonical — use these names exactly)
+
+Three different numbers are routinely conflated; never mix them:
+
+| Metric | Source | What it is | What it is not |
+| --- | --- | --- | --- |
+| Headless `--mem-report` loaded working-set | `tg-rs --mem-report` output | Working set of the offline workload process (mock data ingested into `State`, no window, no renderer, no tdjson) | GUI memory of any renderer; live RSS |
+| Working Set / WS | Task Manager, `Get-Process`.WorkingSet64 | Resident pages (private + shared) at sample time | Private commit; headless figure |
+| Private Working Set (`PrivateMemorySize64`; contract: WMI `Win32_PerfFormattedData_PerfProc_Process.WorkingSetPrivate`) | Perf counters / process API | Private committed resident memory — the preferred budget metric | Working Set (can exceed WS when the OS trims shared pages; negative WS−Private has been observed and means “trimmed”, not “free”) |
+
+Every recorded measurement must carry: binary (debug/release), renderer
+(wgpu default/DX12/Vulkan, tiny-skia), backend (mock/TDLib/grammers),
+scenario (cold-start / one-chat / after-scroll), and sample time.
+A bare “MB” without those five fields is not evidence.
+
+**Budget status: OWNER DECISION (open).** Three formulations exist in the
+tree and none is chosen here: BACKLOG “measured +20%”, PROGRESS
+“≤200 MB Private proposed”, ADR 0011 “≤150 MB rule” (that rule decided
+the renderer default, not the product budget). The ×1.1 rubber-stamp
+idea was explicitly rejected at the measured numbers. See MVP.md §3.
 
 ## 1. Perf-snapshot instrumentation (tg-ui)
 
@@ -110,9 +132,12 @@ much of `files` is currently memory-mapped or cached by tdjson.
 
 - Backend features (`crates/tg-ui/Cargo.toml:10`):
   `iced = { version = "0.14", default-features = false, features = ["wgpu", "tiny-skia", "tokio", "svg", "image", "lazy", "web-colors", "crisp"] }`.
-  Both renderers are compiled in; iced's fallback compositor tries wgpu
-  first and falls back to tiny-skia on failure
-  (`iced_renderer-0.14.0/src/lib.rs`, `#[cfg(all(feature = "wgpu-bare", feature = "tiny-skia"))]`).
+  Both renderers are compiled in. **Superseding note (ADR 0011):** the app
+  now resolves the renderer before iced starts — `RendererPref::Auto`
+  selects tiny-skia by setting `ICED_BACKEND=tiny-skia` when unset — so
+  iced's own wgpu-first fallback order no longer decides the default.
+  The fallback-compositor reading below is retained as history of the
+  env-var mechanism.
 - Antialiasing / renderer settings: the app never sets renderer settings.
   `shell::run` (`crates/tg-ui/src/shell.rs:1858ff`) builds the application
   with only `.subscription(...)`, `.theme(...)`, `.window(window_settings(...))`
@@ -145,11 +170,16 @@ much of `files` is currently memory-mapped or cached by tdjson.
 
 ## 4. Measurement protocol
 
-Metric: **Working Set − Private** (`WS − Private`, i.e. how much of the
-resident working set is private/commit-backed rather than shared store),
-cross-checked against `PrivateMemorySize64`. Lower is better; the
-proposed budget (owner decision, `docs/MVP.md`) is ≤200 MB Private after
-scrolling — see STATUS.md §6, currently failing.
+Metric: **Private Working Set** (`PrivateMemorySize64`; contract: WMI
+`WorkingSetPrivate`), cross-checked against Working Set. Lower is better.
+(The earlier “WS − Private” idea produced negative values on this machine
+when the OS trimmed shared pages — see the footnote in the results table —
+so the budget metric is Private alone; WS−Private is secondary only.)
+The numeric budget is an **open OWNER DECISION** (see §0 above): the
+“≤200 MB Private after scrolling” formulation in PROGRESS/STATUS is a
+proposal, not a settled gate, and under the old wgpu default it was
+failing; under the tiny-skia default (ADR 0011) it is reachable but the
+after-scroll sample is still Manual-pending.
 
 Scenarios (release build; run each until counters settle, then sample):
 
@@ -212,10 +242,17 @@ as a secondary column until the methodology is settled.
   mock+tiny-skia **16 MB** → wgpu stack ≈ 230 MB on this machine
   (old Intel driver + multi-adapter enumeration are suspects,
   **unverified**); grammers real **303 MB** vs TDLib real **310 MB**
-  → adapter delta ≈ 7 MB, i.e. TDLib is not the memory problem.
-  A ≤200 MB Private budget is unreachable with the wgpu default on
-  this machine and trivially met under tiny-skia, so the renderer
-  default — not data structures — is the decision that matters.
+  → adapter delta ≈ 7 MB, i.e. TDLib is not the memory problem; the
+  renderer floor dominates, not the adapter. A ≤200 MB Private budget
+  is unreachable with the wgpu default on this machine and trivially
+  met under tiny-skia, so the renderer default — not data structures —
+  is the decision that matters (taken in ADR 0011).
+- Working Set experiments (2026-12-11, release GUI, `Get-Process`
+  Working Set; fact of record from PROGRESS): mock wgpu **197 MB**,
+  mock DX12 **132 MB**, mock Vulkan **181 MB**, mock tiny-skia **33 MB**;
+  real DX12 **220 MB** vs real tiny-skia **110 MB**. These are Working
+  Set figures — do not compare them directly against Private figures
+  above without naming the metric (§0).
 - On-disk TDLib state (§2): db 23.26 MiB, files 3,221.26 MiB — disk, not
   resident memory.
 
@@ -231,6 +268,10 @@ as a secondary column until the methodology is settled.
 
 **OWNER DECISION:** add an in-flight-download counter to `State` (new
 plumbing through tg-app) or accept its absence from perf snapshots?
-**OWNER DECISION:** is ≤200 MB Private after scrolling the gate (per
-`docs/MVP.md`), and should this protocol's results table be filled before
-the ADR 0010 TDLib live smoke?
+**OWNER DECISION (open):** the numeric memory budget — choose between the
+tree's existing formulations (BACKLOG “measured +20%”, PROGRESS
+“≤200 MB Private proposed”, ADR 0011 “≤150 MB rule”) or another value,
+in the canonical metric (Private Working Set, WMI `WorkingSetPrivate`)
+and scenario (release GUI, cold-start/one-chat/after-scroll) defined in
+§0/§4. This document does not decide it. The after-scroll GUI sample is
+Manual-pending either way.
