@@ -1,14 +1,23 @@
 # tg-rs
 
-Lightweight native Telegram client in Rust. Keyboard-first, low memory.
+Independent native Telegram client for Windows: Rust/Iced UI and app state,
+protocol in TDLib (C++) via the vendored `tdlib-rs`. Not a fork of Telegram
+Desktop; the interface converges toward its familiar behavior. Keyboard-first.
 
 ## Status
 
-Phase A replaces the Slint UI and app layer with **Iced 0.14**. The proven
-grammers protocol adapter, SQLite session and SOCKS5→MTProto proxy bridge are
-preserved. See [FEATURES.md](docs/FEATURES.md) for Auto / Manual-pending
-verification, [MVP.md](docs/MVP.md) for the release acceptance criteria, and
-[ROADMAP.md](docs/ROADMAP.md) for phases A/B/C.
+- **TDLib is the default backend** (ADR 0009/0010). grammers is a **frozen
+  escape hatch** (`TG_BACKEND=grammers`, no new features) that retires only
+  after the ADR 0010 live-smoke gate passes.
+- **tiny-skia is the default renderer** (ADR 0011); wgpu is opt-in
+  (`ICED_BACKEND=wgpu` or the Settings preference, pinned to DX12 on Windows
+  when unset).
+- "Fully memory-safe" is not claimed: generated `tdlib-rs` code contains
+  unwraps, contained by `td_core::call` (panics become typed errors).
+
+See [FEATURES.md](docs/FEATURES.md) for Auto / Manual-pending verification,
+[MVP.md](docs/MVP.md) for release gates, [ROADMAP.md](docs/ROADMAP.md) for
+phases and the v0.1 finish list, and [ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Setup
 
@@ -20,11 +29,17 @@ verification, [MVP.md](docs/MVP.md) for the release acceptance criteria, and
 ## Offline smoke
 
 `cargo run -- --mock` starts the Iced shell against in-process fixtures: no
-network, no session file and no credentials. It is the only automated smoke
-mode; the real account is never contacted by tests.
+network, no session file and no credentials. The real account is never
+contacted by tests.
 
-`cargo run -- --mem-report` runs the offline workload and prints startup,
-working-set and scroll timings. See [FINAL_REPORT.md](docs/FINAL_REPORT.md).
+`cargo run -- --mock --smoke` self-exits after the smoke timer (the
+`just smoke` recipe); it is the automated exit-0 smoke check.
+
+`cargo run -- --mem-report` runs the **headless** offline workload and prints
+startup, loaded working-set and scroll timings for that workload only. It
+does **not** reflect GUI memory (no renderer, no tdjson in that path). See
+[FINAL_REPORT.md](docs/FINAL_REPORT.md) and the metric vocabulary in
+[MEMORY.md](docs/MEMORY.md).
 
 ## Proxy (tg-ws-proxy)
 
@@ -38,34 +53,71 @@ secret. tg-rs starts a local SOCKS5-to-MTProto bridge on `127.0.0.1:1081`.
 3. Run `cargo run -- --login` for an existing session-creation flow, or start
    the GUI normally.
 
-Traffic: `grammers -> SOCKS5:1081 -> obfuscated2 -> 127.0.0.1:1443 ->
-tg-ws-proxy -> WSS -> Telegram DC`. Unset `TG_MT_PROXY_SECRET` to connect
-directly.
+With the TDLib backend (the default) there are three routes, switchable
+with the **Proxy** button on the login screen (Direct / MTProto / SOCKS
+bridge); switching reconnects in place. Environment precedence when no
+button was pressed: `TG_PROXY_URL` set → SOCKS bridge route (the
+legacy path, local bridge on `127.0.0.1:1081`); else
+`TG_MT_PROXY_SECRET` set → **native MTProto proxy** via TDLib
+`addProxy`/`ProxyTypeMtproto` directly to `TG_MT_PROXY_ADDR`
+(default `127.0.0.1:1443`, e.g. tg-ws-proxy), no bridge; else direct
+connection (for example through a VPN), which calls TDLib `disableProxy`
+so a proxy from a previous session on the shared client does not linger.
+Forcing a route without its env config fails with a named error
+(e.g. “SOCKS route selected but TG_PROXY_URL is not set”) instead of
+silently falling back. Route failures are named in the login error and
+connection states are logged at `td_core::session` under `RUST_LOG=debug`.
 
-With the TDLib backend there are three routes, switchable with the
-**Proxy** button on the login screen (Direct / MTProto / SOCKS bridge);
-switching reconnects in place. Environment precedence when no button was
-pressed: `TG_PROXY_URL` set → SOCKS bridge route; else
-`TG_MT_PROXY_SECRET` set → native MTProto proxy to
-`TG_MT_PROXY_ADDR` (default `127.0.0.1:1443`), no bridge; else direct
-connection (for example through a VPN). Route failures are named in the
-login error (`Proxy at … is unreachable`) and connection states are
-logged at `td_core::session` under `RUST_LOG=debug`.
+Traffic per route:
+
+- Direct: `tdjson -> Telegram DC` (optionally via the user's VPN).
+- Native MTProto: `tdjson addProxy(MTProto, TG_MT_PROXY_ADDR) -> tg-ws-proxy -> WSS -> Telegram DC`.
+- SOCKS bridge (legacy): `tdjson -> SOCKS5:1081 -> obfuscated2 -> 127.0.0.1:1443 -> tg-ws-proxy -> WSS -> Telegram DC`
+  (the frozen grammers path uses the same bridge).
+
+Live discrimination of the three routes is Manual-pending (owner smoke).
 
 ## Build
 
-- `cargo build` — no C++ toolchain needed.
+- `cargo build` — no C++ toolchain needed for the pinned Windows build:
+  vendored `tdlib-rs` 1.4.0 downloads tdjson 1.8.61 with a SHA-256 pin
+  into a per-user cache (`%LOCALAPPDATA%\tg-rs\td-cache`). See
+  [vendor/README.md](vendor/README.md), [PORTING.md](PORTING.md) and
+  [TDLIB_RS_REVIEW.md](docs/TDLIB_RS_REVIEW.md).
 - `cargo test --all` — offline app, layout and protocol-fixture tests.
+  Test counts are not restated here; the current run is recorded in
+  [PROGRESS.md](docs/PROGRESS.md).
 - `just check` — format, strict Clippy and tests.
 - Panel geometry lives in `data_dir/tg-rs/config.toml`; delete it to restore the
   Telegram Desktop preset.
+
+## Memory (honest frame, no absolute promises)
+
+Metric names matter (see [MEMORY.md](docs/MEMORY.md)): headless
+`--mem-report` loaded working-set ≠ Task Manager Working Set ≠ WMI
+`WorkingSetPrivate`. Indicative recorded figures: headless mock
+`--mem-report` ~13–14 MiB loaded; release GUI Working Set depends on the
+renderer (tiny-skia ~110 MB real vs wgpu ~220–280 MB real on the owner's
+machine). The numeric memory budget is an open OWNER DECISION
+(see [MVP.md](docs/MVP.md)); no absolute “low memory” promise is made.
 
 ## Security
 
 - `.env` and session files are gitignored; `envsitter-guard` blocks agent access.
 - A pre-commit hook runs `gitleaks protect --staged` and rejects secrets.
+- The TDLib database at rest is **plaintext** (`database_encryption_key = ""`):
+  an accepted owner decision for this personal client. Protection is the
+  Windows user account on `%APPDATA%\tg-rs\tdlib`.
+- Files open in the system player only through an extension allowlist
+  (`links::is_openable_media_path`); executables/scripts are denied outright.
+- User-facing errors redact absolute filesystem paths
+  (`sanitize_error_text`, audit A08 closed in code).
 
 ## License
 
-GPL-3.0-or-later. See [LICENSE](LICENSE), [NOTICE](NOTICE),
-[PORTING.md](PORTING.md) and `assets/icons/NOTICE.md`.
+GPL-3.0-or-later as currently declared. **OWNER DECISION (open):**
+tdesktop-derived ported code is GPLv3 with the OpenSSL exception
+(no “or later”); whether the project text should become GPL-3.0-only is
+undecided — do not treat either reading as settled. See [LICENSE](LICENSE),
+[NOTICE](NOTICE), [PORTING.md](PORTING.md), `assets/icons/NOTICE.md` and
+[vendor/README.md](vendor/README.md).

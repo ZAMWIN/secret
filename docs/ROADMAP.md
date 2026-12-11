@@ -5,12 +5,17 @@ v0.1 (daily driver), v0.2 (media) and v0.3 and later, with their gates. This
 file records slice history and item sources. Work is ordered by
 [BACKLOG.md](BACKLOG.md), not by this file.
 
-## Protocol decision (2026-12-08)
+## Protocol decision (ADR 0009 → 0010/0011)
 
-The owner chose TDLib as the protocol layer (ADR 0009), reached from Rust
-through `tdlib-rs` in `crates/td-core`. grammers stays behind a switch until the
-TDLib adapter reaches parity, then it is retired. The interface stays
-English-only for now.
+The owner chose TDLib as the protocol layer (ADR 0009, 2026-12-08), reached
+from Rust through vendored `tdlib-rs` in `crates/td-core` (transport) with
+the adapter in `tg-app`. ADR 0010 (accepted 2026-12-10) makes TDLib the
+**sole development backend and the default**; grammers is a **frozen
+escape hatch** (`TG_BACKEND=grammers`, fixes only) that retires only after
+the ADR 0010 live-smoke gate passes — not “until parity” (parity is no
+longer the gate; the numeric live-smoke gate is). ADR 0011 (2026-12-11)
+makes tiny-skia the default renderer (≤150 MB keep-default rule; wgpu
+opt-in). The interface stays English-only for now.
 
 Live checks are done by the owner by running the client. Results and the
 `Manual-pending` lines are recorded in [PROGRESS.md](PROGRESS.md), not in a
@@ -43,13 +48,14 @@ Interface parity with the original Telegram Desktop screenshots supplied
 by the owner (folder rail, main menu, emoji/sticker/GIF panel, dialog
 rows) is part of the goal, not decoration.
 
-0. Crash + square-avatar fix — done (`f250e2a`): media renders only from
-   decoded rasters (tiny-skia panics on bad image handles), avatars get a
-   software circular mask.
-1. STOR-2 — cap the TDLib files directory (default 1 GiB, TTL 14 days,
-   periodic `optimizeStorage`; see [STORAGE.md](STORAGE.md)).
+0. Crash + square-avatar fix — **done** (`f250e2a`, recorded in PROGRESS):
+   media renders only from decoded rasters (tiny-skia panics on bad image
+   handles), avatars get a software circular mask.
+1. STOR-2 — **done** (recorded in PROGRESS): cap the TDLib files directory
+   (default 1 GiB, TTL 14 days, periodic `optimizeStorage`; see
+   [STORAGE.md](STORAGE.md)).
 2. PACK-1 — release packaging script (exe + DLLs beside it, FIRST_RUN,
-   SHA256SUMS, clean-dir smoke).
+   SHA256SUMS, clean-dir smoke). **Next open item.**
 3. UI parity pass — main-menu drawer, exact folder badge counts,
    emoji/sticker/GIF panel tabs, dialog-row details from owner screenshots.
 4. Reaction picker via `getMessageAvailableReactions` (RX-4).
@@ -69,20 +75,26 @@ as a slice.
 
 ## Phase B — broader media
 
-- Animated stickers, video messages and voice notes with their own caches and
-  player surfaces. Voice/video/audio already render as labeled tiles
-  opening the system player; in-app playback remains Phase B.
-- Lightbox zoom, multi-forward and mute landed 2026-12-11; partial text
-  selection is v0.1 finish item 5 above.
+- Animated sticker playback (.tgs decoder) and in-app playback surfaces
+  remain Phase B. Already landed: voice/video/audio/document tiles with
+  durations opening the system player via the extension allowlist, GIF
+  first-frame inline, lightbox zoom, multi-forward, chat mute (2026-12-11).
+  Partial text selection is v0.1 finish item 5 above, not Phase B.
 
 ## Phase C — platform and accounts
 
 - Multi-account, secret chats, calls, i18n, WASM plugins, expanded Vim mode,
   theme editor and a light theme (explicitly out of phase A).
+- Owner direction recorded in [DECISIONS.md](decisions/DECISIONS.md):
+  plugins are deferred; a TUI frontend comes only after the `tg-app` seam
+  is proven by the GUI; customization comes after tdesktop parity.
 
 ## Beyond the horizon
 
 - Porting `tg-ws-proxy` inside the client: a separate networking project with
   its own WebSocket/obfuscated2 tests; the bridge stays unchanged in phase A.
-- Full Tantivy-style local indexing is intentionally not planned; search uses
-  the bounded cache plus `messages.search`.
+- Full Tantivy-style local indexing is intentionally not planned. Current
+  search (TDLib default): `search_messages` (global) and
+  `search_chat_messages` (in-chat) via the adapter, relevance-bound by
+  query/selection epochs over the bounded loaded cache. The grammers-era
+  `messages.search` wording is legacy (frozen path only).
