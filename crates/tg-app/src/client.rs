@@ -67,6 +67,8 @@ pub enum LiveEvent {
     },
     /// A chat row changed outside a new message (position, pin, last message).
     ChatUpsert(Chat),
+    /// The full folder list changed (custom folders arrived or changed).
+    Folders(Vec<Folder>),
     Typing {
         chat_id: ChatId,
         name: String,

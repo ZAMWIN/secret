@@ -407,13 +407,24 @@ fn ordered_before(a: &Chat, b: &Chat) -> bool {
 }
 
 /// Rebuild one chat's folder membership from the current folder rules.
+///
+/// Server-supplied memberships (`server_folders`, from TDLib list
+/// positions) are kept alongside rule matches: a chat manually placed in
+/// a folder may not match any rule, while a rule-derived membership
+/// (e.g. an unread-only folder) must still drop out when its rule stops
+/// matching.
 fn assign_folders(chat: &mut Chat, folders: &[Folder]) {
     chat.folders.clear();
     if !chat.archived {
         chat.folders.push(0);
     }
+    for id in chat.server_folders.iter().copied().filter(|id| *id > 1) {
+        if !chat.folders.contains(&id) {
+            chat.folders.push(id);
+        }
+    }
     for folder in folders.iter().filter(|folder| folder.id > 1) {
-        if matches_folder(chat, folder) {
+        if matches_folder(chat, folder) && !chat.folders.contains(&folder.id) {
             chat.folders.push(folder.id);
         }
     }
@@ -508,6 +519,7 @@ mod tests {
             online: false,
             draft: String::new(),
             folders: vec![0],
+            server_folders: Vec::new(),
         }
     }
 
@@ -1136,6 +1148,25 @@ mod tests {
         assert_eq!(feed.len(), HISTORY_CAP);
         assert_eq!(feed.first().map(|row| row.id), Some(1));
         assert_eq!(feed.last().map(|row| row.id), Some(589));
+    }
+
+    #[test]
+    fn server_folder_membership_survives_rule_refresh() {
+        let mut state = State::new();
+        let mut placed = chat(1, 10, false);
+        placed.server_folders = vec![0, 1001];
+        state.apply(Delta::Chats(vec![placed]));
+
+        // No rule mentions this chat; the positions-derived custom folder
+        // must survive the refresh that Delta::Chats triggered.
+        assert_eq!(state.chats[0].folders, vec![0, 1001]);
+
+        state.apply(Delta::ChatUpsert(chat(1, 10, false)));
+        // A fresh upsert without the membership is replaced wholesale, but
+        // assign_folders must not invent or drop custom ids on its own:
+        // the row now carries only the base folder until the adapter maps
+        // positions again. (Membership retention is exercised above.)
+        assert_eq!(state.chats[0].folders, vec![0]);
     }
 
     #[test]

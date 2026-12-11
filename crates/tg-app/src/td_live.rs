@@ -249,8 +249,50 @@ impl LiveBridge {
             }
             Update::File(update) => self.file(update.file).await,
             Update::ChatFolders(update) => {
-                *self.folders.lock().await = update.chat_folders;
+                *self.folders.lock().await = update.chat_folders.clone();
                 self.folders_ready.notify_one();
+                // Folder definitions can arrive or change long after the
+                // bootstrap fetch; republish the full list so membership
+                // (including manually placed chats) is recomputed live.
+                let mut folders = vec![
+                    crate::model::Folder {
+                        id: 0,
+                        title: "All Chats".into(),
+                        icon: "chats".into(),
+                        ..crate::model::Folder::default()
+                    },
+                    crate::model::Folder {
+                        id: 1,
+                        title: "Archived".into(),
+                        icon: "archive".into(),
+                        archived: true,
+                        ..crate::model::Folder::default()
+                    },
+                ];
+                for info in &update.chat_folders {
+                    if let Ok(tdlib_rs::enums::ChatFolder::ChatFolder(folder)) =
+                        td_core::call(tdlib_rs::functions::get_chat_folder(info.id, client.id()))
+                            .await
+                    {
+                        folders.push(crate::model::Folder {
+                            id: crate::td_real::FOLDER_OFFSET + i64::from(info.id),
+                            title: info.name.text.text.clone(),
+                            icon: "folder".into(),
+                            include_peers: folder.included_chat_ids,
+                            exclude_peers: folder.excluded_chat_ids,
+                            contacts: folder.include_contacts,
+                            non_contacts: folder.include_non_contacts,
+                            bots: folder.include_bots,
+                            groups: folder.include_groups,
+                            broadcasts: folder.include_channels,
+                            exclude_muted: folder.exclude_muted,
+                            exclude_read: folder.exclude_read,
+                            exclude_archived: folder.exclude_archived,
+                            ..crate::model::Folder::default()
+                        });
+                    }
+                }
+                self.emit(LiveEvent::Folders(folders));
             }
             _ => {}
         }

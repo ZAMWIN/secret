@@ -418,6 +418,7 @@ fn map_chat(info: DialogInfo) -> Chat {
         online: false,
         draft: String::new(),
         folders: vec![0],
+        server_folders: Vec::new(),
     }
 }
 

@@ -29,7 +29,7 @@ const DIALOG_FETCH_CONCURRENCY: usize = 8;
 /// Page size for search results.
 const SEARCH_LIMIT: i32 = 50;
 /// Custom folders are offset past the reserved ids 0 (All) and 1 (Archived).
-const FOLDER_OFFSET: i64 = 1_000;
+pub(crate) const FOLDER_OFFSET: i64 = 1_000;
 
 /// TDLib-backed [`TgClient`].
 pub struct TdTg {
@@ -1139,6 +1139,26 @@ pub fn map_chat(chat: &TdChat) -> Chat {
                 .find(|position| matches!(position.list, ChatList::Archive))
         })
         .map_or(0, |position| position.order);
+    let archived = chat
+        .chat_lists
+        .iter()
+        .any(|list| matches!(list, ChatList::Archive));
+    // Folder membership comes from the chat's own list positions, so one
+    // chat legitimately appears in several folders (All + a custom one).
+    let mut folders: Vec<i64> = Vec::new();
+    for position in &chat.positions {
+        let folder_id = match &position.list {
+            ChatList::Main => 0,
+            ChatList::Archive => 1,
+            ChatList::Folder(folder) => FOLDER_OFFSET + i64::from(folder.chat_folder_id),
+        };
+        if !folders.contains(&folder_id) {
+            folders.push(folder_id);
+        }
+    }
+    if folders.is_empty() {
+        folders.push(if archived { 1 } else { 0 });
+    }
     Chat {
         id: chat.id,
         initials: initials(&title),
@@ -1158,10 +1178,7 @@ pub fn map_chat(chat: &TdChat) -> Chat {
         pinned: chat.positions.iter().any(|position| position.is_pinned),
         order,
         muted: chat.notification_settings.mute_for > 0,
-        archived: chat
-            .chat_lists
-            .iter()
-            .any(|list| matches!(list, tdlib_rs::enums::ChatList::Archive)),
+        archived,
         unread_mark: chat.is_marked_as_unread,
         online: false,
         draft: chat
@@ -1174,15 +1191,8 @@ pub fn map_chat(chat: &TdChat) -> Chat {
                 _ => None,
             })
             .unwrap_or_default(),
-        folders: vec![if chat
-            .chat_lists
-            .iter()
-            .any(|list| matches!(list, tdlib_rs::enums::ChatList::Archive))
-        {
-            1
-        } else {
-            0
-        }],
+        server_folders: folders.clone(),
+        folders,
     }
 }
 

@@ -1054,6 +1054,7 @@ impl<C: TgClient> Worker<C> {
                 }
             }
             LiveEvent::ChatUpsert(chat) => self.apply(Delta::ChatUpsert(chat)),
+            LiveEvent::Folders(folders) => self.apply(Delta::Folders(folders)),
             LiveEvent::SendFailed { random_id, error } => {
                 let found = self
                     .state
@@ -1241,6 +1242,7 @@ mod tests {
             online: false,
             draft: String::new(),
             folders: vec![0],
+            server_folders: Vec::new(),
         }]));
         worker.state.apply(Delta::Selected(Some(11)));
         worker
@@ -1296,6 +1298,7 @@ mod tests {
             online: false,
             draft: String::new(),
             folders: vec![0],
+            server_folders: Vec::new(),
         };
         worker.state.apply(Delta::Chats(vec![row]));
         worker.state.apply(Delta::Selected(Some(10)));

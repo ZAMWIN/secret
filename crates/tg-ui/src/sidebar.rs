@@ -424,6 +424,7 @@ mod tests {
             online: false,
             draft: String::new(),
             folders: vec![0],
+            server_folders: Vec::new(),
         }
     }
 

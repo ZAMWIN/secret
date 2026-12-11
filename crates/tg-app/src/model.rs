@@ -182,6 +182,9 @@ pub struct Chat {
     pub online: bool,
     pub draft: String,
     pub folders: Vec<i64>,
+    /// Folder membership supplied by the server (TDLib list positions);
+    /// retained across rule refreshes, unlike rule-derived `folders`.
+    pub server_folders: Vec<i64>,
 }
 
 /// Reply reference shown above a bubble.
