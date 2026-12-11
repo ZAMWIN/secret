@@ -39,6 +39,8 @@ struct FeedOptions {
     sender_avatars: Arc<HashMap<i64, Arc<RasterImage>>>,
     menu_target: Option<ContextTarget>,
     pending_delete: Option<(i64, i64)>,
+    show_views: bool,
+    show_sender_avatars: bool,
 }
 
 struct BubbleOptions<'a> {
@@ -49,6 +51,7 @@ struct BubbleOptions<'a> {
     clock: String,
     avatar: Option<&'a Arc<RasterImage>>,
     footer_inline: bool,
+    show_views: bool,
 }
 
 /// Return to the latest message. The offset starts at the bottom edge.
@@ -258,13 +261,13 @@ fn single_emoji(text: &str) -> bool {
 }
 
 /// Estimated rendered width of the footer elements for one message.
-fn footer_width(message: &Message, clock: &str, scale: u16) -> u32 {
+fn footer_width(message: &Message, clock: &str, scale: u16, show_views: bool) -> u32 {
     let font_px = (11u32.saturating_mul(u32::from(scale)) / 100).max(1) as u16;
     let mut parts: Vec<String> = Vec::new();
     if message.edited {
         parts.push("edited".into());
     }
-    if message.views > 0 {
+    if show_views && message.views > 0 {
         parts.push(format!("👁 {}", compact_count(message.views)));
     }
     parts.push(clock.to_owned());
@@ -280,12 +283,17 @@ fn footer_width(message: &Message, clock: &str, scale: u16) -> u32 {
 }
 
 /// The compact footer elements, shared by the inline and own-line layouts.
-fn footer_items(message: &Message, clock: &str, tokens: &ThemeTokens) -> Row<'static, UiMessage> {
+fn footer_items(
+    message: &Message,
+    clock: &str,
+    tokens: &ThemeTokens,
+    show_views: bool,
+) -> Row<'static, UiMessage> {
     let mut footer = Row::new().spacing(4);
     if message.edited {
         footer = footer.push(text("edited").size(10).color(tokens.muted));
     }
-    if message.views > 0 {
+    if show_views && message.views > 0 {
         footer = footer.push(
             text(format!("👁 {}", compact_count(message.views)))
                 .size(11)
@@ -336,7 +344,8 @@ pub fn view(
     let avatar_candidates: Vec<_> = messages
         .iter()
         .map(|message| {
-            (chat_kind == Some(ChatKind::Group)
+            (state.settings.show_sender_avatars
+                && chat_kind == Some(ChatKind::Group)
                 && !message.outgoing
                 && message.sender_id != message.chat_id
                 && !sender_avatars.contains_key(&message.sender_id))
@@ -352,6 +361,8 @@ pub fn view(
             scale,
             menu_target,
             pending_delete,
+            state.settings.show_views,
+            state.settings.show_sender_avatars,
         ),
         move |_| {
             build_rows(
@@ -364,6 +375,8 @@ pub fn view(
                     sender_avatars: sender_avatars.clone(),
                     menu_target,
                     pending_delete,
+                    show_views: state.settings.show_views,
+                    show_sender_avatars: state.settings.show_sender_avatars,
                 },
             )
         },
@@ -411,6 +424,8 @@ fn build_rows(messages: &[Message], options: FeedOptions) -> Element<'static, Ui
         sender_avatars,
         menu_target,
         pending_delete,
+        show_views,
+        show_sender_avatars,
     } = options;
     let tokens = ThemeTokens::default();
     let times: Vec<_> = messages
@@ -440,7 +455,7 @@ fn build_rows(messages: &[Message], options: FeedOptions) -> Element<'static, Ui
                 }
             })
             .unwrap_or_default();
-        let footer_w = footer_width(message, &clock, scale);
+        let footer_w = footer_width(message, &clock, scale, show_views);
         let geometry = cached_bubble_geometry(message, footer_w, chat_width, scale);
         let text_width = geometry.width;
         let sender_width = if !grouped && !message.outgoing {
@@ -498,7 +513,8 @@ fn build_rows(messages: &[Message], options: FeedOptions) -> Element<'static, Ui
                 width: bubble_width,
                 clock,
                 footer_inline,
-                avatar: if chat_kind == Some(ChatKind::Group) {
+                show_views,
+                avatar: if show_sender_avatars && chat_kind == Some(ChatKind::Group) {
                     sender_avatars.get(&message.sender_id)
                 } else if message.sender_id == message.chat_id {
                     chat_avatar.as_ref()
@@ -622,6 +638,7 @@ fn inline_text_row(
     scale: u16,
     width: u32,
     tokens: &ThemeTokens,
+    show_views: bool,
 ) -> Element<'static, UiMessage> {
     let lines = layout_core::wrap_text(&message.text, width, |line| measure_text(line, scale));
     let mut column = Column::new().width(iced::Length::Fixed(width as f32));
@@ -638,7 +655,7 @@ fn inline_text_row(
     let row = row![
         text(last_line).size(size).color(tokens.text),
         Space::new().width(Fill),
-        footer_items(message, clock, tokens),
+        footer_items(message, clock, tokens, show_views),
     ]
     .spacing(layout_core::FOOTER_GAP as f32);
     column.push(row).into()
@@ -714,6 +731,7 @@ fn bubble(
         clock,
         avatar,
         footer_inline,
+        show_views,
     } = options;
     let background = if message.outgoing {
         tokens.out_bubble
@@ -879,7 +897,7 @@ fn bubble(
         footer_inline && has_text && message.rich_text.is_none() && message.reactions.is_empty();
     if inline {
         body = body.push(inline_text_row(
-            message, &clock, body_size, scale, text_width, tokens,
+            message, &clock, body_size, scale, text_width, tokens, show_views,
         ));
     } else if has_text {
         body = body.push(message_body(message, body_size, text_width, tokens));
@@ -914,7 +932,7 @@ fn bubble(
         // when it did not fit on the last text line it gets its own row.
         let footer = row![
             Space::new().width(Fill),
-            footer_items(message, &clock, tokens)
+            footer_items(message, &clock, tokens, show_views)
         ]
         .spacing(4);
         body = body.push(footer);
@@ -1212,15 +1230,22 @@ mod tests {
     #[test]
     fn footer_width_grows_with_views_and_the_outgoing_mark() {
         let mut message = sample_message();
-        let plain = footer_width(&message, "12:34", 100);
+        let plain = footer_width(&message, "12:34", 100, true);
         message.views = 69_000;
-        let with_views = footer_width(&message, "12:34", 100);
+        let with_views = footer_width(&message, "12:34", 100, true);
         assert!(with_views > plain);
         message.outgoing = true;
-        let outgoing = footer_width(&message, "12:34", 100);
+        let outgoing = footer_width(&message, "12:34", 100, true);
         assert!(outgoing > with_views);
         message.edited = true;
-        assert!(footer_width(&message, "12:34", 100) > outgoing);
+        assert!(footer_width(&message, "12:34", 100, true) > outgoing);
+        // Hidden view counters take no space in the footer.
+        let mut hidden_views = sample_message();
+        hidden_views.views = 69_000;
+        assert_eq!(
+            footer_width(&hidden_views, "12:34", 100, false),
+            footer_width(&sample_message(), "12:34", 100, false)
+        );
     }
 
     #[test]
@@ -1261,6 +1286,7 @@ mod tests {
                 clock: "12:34".into(),
                 avatar: None,
                 footer_inline: true,
+                show_views: true,
             };
             let _ = bubble(&message, &tokens, options);
         }

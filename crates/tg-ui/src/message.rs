@@ -48,6 +48,12 @@ pub enum Message {
     ToggleSendByEnter,
     /// Flip unread counters in the sidebar and title.
     ToggleUnreadCount,
+    /// Flip automatic media preview downloads.
+    ToggleAutoDownloadMedia,
+    /// Flip channel view counters in bubble footers.
+    ToggleShowViews,
+    /// Flip per-sender avatars in group feeds.
+    ToggleSenderAvatars,
     /// Open a search hit: select its chat and jump to the message.
     OpenSearchHit { chat: i64, id: Option<i64> },
     /// Open the system file picker for an attachment.

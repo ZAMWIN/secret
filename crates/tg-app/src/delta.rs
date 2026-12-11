@@ -40,6 +40,12 @@ pub struct Settings {
     pub font_percent: u16,
     pub send_by_enter: bool,
     pub show_unread_count: bool,
+    /// Download visible media previews automatically while scrolling/opening.
+    pub auto_download_media: bool,
+    /// Show channel view counters in bubble footers.
+    pub show_views: bool,
+    /// Show per-sender avatars next to group messages.
+    pub show_sender_avatars: bool,
 }
 
 impl Default for Settings {
@@ -48,6 +54,9 @@ impl Default for Settings {
             font_percent: 100,
             send_by_enter: true,
             show_unread_count: true,
+            auto_download_media: true,
+            show_views: true,
+            show_sender_avatars: true,
         }
     }
 }

@@ -104,6 +104,9 @@ impl Default for App {
         state.settings.font_percent = preferences.font_percent;
         state.settings.send_by_enter = preferences.send_by_enter;
         state.settings.show_unread_count = preferences.show_unread_count;
+        state.settings.auto_download_media = preferences.auto_download_media;
+        state.settings.show_views = preferences.show_views;
+        state.settings.show_sender_avatars = preferences.show_sender_avatars;
         let mode = if std::env::args().any(|arg| arg == "--mock") {
             Mode::Mock
         } else {
@@ -210,6 +213,11 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
         }
         Message::Ready(sender) => {
             app.actions = Some(sender);
+            // Mirror the persisted media preference into the worker.
+            send(
+                app,
+                UserAction::SetAutoDownloadMedia(app.preferences.auto_download_media),
+            );
             let unsent: Vec<_> = app
                 .state
                 .messages
@@ -706,6 +714,28 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             let enabled = !app.preferences.show_unread_count;
             app.preferences.show_unread_count = enabled;
             app.state.settings.show_unread_count = enabled;
+            app.dirty_preferences = true;
+            write_preferences(app)
+        }
+        Message::ToggleAutoDownloadMedia => {
+            let enabled = !app.preferences.auto_download_media;
+            app.preferences.auto_download_media = enabled;
+            app.state.settings.auto_download_media = enabled;
+            app.dirty_preferences = true;
+            send(app, UserAction::SetAutoDownloadMedia(enabled));
+            write_preferences(app)
+        }
+        Message::ToggleShowViews => {
+            let enabled = !app.preferences.show_views;
+            app.preferences.show_views = enabled;
+            app.state.settings.show_views = enabled;
+            app.dirty_preferences = true;
+            write_preferences(app)
+        }
+        Message::ToggleSenderAvatars => {
+            let enabled = !app.preferences.show_sender_avatars;
+            app.preferences.show_sender_avatars = enabled;
+            app.state.settings.show_sender_avatars = enabled;
             app.dirty_preferences = true;
             write_preferences(app)
         }
@@ -1314,6 +1344,33 @@ fn settings_panel<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message
         Message::ToggleUnreadCount,
         tokens,
     );
+    let auto_download = action_button(
+        if app.preferences.auto_download_media {
+            "Auto-download media: on"
+        } else {
+            "Auto-download media: off"
+        },
+        Message::ToggleAutoDownloadMedia,
+        tokens,
+    );
+    let views = action_button(
+        if app.preferences.show_views {
+            "View counts: on"
+        } else {
+            "View counts: off"
+        },
+        Message::ToggleShowViews,
+        tokens,
+    );
+    let avatars = action_button(
+        if app.preferences.show_sender_avatars {
+            "Sender avatars: on"
+        } else {
+            "Sender avatars: off"
+        },
+        Message::ToggleSenderAvatars,
+        tokens,
+    );
     let maintenance = row![
         action_button(
             "Clear cache",
@@ -1325,9 +1382,14 @@ fn settings_panel<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message
     ]
     .spacing(6);
     container(
-        column![font, row![enter, counters].spacing(6), maintenance]
-            .spacing(6)
-            .padding(4),
+        column![
+            font,
+            row![enter, counters].spacing(6),
+            row![auto_download, views, avatars].spacing(6),
+            maintenance
+        ]
+        .spacing(6)
+        .padding(4),
     )
     .width(Fill)
     .padding([4, 10])
@@ -2037,6 +2099,21 @@ mod tests {
         let _ = update(&mut app, Message::ToggleUnreadCount);
         assert_eq!(app.preferences.show_unread_count, !counters);
         assert_eq!(app.state.settings.show_unread_count, !counters);
+
+        let auto_download = app.preferences.auto_download_media;
+        let _ = update(&mut app, Message::ToggleAutoDownloadMedia);
+        assert_eq!(app.preferences.auto_download_media, !auto_download);
+        assert_eq!(app.state.settings.auto_download_media, !auto_download);
+
+        let views = app.preferences.show_views;
+        let _ = update(&mut app, Message::ToggleShowViews);
+        assert_eq!(app.preferences.show_views, !views);
+        assert_eq!(app.state.settings.show_views, !views);
+
+        let avatars = app.preferences.show_sender_avatars;
+        let _ = update(&mut app, Message::ToggleSenderAvatars);
+        assert_eq!(app.preferences.show_sender_avatars, !avatars);
+        assert_eq!(app.state.settings.show_sender_avatars, !avatars);
     }
 
     #[test]

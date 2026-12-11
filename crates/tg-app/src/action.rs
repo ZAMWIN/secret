@@ -22,6 +22,9 @@ pub enum UserAction {
         chat: ChatId,
         sticker: StickerRef,
     },
+    /// The shell's persisted auto-download preference, mirrored into the
+    /// worker so preview downloads can be paused without a restart.
+    SetAutoDownloadMedia(bool),
     Send {
         chat: ChatId,
         text: String,

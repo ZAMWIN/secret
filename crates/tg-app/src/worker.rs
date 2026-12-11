@@ -215,6 +215,12 @@ impl<C: TgClient> Worker<C> {
             UserAction::SendSticker { chat, sticker } => {
                 self.send_sticker_to(chat, sticker);
             }
+            UserAction::SetAutoDownloadMedia(enabled) => {
+                // Shell-originated preference: mirror it into the worker's
+                // settings without republishing (the shell already updated
+                // its own copy and must not receive its font etc. reset).
+                self.state.settings.auto_download_media = enabled;
+            }
             UserAction::Edit { chat, id, text } => {
                 // A confirmed edit is must-reach: it targets the chat captured
                 // in the action, not whatever is selected now. It is dropped
@@ -1202,7 +1208,7 @@ impl<C: TgClient> Worker<C> {
     }
 
     async fn request_media(&mut self, chat: i64, message_ids: Vec<i64>) {
-        if message_ids.is_empty() {
+        if message_ids.is_empty() || !self.state.settings.auto_download_media {
             return;
         }
         if let Err(error) = self.client.request_media(chat, message_ids).await {
@@ -2092,6 +2098,27 @@ mod tests {
         let row = &worker.state.messages[&10][0];
         assert!(row.id > 0);
         assert_eq!(row.state, SendState::Sent);
+    }
+
+    #[tokio::test]
+    async fn disabling_auto_download_media_blocks_client_media_requests() {
+        let mock = MockTg::new();
+        let live = mock.subscribe();
+        let (_actions, action_rx) = mpsc::unbounded_channel();
+        let (delta_tx, _deltas) = mpsc::unbounded_channel();
+        let mut worker = Worker::new(mock.clone(), live, action_rx, delta_tx);
+
+        worker.request_media(10, vec![1]).await;
+        assert_eq!(mock.media_requests(), vec![(10, vec![1])]);
+
+        worker.handle(UserAction::SetAutoDownloadMedia(false)).await;
+        assert!(!worker.state.settings.auto_download_media);
+        worker.request_media(10, vec![2]).await;
+        assert_eq!(mock.media_requests(), vec![(10, vec![1])]);
+
+        worker.handle(UserAction::SetAutoDownloadMedia(true)).await;
+        worker.request_media(10, vec![3]).await;
+        assert_eq!(mock.media_requests(), vec![(10, vec![1]), (10, vec![3])]);
     }
 
     #[tokio::test]

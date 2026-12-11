@@ -58,6 +58,10 @@ pub struct Preferences {
     pub send_by_enter: bool,
     /// Older preference files predate this switch and keep counters on.
     pub show_unread_count: bool,
+    /// Older files predate these switches and keep the behaviors on.
+    pub auto_download_media: bool,
+    pub show_views: bool,
+    pub show_sender_avatars: bool,
     pub window: WindowGeometry,
 }
 
@@ -68,6 +72,9 @@ impl Default for Preferences {
             font_percent: 100,
             send_by_enter: true,
             show_unread_count: true,
+            auto_download_media: true,
+            show_views: true,
+            show_sender_avatars: true,
             window: WindowGeometry::default(),
         }
     }
@@ -239,6 +246,10 @@ mod tests {
         assert_eq!(loaded.font_percent, 120);
         assert!(!loaded.send_by_enter);
         assert!(loaded.show_unread_count);
+        // Newer switches default on for files that predate them.
+        assert!(loaded.auto_download_media);
+        assert!(loaded.show_views);
+        assert!(loaded.show_sender_avatars);
         let _ = std::fs::remove_dir_all(dir);
     }
 
