@@ -66,7 +66,9 @@ rows) is part of the goal, not decoration.
    (picker precheck + optimistic toggle with RX-3 rollback; live error
    codes Manual-pending, owner may verify on the test DC). Next open
    item is 5 (read-only text selection).
-5. Read-only text selection overlay (iced `text_editor`).
+5. Read-only text selection overlay (iced `text_editor`) — **done**
+   (message menu → Select text; edit actions dropped, selection/copy
+   pass through). Next open item is 6 (JumpTo anchoring).
 6. JumpTo anchoring by measured row heights.
 7. About/diagnostics screen (versions, renderer, proxy route, directory
    sizes only).

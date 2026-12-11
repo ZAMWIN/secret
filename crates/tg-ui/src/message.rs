@@ -57,6 +57,12 @@ pub enum Message {
     OpenReactionPicker { chat: i64, id: i64 },
     /// Close the reaction picker without choosing.
     CloseReactionPicker,
+    /// Open the read-only text-selection overlay for one message.
+    OpenTextSelection { chat: i64, id: i64, text: String },
+    /// Text-editor action inside the selection overlay (edits ignored).
+    TextSelectionAction(iced::widget::text_editor::Action),
+    /// Close the text-selection overlay.
+    CloseTextSelection,
     /// Apply a font scale and persist it.
     SetFontPercent(u16),
     /// Flip whether Enter sends or only the button does.

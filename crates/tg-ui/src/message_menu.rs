@@ -76,6 +76,15 @@ pub(crate) fn view(
                 tokens,
             ));
             actions.push(action_button(
+                "Select text",
+                UiMessage::OpenTextSelection {
+                    chat: message.chat_id,
+                    id: message.id,
+                    text: message.text.clone(),
+                },
+                tokens,
+            ));
+            actions.push(action_button(
                 "Forward",
                 UiMessage::StartForward {
                     chat: message.chat_id,

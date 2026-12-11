@@ -124,6 +124,16 @@ owner's interactive run (a login code still has to be entered by a human).
    be disabled by Telegram (register once via the official client's test
    login: iOS Settings ×10 → Login to another account → Test), then sign
    in here with that account.
+   Concrete run (PowerShell, from the repo root or the unpacked zip folder):
+   `$env:TG_API_ID = "<yours>"; $env:TG_API_HASH = "<yours>"; $env:TG_TD_USE_TEST_DC = "1"; cargo run` (or `.\tg-rs.exe`).
+   Check the banner line reads `dc=test` before entering any phone/code.
+   Enter the test account's phone number (with country code), submit, then
+   enter the code that arrives for that test account (length is
+   server-driven — read it from the code message/type shown by the login
+   flow steps in the GUI; do not guess a fixed length). If the GUI asks
+   for a name (WaitRegistration), the account is not registered yet —
+   register it via the official client route above first, then retry.
+   Remove-Item Env:TG_TD_USE_TEST_DC to return to production.
 5. Exercise send/edit/delete/react/forward/logout freely here — nothing
    touches the production account. Delete `tdlib-test` to reset.
    RX-4: open a message menu → React → the picker must list the server's

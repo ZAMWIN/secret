@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use iced::futures::channel::mpsc as future_mpsc;
 use iced::futures::{SinkExt, Stream};
 use iced::widget::text::Wrapping;
+use iced::widget::text_editor::{self, Content as TextContent};
 use iced::widget::{
     button, center as center_widget, column, container, image, mouse_area, opaque, operation, row,
     scrollable, stack, text, text_input, Column, Space,
@@ -85,6 +86,8 @@ pub struct App {
     drawer_open: bool,
     /// Reaction picker target (chat, message); options live in State.
     reaction_picker: Option<(i64, i64)>,
+    /// Read-only text-selection overlay: (chat, message, editor content).
+    text_selection: Option<(i64, i64, TextContent)>,
     /// Oldest message id already requested for the open chat.
     older_request: Option<(i64, i64)>,
     /// Newest message id already requested for the open chat.
@@ -181,6 +184,7 @@ impl Default for App {
             emoji_tab: composer::EmojiTab::Emoji,
             drawer_open: false,
             reaction_picker: None,
+            text_selection: None,
             photo_viewer: None,
             last_perf_snapshot: None,
             state,
@@ -214,6 +218,7 @@ impl App {
         self.state.emoji_open = false;
         self.emoji_tab = composer::EmojiTab::Emoji;
         self.reaction_picker = None;
+        self.text_selection = None;
     }
 }
 
@@ -439,6 +444,7 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
                 UserAction::SelectChat(_) | UserAction::React { .. }
             ) {
                 app.reaction_picker = None;
+                app.text_selection = None;
             }
             if let UserAction::Send { chat, text, .. } = &action {
                 if app.state.selected != Some(*chat)
@@ -804,6 +810,21 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
         }
         Message::CloseReactionPicker => {
             app.reaction_picker = None;
+            Task::none()
+        }
+        Message::OpenTextSelection { chat, id, text } => {
+            app.text_selection = Some((chat, id, TextContent::with_text(&text)));
+            app.menu = None;
+            Task::none()
+        }
+        Message::TextSelectionAction(action) => {
+            if let Some((_, _, content)) = &mut app.text_selection {
+                apply_readonly_action(content, action);
+            }
+            Task::none()
+        }
+        Message::CloseTextSelection => {
+            app.text_selection = None;
             Task::none()
         }
         Message::ToggleSettings => {
@@ -1350,6 +1371,13 @@ pub fn view(app: &App) -> Element<'_, Message> {
     {
         chat = chat.push(reaction_picker_panel(app, &tokens));
     }
+    if app
+        .text_selection
+        .as_ref()
+        .is_some_and(|(chat_id, _, _)| app.state.selected == Some(*chat_id))
+    {
+        chat = chat.push(text_selection_panel(app, &tokens));
+    }
     if let Some(ContextTarget::Chat(id)) = app.menu {
         if let Some(row) = app.state.chats.iter().find(|row| row.id == id) {
             chat = chat.push(chat_menu(id, row.pinned, row.archived, row.muted, &tokens));
@@ -1741,6 +1769,43 @@ fn action_button(
         .padding([4, 8])
         .on_press(message)
         .style(Tokens::flat_button(tokens.chat_bg, tokens.text))
+        .into()
+}
+
+/// Apply a text-editor action read-only: selection/cursor/scroll pass
+/// through, every text-mutating edit is dropped. Copying is handled by
+/// the widget itself (clipboard), never via an edit action.
+fn apply_readonly_action(content: &mut TextContent, action: text_editor::Action) {
+    if !action.is_edit() {
+        content.perform(action);
+    }
+}
+
+/// Read-only text-selection overlay (FINISH-1 item 5): a `TextEditor`
+/// whose edit actions are ignored, so the message text can be selected
+/// and copied but never changed from here.
+fn text_selection_panel<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message> {
+    let Some((_, _, content)) = &app.text_selection else {
+        return text("").into();
+    };
+    let header = row![
+        text("Message text — select to copy")
+            .size(12)
+            .color(tokens.muted),
+        Space::new().width(Fill),
+        button(text("✕").size(12).color(tokens.muted))
+            .on_press(Message::CloseTextSelection)
+            .style(Tokens::flat_button(tokens.header_bg, tokens.muted)),
+    ]
+    .width(Fill);
+    let editor = text_editor::TextEditor::new(content)
+        .placeholder("No text")
+        .height(160)
+        .on_action(Message::TextSelectionAction);
+    container(column![header, editor].spacing(6))
+        .width(Fill)
+        .padding(8)
+        .style(Tokens::panel(tokens.header_bg))
         .into()
 }
 
@@ -2867,6 +2932,43 @@ mod tests {
         let _ = update(&mut app, Message::OpenReactionPicker { chat: 10, id: 7 });
         let _ = update(&mut app, Message::CloseReactionPicker);
         assert!(app.reaction_picker.is_none());
+    }
+
+    #[test]
+    fn text_selection_overlay_is_read_only() {
+        use iced::widget::text_editor::Edit;
+        let mut app = App::default();
+        app.menu = Some(ContextTarget::Message { chat: 10, id: 7 });
+        let _ = update(
+            &mut app,
+            Message::OpenTextSelection {
+                chat: 10,
+                id: 7,
+                text: "hello world".into(),
+            },
+        );
+        assert!(app.menu.is_none());
+        let tokens = ThemeTokens::default();
+        let _ = text_selection_panel(&app, &tokens);
+
+        // Mutating edits are dropped; selection actions pass through.
+        let _ = update(
+            &mut app,
+            Message::TextSelectionAction(text_editor::Action::Edit(Edit::Insert('x'))),
+        );
+        let _ = update(
+            &mut app,
+            Message::TextSelectionAction(text_editor::Action::Edit(Edit::Backspace)),
+        );
+        let _ = update(
+            &mut app,
+            Message::TextSelectionAction(text_editor::Action::SelectAll),
+        );
+        let (_, _, content) = app.text_selection.as_ref().expect("overlay open");
+        assert_eq!(content.text(), "hello world");
+
+        let _ = update(&mut app, Message::CloseTextSelection);
+        assert!(app.text_selection.is_none());
     }
 
     #[test]
