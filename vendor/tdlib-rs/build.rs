@@ -20,6 +20,51 @@ use tdlib_rs_parser::tl::Definition;
 /// The version of the TDLib library.
 const TDLIB_VERSION: &str = "1.8.61";
 
+/// Replace the generated `from_value(response).unwrap()` calls with
+/// decode errors. Schema drift between the generated types and the
+/// tdjson binary (e.g. the 2026-12 `gift.background` incident) must
+/// surface as one request's `Err`, not a panic in the caller. The
+/// transform is intentionally line-based over the generator's stable
+/// two-line epilogue per function; zero replacements means the
+/// generator changed shape and the build fails loudly instead of
+/// silently losing the hardening.
+fn harden_generated_code(source: &str) -> String {
+    let mut out = String::with_capacity(source.len());
+    let mut current_fn = String::new();
+    let mut replacements = 0usize;
+    for line in source.lines() {
+        let trimmed = line.trim_start();
+        if let Some(rest) = trimmed.strip_prefix("pub async fn ") {
+            if let Some(name) = rest.split('(').next() {
+                current_fn = name.trim().to_owned();
+            }
+        }
+        if line.contains("return Err(serde_json::from_value(response).unwrap())") {
+            let indent = &line[..line.len() - trimmed.len()];
+            out.push_str(&format!(
+                "{indent}return Err(serde_json::from_value(response).unwrap_or_else(|error| crate::types::Error {{ code: -1, message: format!(\"decode failure in {current_fn} at line {{}} column {{}}\", error.line(), error.column()) }}))\n"
+            ));
+            replacements += 1;
+            continue;
+        }
+        if trimmed == "Ok(serde_json::from_value(response).unwrap())" {
+            let indent = &line[..line.len() - trimmed.len()];
+            out.push_str(&format!(
+                "{indent}serde_json::from_value(response).map_err(|error| crate::types::Error {{ code: -1, message: format!(\"decode failure in {current_fn} at line {{}} column {{}}\", error.line(), error.column()) }})\n"
+            ));
+            replacements += 1;
+            continue;
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    assert!(
+        replacements > 0,
+        "generated code changed shape: no from_value unwrap sites to harden"
+    );
+    out
+}
+
 /// Load the type language definitions from a certain file.
 /// Parse errors will be printed to `stderr`, and only the
 /// valid results will be returned.
@@ -194,41 +239,166 @@ fn generic_build() {
 }
 
 #[cfg(feature = "download-tdlib")]
+fn sha256_hex(data: &[u8]) -> String {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
+        0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
+        0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
+        0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
+        0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+        0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
+        0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
+        0xc67178f2,
+    ];
+    let mut h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+        0x5be0cd19,
+    ];
+    let bit_len = (data.len() as u64).wrapping_mul(8);
+    let mut padded = data.to_vec();
+    padded.push(0x80);
+    while padded.len() % 64 != 56 {
+        padded.push(0);
+    }
+    padded.extend_from_slice(&bit_len.to_be_bytes());
+    for chunk in padded.chunks_exact(64) {
+        let mut w = [0u32; 64];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([chunk[4 * i], chunk[4 * i + 1], chunk[4 * i + 2], chunk[4 * i + 3]]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1);
+        }
+        let (mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh) =
+            (h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7]);
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let temp1 = hh.wrapping_add(s1).wrapping_add(ch).wrapping_add(K[i]).wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let temp2 = s0.wrapping_add(maj);
+            hh = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(temp1);
+            d = c;
+            c = b;
+            b = a;
+            a = temp1.wrapping_add(temp2);
+        }
+        for (slot, value) in h.iter_mut().zip([a, b, c, d, e, f, g, hh]) {
+            *slot = slot.wrapping_add(value);
+        }
+    }
+    h.iter().map(|word| format!("{word:08x}")).collect()
+}
+
+#[cfg(feature = "download-tdlib")]
+fn parse_sha256_file(contents: &str, zip_name: &str) -> Option<String> {
+    contents.lines().find_map(|line| {
+        let mut fields = line.split_whitespace();
+        let hash = fields.next()?;
+        (fields.next() == Some(zip_name)).then(|| hash.to_ascii_lowercase())
+    })
+}
+
+#[cfg(feature = "download-tdlib")]
+fn expected_zip_sha256(zip_name: &str) -> String {
+    let manifest_dir = env::var("CARGO_MANIFEST_DIR").unwrap();
+    let path = Path::new(&manifest_dir).join("tdjson.sha256");
+    let contents = std::fs::read_to_string(&path).unwrap_or_else(|error| {
+        panic!(
+            "tdjson archive hash pin not readable at {}: {error}\n\
+             Pin the SHA-256 of tdlib-{TDLIB_VERSION}-<os>-<arch>.zip (computed from two\n\
+             independent downloads) as '<hash>  <zip file name>' in vendor/tdjson.sha256.",
+            path.display()
+        )
+    });
+    parse_sha256_file(&contents, zip_name).unwrap_or_else(|| {
+        panic!(
+            "no SHA-256 entry for {zip_name} in {}\n\
+             Add '<hash>  {zip_name}' computed from two independent downloads of the release archive.",
+            path.display()
+        )
+    })
+}
+
+#[cfg(feature = "download-tdlib")]
+fn td_cache_dir() -> std::path::PathBuf {
+    if let Ok(custom) = env::var("TG_RS_TD_CACHE") {
+        return std::path::PathBuf::from(custom);
+    }
+    if let Ok(local) = env::var("LOCALAPPDATA") {
+        return std::path::PathBuf::from(local).join("tg-rs").join("td-cache");
+    }
+    if let Ok(xdg) = env::var("XDG_CACHE_HOME") {
+        return std::path::PathBuf::from(xdg).join("tg-rs").join("td-cache");
+    }
+    let home = env::var("HOME").unwrap_or_else(|_| ".".to_owned());
+    std::path::PathBuf::from(home).join(".cache").join("tg-rs").join("td-cache")
+}
+
+#[cfg(feature = "download-tdlib")]
 fn download_tdlib() {
     let base_url = "https://github.com/FedericoBruzzone/tdlib-rs/releases/download";
+    let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap();
+    let target_arch = std::env::var("CARGO_CFG_TARGET_ARCH").unwrap();
+    let zip_name = format!("tdlib-{TDLIB_VERSION}-{target_os}-{target_arch}.zip");
     let url = format!(
-        "{}/v{}/tdlib-{}-{}-{}.zip",
+        "{}/v{}/{zip_name}",
         base_url,
         env!("CARGO_PKG_VERSION"),
-        TDLIB_VERSION,
-        std::env::var("CARGO_CFG_TARGET_OS").unwrap(),
-        std::env::var("CARGO_CFG_TARGET_ARCH").unwrap(),
     );
 
     let out_dir = env::var("OUT_DIR").unwrap();
     let tdlib_dir = format!("{}/tdlib", &out_dir);
     let zip_path = format!("{}.zip", &tdlib_dir);
 
-    // Download a prebuilt tdlib archive using a blocking HTTP client.
-    let response = ureq::get(&url).call();
-
-    let mut response = match response {
-        Ok(response) => response,
-        Err(err) => {
-            panic!(
-                "[{}] Failed to download file: {}\n{}\n{}",
-                "Your OS or architecture may be unsupported.",
-                "Please try using the `pkg-config` or `local-tdlib` features.",
-                err,
-                &url
-            )
+    // Verify against the pinned hash, reusing the per-user cache when it
+    // matches so offline rebuilds work. Verification failure is fatal:
+    // a substituted archive must never reach the linker silently.
+    let expected = expected_zip_sha256(&zip_name);
+    let cache_zip = td_cache_dir().join(&zip_name);
+    let cache_ok = cache_zip.exists()
+        && std::fs::read(&cache_zip)
+            .map(|data| sha256_hex(&data) == expected)
+            .unwrap_or(false);
+    if !cache_ok {
+        if cache_zip.exists() {
+            eprintln!("warning: cached tdjson archive failed SHA-256 verification; re-downloading");
+            let _ = std::fs::remove_file(&cache_zip);
         }
-    };
-
-    // Create a file to write to
-    let mut dest = File::create(&zip_path).unwrap();
-    let mut response_reader = response.body_mut().as_reader();
-    std::io::copy(&mut response_reader, &mut dest).unwrap();
+        if let Some(parent) = cache_zip.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        let mut response = match ureq::get(&url).call() {
+            Ok(response) => response,
+            Err(err) => {
+                panic!(
+                    "[{}] Failed to download file: {}\n{}\n{}",
+                    "Your OS or architecture may be unsupported.",
+                    "Please try using the `pkg-config` or `local-tdlib` features.",
+                    err,
+                    &url
+                )
+            }
+        };
+        let mut dest = File::create(&cache_zip).unwrap();
+        let mut response_reader = response.body_mut().as_reader();
+        std::io::copy(&mut response_reader, &mut dest).unwrap();
+        drop(dest);
+        let actual = sha256_hex(&std::fs::read(&cache_zip).unwrap());
+        assert!(
+            actual == expected,
+            "downloaded tdjson archive SHA-256 mismatch for {zip_name}: got {actual}, expected {expected}"
+        );
+    }
+    std::fs::copy(&cache_zip, &zip_path).unwrap();
 
     let mut archive = zip::ZipArchive::new(File::open(&zip_path).unwrap()).unwrap();
 
@@ -316,6 +486,72 @@ fn main() -> std::io::Result<()> {
     generate_rust_code(&mut file, &definitions, cfg!(feature = "bots-only-api"))?;
 
     file.flush()?;
+    drop(file);
+
+    // Local patch (TDRS-2): decode failures become typed errors.
+    let generated_path = Path::new(&out_dir).join("generated.rs");
+    let source = std::fs::read_to_string(&generated_path)?;
+    std::fs::write(&generated_path, harden_generated_code(&source))?;
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{harden_generated_code, parse_sha256_file, sha256_hex};
+
+    #[test]
+    fn sha256_matches_known_vectors() {
+        assert_eq!(
+            sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert_eq!(
+            sha256_hex(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+    }
+
+    #[test]
+    fn sha256_file_parsing_finds_the_zip_entry() {
+        let contents = "\
+            AAAA  tdlib-1.8.61-linux-x86_64.zip\n\
+            BBBB  tdlib-1.8.61-windows-x86_64.zip\n";
+        assert_eq!(
+            parse_sha256_file(contents, "tdlib-1.8.61-windows-x86_64.zip"),
+            Some("bbbb".to_owned())
+        );
+        assert_eq!(parse_sha256_file(contents, "tdlib-1.8.61-macos.zip"), None);
+    }
+
+    const SAMPLE: &str = "\
+    pub async fn get_chat(chat_id: i64, client_id: i32) -> Result<crate::enums::Chat, crate::types::Error> {
+        let request = json!({\"@type\": \"getChat\", \"chat_id\": chat_id});
+        let response = send_request(client_id, request).await;
+        if response[\"@type\"] == \"error\" {
+            return Err(serde_json::from_value(response).unwrap())
+        }
+        Ok(serde_json::from_value(response).unwrap())
+    }
+";
+
+    #[test]
+    fn generated_unwraps_become_decode_errors_with_the_function_name() {
+        let hardened = harden_generated_code(SAMPLE);
+        assert!(hardened.contains("decode failure in get_chat"), "{hardened}");
+        assert!(!hardened.contains("from_value(response).unwrap()"), "{hardened}");
+        assert!(hardened.contains(".map_err(|error|"), "{hardened}");
+        assert!(hardened.contains("unwrap_or_else(|error|"), "{hardened}");
+        // The message must never interpolate the serde error's Display
+        // (it can quote the offending payload value): position only.
+        assert!(hardened.contains("error.line()"), "{hardened}");
+        assert!(hardened.contains("error.column()"), "{hardened}");
+        assert!(!hardened.contains("{error}"), "{hardened}");
+    }
+
+    #[test]
+    #[should_panic(expected = "generated code changed shape")]
+    fn missing_unwrap_sites_fail_the_build() {
+        harden_generated_code("pub async fn f() {}\n");
+    }
 }

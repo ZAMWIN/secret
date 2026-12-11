@@ -22,16 +22,29 @@ const UPDATE_BUFFER: usize = 256;
 /// `td_receive` is global and blocking, so exactly one thread drains it and
 /// every client filters the stream by its own client id. Starting a second
 /// client (for example after a reconnect) cannot steal another's updates.
+/// Run `run` and report whether it panicked. The forwarding thread is
+/// unsupervised by design (it must outlive clients); a panic there must
+/// at least close the broadcast so subscribers see `Closed` instead of
+/// a silently frozen stream.
+fn panic_guard<F: FnOnce()>(run: F) -> bool {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).is_err()
+}
+
 fn updates() -> &'static broadcast::Sender<(Update, i32)> {
     static UPDATES: OnceLock<broadcast::Sender<(Update, i32)>> = OnceLock::new();
     UPDATES.get_or_init(|| {
         let (sender, _) = broadcast::channel(UPDATE_BUFFER);
         let forward = sender.clone();
-        std::thread::spawn(move || loop {
-            let Some((update, client)) = tdlib_rs::receive() else {
-                continue;
-            };
-            let _ = forward.send((update, client));
+        std::thread::spawn(move || {
+            let panicked = panic_guard(move || loop {
+                let Some((update, client)) = tdlib_rs::receive() else {
+                    continue;
+                };
+                let _ = forward.send((update, client));
+            });
+            if panicked {
+                tracing::error!("TDLib update forwarding thread died; update stream closed");
+            }
         });
         sender
     })
@@ -157,7 +170,53 @@ fn td_error(error: tdlib_rs::types::Error) -> anyhow::Error {
     })
 }
 
+/// The tdjson version this build's generated schema is pinned to
+/// (mirrors `TDLIB_VERSION` in vendor/tdlib-rs/build.rs).
+pub const PINNED_TDLIB_VERSION: &str = "1.8.61";
+
+fn version_blocked(expected: &str, actual: &str, allow_override: bool) -> bool {
+    expected != actual && !allow_override
+}
+
+fn version_override_allowed() -> bool {
+    std::env::var("TG_RS_ALLOW_TD_VERSION_MISMATCH")
+        .ok()
+        .as_deref()
+        == Some("1")
+}
+
 impl TdClient {
+    /// Compare the runtime tdjson version with the pinned schema
+    /// version. A mismatch almost always means a foreign DLL and would
+    /// otherwise surface later as decode panics; refuse to start
+    /// unless `TG_RS_ALLOW_TD_VERSION_MISMATCH=1` is set.
+    pub async fn check_version(&self) -> anyhow::Result<()> {
+        let value = call(tdlib_rs::functions::get_option(
+            "version".to_owned(),
+            self.id,
+        ))
+        .await?;
+        let actual = match value {
+            tdlib_rs::enums::OptionValue::String(text) => text.value,
+            _ => anyhow::bail!("TDLib version option has an unexpected shape"),
+        };
+        if version_blocked(PINNED_TDLIB_VERSION, &actual, version_override_allowed()) {
+            anyhow::bail!(
+                "TDLib version mismatch: runtime reports {actual}, this build pins \
+                 {PINNED_TDLIB_VERSION}; refusing to continue \
+                 (set TG_RS_ALLOW_TD_VERSION_MISMATCH=1 to override)"
+            );
+        }
+        if actual != PINNED_TDLIB_VERSION {
+            tracing::warn!(
+                expected = PINNED_TDLIB_VERSION,
+                actual = %actual,
+                "TDLib version mismatch tolerated by TG_RS_ALLOW_TD_VERSION_MISMATCH"
+            );
+        }
+        Ok(())
+    }
+
     /// Create a TDLib client and join the update fan-out.
     pub fn new() -> Self {
         Self {
@@ -297,6 +356,19 @@ impl Default for TdClient {
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
+
+    #[test]
+    fn panic_guard_reports_panics_without_propagating() {
+        assert!(!super::panic_guard(|| {}));
+        assert!(super::panic_guard(|| panic!("boom")));
+    }
+
+    #[test]
+    fn version_mismatch_blocks_unless_overridden() {
+        assert!(super::version_blocked("1.8.61", "1.8.0", false));
+        assert!(!super::version_blocked("1.8.61", "1.8.0", true));
+        assert!(!super::version_blocked("1.8.61", "1.8.61", false));
+    }
 
     #[test]
     fn a_gift_without_background_deserializes() {

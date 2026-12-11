@@ -23,6 +23,7 @@ pub struct TdSession {
     proxy_applied: bool,
     requested: bool,
     pending: Option<tokio::sync::oneshot::Receiver<anyhow::Result<()>>>,
+    version_checked: bool,
 }
 
 impl TdSession {
@@ -52,6 +53,7 @@ impl TdSession {
             proxy_applied: false,
             requested: false,
             pending: None,
+            version_checked: false,
         }
     }
 
@@ -105,6 +107,10 @@ impl TdSession {
     ///
     /// Returns an error when the update stream closes or TDLib rejects a call.
     pub async fn next_step(&mut self) -> anyhow::Result<AuthStep> {
+        if !self.version_checked {
+            self.version_checked = true;
+            self.client.check_version().await?;
+        }
         // A current-state response synthesized into the loop below. On a
         // fresh client the state also arrives as an update, but on a reused
         // shared client (reconnect / proxy toggle) the state is unchanged

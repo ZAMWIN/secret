@@ -208,6 +208,9 @@ impl LiveBridge {
             while let Ok(update) = updates.recv().await {
                 bridge.handle(update, &client).await;
             }
+            // Stream closed (forwarding thread died or client dropped):
+            // surface it instead of freezing silently in "online".
+            bridge.emit(LiveEvent::Disconnected("update stream ended".into()));
         });
     }
 

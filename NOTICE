@@ -39,12 +39,20 @@ Vendored dependency: tdlib-rs
   crates.io package does (see vendor/README.md). tdjson itself is
   Telegram's TDLib JSON interface library; its own licensing is
   upstream's, not restated here.
-- Local patches (2, detailed in vendor/README.md):
+- Local patches (detailed in vendor/README.md):
   1. tl/api.tl: the gift.background field is removed from the Gift
      constructor (tdjson 1.8.61 omits it; the generated struct
      previously panicked in get_chat).
   2. build.rs: cargo:rerun-if-changed=tl/api.tl so schema edits
      regenerate types.
+  3. Runtime hardening (2026-12-11, TDRS-2): malformed tdjson lines
+     are skipped instead of panicking; generated decode unwraps become
+     typed decode errors; the tdjson archive is SHA-256-pinned
+     (vendor/tdjson.sha256) and cached per user; the runtime version
+     is checked against the pinned schema at sign-in.
+- DLL placement (unchanged upstream behaviour, reported not fixed):
+  on Windows the build still copies tdjson.dll and friends into
+  ~/.cargo/bin; release packaging should ship them beside the exe.
 - Rebase procedure: vendor/README.md.
 
 GPLv3 note: tdlib-rs is used as a library dependency of this
