@@ -79,6 +79,11 @@ pub fn is_ignored_error(error: &anyhow::Error) -> bool {
     tg_core::tg::errors::is_ignored(error) || td_core::is_ignored(error)
 }
 
+/// Error text safe for the UI: absolute filesystem paths redacted (A08).
+fn sanitized(error: &anyhow::Error) -> String {
+    tg_core::tg::errors::sanitize_error_text(&format!("{error}"))
+}
+
 impl<C: TgClient> Worker<C> {
     /// Build a worker with its action inbox, live event stream and delta outbox.
     pub fn new(
@@ -373,7 +378,7 @@ impl<C: TgClient> Worker<C> {
                     self.apply(Delta::FullPhotoFailed {
                         chat_id: chat,
                         message_id,
-                        error: error.to_string(),
+                        error: sanitized(&error),
                     });
                 }
             }
@@ -492,7 +497,7 @@ impl<C: TgClient> Worker<C> {
         if is_ignored_error(error) {
             return;
         }
-        self.apply(Delta::Toast(format!("{action}: {error}")));
+        self.apply(Delta::Toast(format!("{action}: {}", sanitized(error))));
     }
 
     /// Publish a connection/status failure unless it should stay silent.
@@ -500,7 +505,7 @@ impl<C: TgClient> Worker<C> {
         if is_ignored_error(error) {
             return;
         }
-        self.apply(Delta::Status(Status::Error(error.to_string())));
+        self.apply(Delta::Status(Status::Error(sanitized(error))));
     }
 
     async fn login_step(&mut self, result: anyhow::Result<LoginStep>) {
@@ -508,7 +513,9 @@ impl<C: TgClient> Worker<C> {
             Ok(LoginStep::LoggedIn) => self.bootstrap().await,
             Ok(step) => self.apply(Delta::Login(step)),
             Err(error) if is_ignored_error(&error) => {}
-            Err(error) => self.apply(Delta::LoginError(format!("{error:#}"))),
+            Err(error) => self.apply(Delta::LoginError(tg_core::tg::errors::sanitize_error_text(
+                &format!("{error:#}"),
+            ))),
         }
     }
 
@@ -523,7 +530,10 @@ impl<C: TgClient> Worker<C> {
                     // 406 stays silent, but the retryable failed screen remains.
                     self.apply(Delta::Login(LoginStep::Failed(String::new())));
                 } else {
-                    let reason = format!("Load dialogs: {error:#}");
+                    let reason = format!(
+                        "Load dialogs: {}",
+                        tg_core::tg::errors::sanitize_error_text(&format!("{error:#}"))
+                    );
                     self.apply(Delta::Status(Status::Error(reason.clone())));
                     self.apply(Delta::Login(LoginStep::Failed(reason)));
                 }
@@ -2698,6 +2708,30 @@ mod tests {
         assert!(!seen
             .iter()
             .any(|delta| matches!(delta, Delta::LoginError(_) | Delta::Toast(_))));
+    }
+
+    #[tokio::test]
+    async fn reported_errors_redact_absolute_paths() {
+        let mock = MockTg::new();
+        let live = mock.subscribe();
+        let (_actions, action_rx) = mpsc::unbounded_channel();
+        let (delta_tx, mut deltas) = mpsc::unbounded_channel();
+        let mut worker = Worker::new(mock, live, action_rx, delta_tx);
+
+        worker.report_error(
+            "Send failed",
+            &anyhow::anyhow!(r"open C:\Users\zam\cache\file.png: denied"),
+        );
+
+        let mut toast = None;
+        while let Ok(delta) = deltas.try_recv() {
+            if let Delta::Toast(text) = delta {
+                toast = Some(text);
+            }
+        }
+        let toast = toast.expect("a toast was emitted");
+        assert!(toast.contains("<path>"), "{toast}");
+        assert!(!toast.contains("zam"), "{toast}");
     }
 
     #[tokio::test]
