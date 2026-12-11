@@ -330,21 +330,30 @@ impl LiveBridge {
     /// Re-fetch one chat row after a position/last-message update, so the
     /// sidebar gets the server order, pin state and preview in one upsert.
     async fn emit_chat_upsert(&self, chat_id: ChatId, client: &TdClient) {
-        if let Ok(tdlib_rs::enums::Chat::Chat(chat)) =
-            td_core::call(tdlib_rs::functions::get_chat(chat_id, client.id())).await
-        {
-            self.emit(LiveEvent::ChatUpsert(crate::td_real::map_chat(&chat)));
+        match td_core::call(tdlib_rs::functions::get_chat(chat_id, client.id())).await {
+            Ok(tdlib_rs::enums::Chat::Chat(chat)) => {
+                self.emit(LiveEvent::ChatUpsert(crate::td_real::map_chat(&chat)));
+            }
+            Err(error) => {
+                tracing::warn!(class = error_class(&error), "chat upsert fetch failed");
+            }
         }
     }
 
     /// Re-read one edited message and forward its new snapshot.
     async fn emit_edited(&self, chat_id: ChatId, message_id: MsgId, client: &TdClient) {
-        let Ok(tdlib_rs::enums::Message::Message(message)) = td_core::call(
-            tdlib_rs::functions::get_message(chat_id, message_id, client.id()),
-        )
+        let message = match td_core::call(tdlib_rs::functions::get_message(
+            chat_id,
+            message_id,
+            client.id(),
+        ))
         .await
-        else {
-            return;
+        {
+            Ok(tdlib_rs::enums::Message::Message(message)) => message,
+            Err(error) => {
+                tracing::warn!(class = error_class(&error), "edited message fetch failed");
+                return;
+            }
         };
         let message = named(map_message(&message), client, &self.sender_names).await;
         self.emit(LiveEvent::Edited(message));
@@ -423,6 +432,16 @@ impl LiveBridge {
     }
 }
 
+/// Coarse error class for logs from detached fetch tasks: the TDLib
+/// code when available, never the free-form message (which can carry
+/// paths or peer data).
+fn error_class(error: &anyhow::Error) -> String {
+    error
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<td_core::TdError>())
+        .map_or_else(|| "other".to_owned(), |td| format!("tdlib_{}", td.code))
+}
+
 /// Convert decoded pixels into the UI's shared RGBA snapshot.
 fn raster(pixels: tg_core::tg::pixels::Pixels) -> RasterImage {
     RasterImage {
@@ -484,6 +503,19 @@ async fn named(
 #[cfg(test)]
 mod tests {
     use super::{Download, Pending};
+
+    #[test]
+    fn error_classes_hide_free_text() {
+        let td = super::error_class(&anyhow::Error::new(td_core::TdError {
+            code: 400,
+            message: "secret path C:\\Users\\zam\\x".into(),
+        }));
+        assert_eq!(td, "tdlib_400");
+        assert!(!td.contains("secret"), "{td}");
+
+        let other = super::error_class(&anyhow::anyhow!("C:\\Users\\zam\\x"));
+        assert_eq!(other, "other");
+    }
 
     #[test]
     fn a_pending_ack_is_consumed_once() {

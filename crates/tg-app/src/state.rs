@@ -8,11 +8,18 @@ use std::sync::Arc;
 
 use crate::delta::{Delta, LoginStep, Profile, Settings, Status};
 use crate::model::{
-    AvatarTarget, Chat, ChatId, Folder, Message, MsgId, RasterImage, SearchHit, StickerRef,
+    AvatarTarget, Chat, ChatId, DeleteScope, Folder, Message, MsgId, RasterImage, SearchHit,
+    StickerRef,
 };
 
 /// Keep sender photos bounded while sharing one decoded image across messages.
 const SENDER_AVATAR_CAP: usize = 256;
+
+/// Deleted message ids remembered per chat so a delayed edit refetch (or
+/// a stale history page) cannot resurrect a deleted row. Bounded: the
+/// oldest entries fall out first (Telegram ids are never reused, so an
+/// evicted tombstone can only matter for very late arrivals).
+const TOMBSTONE_CAP: usize = 512;
 
 /// Maximum history rows kept per chat. Unsent rows are always retained.
 pub const HISTORY_CAP: usize = 500;
@@ -22,6 +29,8 @@ pub const HISTORY_CAP: usize = 500;
 pub struct State {
     pub chats: Vec<Chat>,
     pub messages: BTreeMap<ChatId, Vec<Message>>,
+    /// Recently deleted ids per chat; see [`TOMBSTONE_CAP`].
+    tombstones: HashMap<ChatId, VecDeque<MsgId>>,
     /// Bounded, shared sender photos used by visible group messages.
     ///
     /// Behind an `Arc` so a view clones one pointer instead of the whole map
@@ -69,6 +78,7 @@ impl Default for State {
             active_folder: 0,
             chats: Vec::new(),
             messages: BTreeMap::new(),
+            tombstones: HashMap::new(),
             sender_avatar_order: VecDeque::new(),
             sender_avatars: Arc::new(HashMap::new()),
             title_keys: HashMap::new(),
@@ -179,6 +189,9 @@ impl State {
                 messages,
                 prepend,
             } => {
+                let mut messages = messages;
+                messages
+                    .retain(|message| !(message.id > 0 && self.is_tombstoned(chat_id, message.id)));
                 let feed = self.messages.entry(chat_id).or_default();
                 if prepend {
                     // Keep the existing copy when a page overlaps an edit/live update.
@@ -198,6 +211,9 @@ impl State {
                 }
             }
             Delta::MessagesAppend { chat_id, messages } => {
+                let mut messages = messages;
+                messages
+                    .retain(|message| !(message.id > 0 && self.is_tombstoned(chat_id, message.id)));
                 let feed = self.messages.entry(chat_id).or_default();
                 feed.extend(messages);
                 feed.sort_by_key(message_order);
@@ -207,14 +223,15 @@ impl State {
             }
             Delta::PageLoadFailed { .. } => {}
             Delta::MessageUpsert(message) => {
+                let tombstoned = message.id > 0 && self.is_tombstoned(message.chat_id, message.id);
                 let feed = self.messages.entry(message.chat_id).or_default();
                 // One send arrives through several copies: the optimistic
                 // row, the server's NewMessage (no random id) and the ack
                 // (random id, server id), plus the direct send response
                 // carrying a *local* id. Merge by random id so every order
                 // converges to a single row instead of duplicating.
-                let mut merged = false;
-                if message.random_id != 0 {
+                let mut merged = tombstoned;
+                if !tombstoned && message.random_id != 0 {
                     if message.id > 0 {
                         let server_id = message.id;
                         let random_id = message.random_id;
@@ -257,6 +274,7 @@ impl State {
                 trim_history(feed, true, self.history_cap);
             }
             Delta::MessagesRemoved { scope, ids } => {
+                self.record_tombstones(scope, &ids);
                 for (&chat, feed) in &mut self.messages {
                     if scope.matches(chat) {
                         feed.retain(|message| !ids.contains(&message.id));
@@ -458,6 +476,42 @@ impl State {
             chats.sort_by(|a, b| b.order.cmp(&a.order).then_with(|| b.id.cmp(&a.id)));
         } else {
             chats.sort_by(|a, b| b.pinned.cmp(&a.pinned).then_with(|| b.date.cmp(&a.date)));
+        }
+    }
+
+    /// Whether this message id was deleted in this chat (see
+    /// [`TOMBSTONE_CAP`]); stale copies of it must not re-enter the feed.
+    fn is_tombstoned(&self, chat: ChatId, id: MsgId) -> bool {
+        self.tombstones
+            .get(&chat)
+            .is_some_and(|queue| queue.contains(&id))
+    }
+
+    /// Remember freshly deleted ids for every chat in the delete scope.
+    fn record_tombstones(&mut self, scope: DeleteScope, ids: &[MsgId]) {
+        let mut chats: Vec<ChatId> = self.chats.iter().map(|chat| chat.id).collect();
+        for id in self.messages.keys() {
+            if !chats.contains(id) {
+                chats.push(*id);
+            }
+        }
+        // A chat-scoped delete tombstones even if the dialog row has not
+        // been loaded yet; the feed guard must not depend on list state.
+        if let DeleteScope::Chat(id) = scope {
+            if !chats.contains(&id) {
+                chats.push(id);
+            }
+        }
+        for chat in chats.into_iter().filter(|chat| scope.matches(*chat)) {
+            let queue = self.tombstones.entry(chat).or_default();
+            for &id in ids {
+                if id > 0 && !queue.contains(&id) {
+                    queue.push_back(id);
+                }
+            }
+            while queue.len() > TOMBSTONE_CAP {
+                queue.pop_front();
+            }
         }
     }
 
@@ -675,6 +729,55 @@ mod tests {
         state.apply(Delta::MessageUpsert(direct));
         let feed = &state.messages[&10];
         assert_eq!(feed.len(), 1, "direct copy merged by random id: {feed:?}");
+    }
+
+    #[test]
+    fn a_late_edited_refetch_does_not_resurrect_a_deleted_message() {
+        // Edit -> delayed refetch -> delete -> late Edited upsert: the
+        // tombstone from the delete must swallow the stale copy.
+        let mut state = State::new();
+        state.apply(Delta::MessageUpsert(message(5, 10, 0)));
+        state.apply(Delta::MessagesRemoved {
+            scope: DeleteScope::Chat(10),
+            ids: vec![5],
+        });
+        assert!(state.messages[&10].is_empty());
+
+        let mut late_edit = message(5, 10, 0);
+        late_edit.text = "edited meanwhile".into();
+        state.apply(Delta::MessageUpsert(late_edit));
+        assert!(
+            state.messages[&10].is_empty(),
+            "tombstoned message must not come back: {:?}",
+            state.messages[&10]
+        );
+
+        // A fresh history page carrying the same id is filtered too.
+        state.apply(Delta::Messages {
+            chat_id: 10,
+            messages: vec![message(5, 10, 0), message(6, 10, 0)],
+            prepend: false,
+        });
+        let ids: Vec<_> = state.messages[&10].iter().map(|row| row.id).collect();
+        assert_eq!(ids, vec![6]);
+    }
+
+    #[test]
+    fn tombstones_are_bounded_per_chat() {
+        let mut state = State::new();
+        state.apply(Delta::MessagesRemoved {
+            scope: DeleteScope::Chat(10),
+            ids: (1..=600).collect(),
+        });
+
+        // Newest deletions are still tombstoned.
+        state.apply(Delta::MessageUpsert(message(600, 10, 0)));
+        assert!(state.messages[&10].is_empty());
+
+        // The oldest fell out of the bounded set and may reappear.
+        state.apply(Delta::MessageUpsert(message(1, 10, 0)));
+        assert_eq!(state.messages[&10].len(), 1);
+        assert_eq!(state.messages[&10][0].id, 1);
     }
 
     #[test]
