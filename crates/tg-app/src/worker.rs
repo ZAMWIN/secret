@@ -212,6 +212,9 @@ impl<C: TgClient> Worker<C> {
             } => {
                 self.send_to(chat, text, reply_to);
             }
+            UserAction::SendSticker { chat, sticker } => {
+                self.send_sticker_to(chat, sticker);
+            }
             UserAction::Edit { chat, id, text } => {
                 // A confirmed edit is must-reach: it targets the chat captured
                 // in the action, not whatever is selected now. It is dropped
@@ -515,6 +518,9 @@ impl<C: TgClient> Worker<C> {
         if let Ok(folders) = self.client.folders().await {
             self.apply(Delta::Folders(folders));
         }
+        if let Ok(stickers) = self.client.stickers().await {
+            self.apply(Delta::Stickers(stickers));
+        }
         let first = self.state.chats.first().map(|chat| chat.id);
         if let Some(id) = first {
             self.select_chat_with_timing(id, bootstrap_started).await;
@@ -784,6 +790,43 @@ impl<C: TgClient> Worker<C> {
         self.deliver(message);
     }
 
+    /// Optimistic sticker send: a media row with no caption, acked by the
+    /// same background path as text. The picker closes on send.
+    fn send_sticker_to(&mut self, chat_id: i64, sticker: crate::model::StickerRef) {
+        let random_id = rand::thread_rng().gen_range(1..i64::MAX);
+        let message = Message {
+            id: -random_id,
+            chat_id,
+            sender_id: 1,
+            sender_name: "Me".into(),
+            sender_color: 0x5288c1,
+            text: String::new(),
+            rich_text: None,
+            date: now(),
+            outgoing: true,
+            state: SendState::Sending,
+            reply: None,
+            media: Some(crate::model::MediaKind::Sticker),
+            media_duration: 0,
+            media_dimensions: Some((sticker.width.max(1), sticker.height.max(1))),
+            media_path: None,
+            edited: false,
+            reactions: Vec::new(),
+            views: 0,
+            random_id,
+        };
+        self.apply(Delta::MessageUpsert(message.clone()));
+        if self.state.emoji_open {
+            self.apply(Delta::EmojiToggle);
+        }
+        let client = Arc::clone(&self.client);
+        let out = self.sends_tx.clone();
+        tokio::spawn(async move {
+            let result = client.send_sticker(message.clone(), sticker).await;
+            let _ = out.send(SendOutcome { message, result });
+        });
+    }
+
     /// Publish the optimistic row and send in the background.
     fn deliver(&mut self, message: Message) {
         self.apply(Delta::MessageUpsert(message.clone()));
@@ -1003,7 +1046,13 @@ impl<C: TgClient> Worker<C> {
                     self.request_media(chat, vec![message.id]).await;
                 }
                 if let Some(mut found) = self.state.chats.iter().find(|c| c.id == chat).cloned() {
-                    found.preview = Preview::Text(message.text);
+                    found.preview = match message.media {
+                        Some(kind) => Preview::Media {
+                            kind,
+                            caption: message.text.clone(),
+                        },
+                        None => Preview::Text(message.text.clone()),
+                    };
                     found.date = message.date;
                     if self.state.selected != Some(chat) && !message.outgoing {
                         found.unread = found.unread.saturating_add(1);
@@ -2008,6 +2057,41 @@ mod tests {
         worker.finish_read(outcome);
 
         assert_eq!(unread_of(&worker, 11), Some(0));
+    }
+
+    #[tokio::test]
+    async fn sending_a_sticker_shows_an_optimistic_row_then_acks() {
+        let mock = MockTg::new();
+        let live = mock.subscribe();
+        let (_actions, action_rx) = mpsc::unbounded_channel();
+        let (delta_tx, _deltas) = mpsc::unbounded_channel();
+        let mut worker = Worker::new(mock, live, action_rx, delta_tx);
+        worker.state.apply(Delta::Selected(Some(10)));
+        worker.state.apply(Delta::EmojiToggle);
+        assert!(worker.state.emoji_open);
+
+        worker
+            .handle(UserAction::SendSticker {
+                chat: 10,
+                sticker: crate::model::StickerRef {
+                    emoji: "🐱".into(),
+                    remote_id: "remote-cat".into(),
+                    width: 512,
+                    height: 512,
+                },
+            })
+            .await;
+
+        let row = &worker.state.messages[&10][0];
+        assert_eq!(row.media, Some(crate::model::MediaKind::Sticker));
+        assert_eq!(row.state, SendState::Sending);
+        assert!(!worker.state.emoji_open, "the picker closes after sending");
+
+        let outcome = worker.sends.recv().await.expect("send outcome");
+        worker.finish_send(outcome);
+        let row = &worker.state.messages[&10][0];
+        assert!(row.id > 0);
+        assert_eq!(row.state, SendState::Sent);
     }
 
     #[tokio::test]

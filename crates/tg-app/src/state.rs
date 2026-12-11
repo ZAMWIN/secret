@@ -7,7 +7,9 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::Arc;
 
 use crate::delta::{Delta, LoginStep, Profile, Settings, Status};
-use crate::model::{AvatarTarget, Chat, ChatId, Folder, Message, MsgId, RasterImage, SearchHit};
+use crate::model::{
+    AvatarTarget, Chat, ChatId, Folder, Message, MsgId, RasterImage, SearchHit, StickerRef,
+};
 
 /// Keep sender photos bounded while sharing one decoded image across messages.
 const SENDER_AVATAR_CAP: usize = 256;
@@ -34,6 +36,8 @@ pub struct State {
     pub folders: Vec<Folder>,
     pub active_folder: i64,
     pub search: Vec<SearchHit>,
+    /// Sendable stickers shown by the composer picker.
+    pub stickers: Vec<StickerRef>,
     pub query: String,
     /// Epoch of the current query, assigned by the shell on each change.
     search_epoch: u64,
@@ -72,6 +76,7 @@ impl Default for State {
             selected: None,
             folders: Vec::new(),
             search: Vec::new(),
+            stickers: Vec::new(),
             query: String::new(),
             search_epoch: 0,
             selection_epoch: 0,
@@ -302,6 +307,7 @@ impl State {
                 // Results for the previous query must not appear under the new one.
                 self.search.clear();
             }
+            Delta::Stickers(stickers) => self.stickers = stickers,
             Delta::Draft(draft) => self.draft = draft,
             Delta::Reply(id) => self.reply_to = id,
             Delta::Editing(id) => self.editing = id,
@@ -759,6 +765,21 @@ mod tests {
             selection_epoch: 0,
         });
         assert!(state.search.is_empty());
+    }
+
+    #[test]
+    fn a_stickers_delta_replaces_the_picker_contents() {
+        let mut state = State::new();
+        let sticker = crate::model::StickerRef {
+            emoji: "🐱".into(),
+            remote_id: "remote-cat".into(),
+            width: 512,
+            height: 512,
+        };
+        state.apply(Delta::Stickers(vec![sticker.clone()]));
+        assert_eq!(state.stickers, vec![sticker]);
+        state.apply(Delta::Stickers(Vec::new()));
+        assert!(state.stickers.is_empty());
     }
 
     #[test]

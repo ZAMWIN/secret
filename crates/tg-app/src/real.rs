@@ -914,6 +914,20 @@ impl TgClient for RealTg {
         tg_core::tg::actions::edit_message(&self.client, &peer, i32::try_from(id)?, &text).await
     }
 
+    async fn stickers(&self) -> Result<Vec<crate::model::StickerRef>> {
+        // The frozen grammers path has no sticker catalogue; the picker
+        // simply stays empty there (TDLib is the development backend).
+        Ok(Vec::new())
+    }
+
+    async fn send_sticker(
+        &self,
+        _message: Message,
+        _sticker: crate::model::StickerRef,
+    ) -> Result<Acknowledgement> {
+        anyhow::bail!("sticker sending requires the TDLib backend")
+    }
+
     async fn send_file(&self, chat_id: ChatId, path: std::path::PathBuf) -> Result<Message> {
         self.guard_write()?;
         let peer = self.peer(chat_id).await?;

@@ -57,7 +57,7 @@ pub fn view<'a>(state: &'a State, min_height: u16) -> Element<'a, Message> {
         ));
     }
     if state.emoji_open {
-        top = top.push(emoji_panel(&tokens));
+        top = top.push(emoji_panel(state, &tokens));
     }
 
     let controls = row![
@@ -131,7 +131,7 @@ fn banner<'a>(
     .into()
 }
 
-fn emoji_panel<'a>(tokens: &ThemeTokens) -> Element<'a, Message> {
+fn emoji_panel<'a>(state: &'a State, tokens: &ThemeTokens) -> Element<'a, Message> {
     let mut panel = Column::new().spacing(4);
     for category in [
         Category::Smileys,
@@ -153,6 +153,26 @@ fn emoji_panel<'a>(tokens: &ThemeTokens) -> Element<'a, Message> {
             );
         }
         panel = panel.push(line);
+    }
+    if !state.stickers.is_empty() {
+        panel = panel.push(text("Stickers").size(11).color(tokens.muted));
+        for chunk in state.stickers.chunks(8) {
+            let mut line = row![];
+            for sticker in chunk {
+                let action = state.selected.map(|chat| {
+                    Message::Action(UserAction::SendSticker {
+                        chat,
+                        sticker: sticker.clone(),
+                    })
+                });
+                line = line.push(
+                    button(text(sticker.emoji.clone()).size(24))
+                        .on_press_maybe(action)
+                        .style(ThemeTokens::flat_button(tokens.header_bg, tokens.text)),
+                );
+            }
+            panel = panel.push(line);
+        }
     }
     container(panel)
         .padding(6)
@@ -205,6 +225,20 @@ mod tests {
         assert_eq!(composer_height("", 20), 36);
         assert_eq!(composer_height("", 90), 90);
         assert_eq!(composer_height("a\nb\nc\nd\ne\nf\ng\nh", 52), 160);
+    }
+
+    #[test]
+    fn composer_builds_with_stickers_in_the_open_panel() {
+        let mut state = State::new();
+        state.selected = Some(10);
+        state.emoji_open = true;
+        state.stickers = vec![tg_app::model::StickerRef {
+            emoji: "🐱".into(),
+            remote_id: "remote-cat".into(),
+            width: 512,
+            height: 512,
+        }];
+        let _ = view(&state, 52);
     }
 
     #[test]

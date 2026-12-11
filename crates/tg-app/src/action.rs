@@ -1,7 +1,7 @@
 //! Intent messages emitted by the Iced shell. The worker drains these before
 //! live protocol events, so a click is never starved by an update burst.
 
-use crate::model::{AvatarTarget, ChatId, Message, MsgId};
+use crate::model::{AvatarTarget, ChatId, Message, MsgId, StickerRef};
 use std::path::PathBuf;
 
 /// Everything the UI can ask the single writer to do.
@@ -16,6 +16,11 @@ pub enum UserAction {
         /// Monotonic token assigned by the shell on each keystroke so a
         /// late search result can be told apart from a fresh one.
         epoch: u64,
+    },
+    /// Send one sticker to the captured chat (must-reach).
+    SendSticker {
+        chat: ChatId,
+        sticker: StickerRef,
     },
     Send {
         chat: ChatId,

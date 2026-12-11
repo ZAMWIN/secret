@@ -11,7 +11,7 @@ use std::sync::Arc;
 use crate::delta::{LoginStep, Profile};
 use crate::model::{
     AvatarTarget, Chat, ChatId, DeleteScope, Folder, Message, MsgId, RasterImage, Reaction,
-    SearchHit,
+    SearchHit, StickerRef,
 };
 
 /// Result of accepting an optimistic send.
@@ -122,6 +122,14 @@ pub trait TgClient: Send + Sync + 'static {
     fn send(
         &self,
         message: Message,
+    ) -> impl Future<Output = anyhow::Result<Acknowledgement>> + Send;
+    /// Sendable stickers for the composer picker (may be empty).
+    fn stickers(&self) -> impl Future<Output = anyhow::Result<Vec<StickerRef>>> + Send;
+    /// Send one sticker as the optimistic `message` row.
+    fn send_sticker(
+        &self,
+        message: Message,
+        sticker: StickerRef,
     ) -> impl Future<Output = anyhow::Result<Acknowledgement>> + Send;
     fn edit(
         &self,

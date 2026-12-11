@@ -703,6 +703,54 @@ impl TgClient for TdTg {
         })
     }
 
+    async fn stickers(&self) -> Result<Vec<crate::model::StickerRef>> {
+        let response = td_core::call(tdlib_rs::functions::get_stickers(
+            tdlib_rs::enums::StickerType::Regular,
+            String::new(),
+            60,
+            0,
+            self.client.id(),
+        ))
+        .await?;
+        let tdlib_rs::enums::Stickers::Stickers(stickers) = response;
+        Ok(sticker_refs(&stickers.stickers))
+    }
+
+    async fn send_sticker(
+        &self,
+        message: Message,
+        sticker: crate::model::StickerRef,
+    ) -> Result<Acknowledgement> {
+        let random_id = message.random_id;
+        let content = tdlib_rs::enums::InputMessageContent::InputMessageSticker(
+            tdlib_rs::types::InputMessageSticker {
+                sticker: tdlib_rs::enums::InputFile::Remote(tdlib_rs::types::InputFileRemote {
+                    id: sticker.remote_id,
+                }),
+                thumbnail: None,
+                width: i32::try_from(sticker.width).unwrap_or(i32::MAX),
+                height: i32::try_from(sticker.height).unwrap_or(i32::MAX),
+                emoji: sticker.emoji,
+            },
+        );
+        let sent = tdlib_rs::functions::send_message(
+            message.chat_id,
+            None,
+            None,
+            None,
+            content,
+            self.client.id(),
+        )
+        .await
+        .map_err(td_error)?;
+        let tdlib_rs::enums::Message::Message(sent) = sent;
+        self.bridge.register_ack(sent.id, random_id).await;
+        Ok(Acknowledgement {
+            id: sent.id,
+            date: i64::from(sent.date),
+        })
+    }
+
     async fn edit(&self, chat_id: ChatId, id: MsgId, text: String) -> Result<()> {
         tdlib_rs::functions::edit_message_text(
             chat_id,
@@ -1396,6 +1444,27 @@ fn map_reply(reply: &tdlib_rs::enums::MessageReplyTo) -> Option<crate::model::Re
     }
 }
 
+/// Sendable sticker references, skipping entries TDLib cannot resolve
+/// remotely (no remote file id). Unknown dimensions fall back to 512.
+fn sticker_refs(stickers: &[tdlib_rs::types::Sticker]) -> Vec<crate::model::StickerRef> {
+    stickers
+        .iter()
+        .filter(|sticker| !sticker.sticker.remote.id.is_empty())
+        .map(|sticker| crate::model::StickerRef {
+            emoji: sticker.emoji.clone(),
+            remote_id: sticker.sticker.remote.id.clone(),
+            width: u32::try_from(sticker.width)
+                .ok()
+                .filter(|width| *width > 0)
+                .unwrap_or(512),
+            height: u32::try_from(sticker.height)
+                .ok()
+                .filter(|height| *height > 0)
+                .unwrap_or(512),
+        })
+        .collect()
+}
+
 /// Map TDLib reaction counters, skipping kinds the client cannot draw.
 pub(crate) fn map_reactions(reactions: &tdlib_rs::types::MessageReactions) -> Vec<Reaction> {
     reactions
@@ -1990,6 +2059,46 @@ mod tests {
         assert_eq!(super::preview_choice(&[720]), Some(0));
         assert_eq!(super::preview_choice(&[1280]), Some(0));
         assert_eq!(super::preview_choice(&[]), None);
+    }
+
+    #[test]
+    fn sticker_refs_skip_entries_without_a_remote_id() {
+        use tdlib_rs::types as t;
+
+        fn sticker(id: i64, remote: &str, emoji: &str) -> t::Sticker {
+            t::Sticker {
+                id,
+                set_id: 1,
+                width: 512,
+                height: 512,
+                emoji: emoji.into(),
+                format: tdlib_rs::enums::StickerFormat::Webp,
+                full_type: tdlib_rs::enums::StickerFullType::CustomEmoji(
+                    t::StickerFullTypeCustomEmoji {
+                        custom_emoji_id: id,
+                        needs_repainting: false,
+                    },
+                ),
+                thumbnail: None,
+                sticker: t::File {
+                    remote: t::RemoteFile {
+                        id: remote.into(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+            }
+        }
+
+        let refs = super::sticker_refs(&[
+            sticker(1, "remote-cat", "🐱"),
+            sticker(2, "", "🐶"),
+            sticker(3, "remote-dog", "🐶"),
+        ]);
+        assert_eq!(refs.len(), 2);
+        assert_eq!(refs[0].emoji, "🐱");
+        assert_eq!(refs[0].remote_id, "remote-cat");
+        assert_eq!((refs[1].width, refs[1].height), (512, 512));
     }
 
     #[test]

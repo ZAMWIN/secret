@@ -566,6 +566,48 @@ impl TgClient for MockTg {
         })
     }
 
+    async fn stickers(&self) -> anyhow::Result<Vec<crate::model::StickerRef>> {
+        Ok(["🐱", "🐶", "🦊", "🐼", "🦁", "🐸", "🦄", "🐙"]
+            .into_iter()
+            .map(|emoji| crate::model::StickerRef {
+                emoji: emoji.into(),
+                remote_id: format!("mock-sticker-{emoji}"),
+                width: 512,
+                height: 512,
+            })
+            .collect())
+    }
+
+    async fn send_sticker(
+        &self,
+        message: Message,
+        _sticker: crate::model::StickerRef,
+    ) -> anyhow::Result<Acknowledgement> {
+        let mut accepted = message;
+        {
+            let mut data = self.lock();
+            anyhow::ensure!(!data.flood, "FLOOD_WAIT_5");
+            accepted.id = data.next_id;
+            data.next_id = data.next_id.saturating_add(1);
+            accepted.state = SendState::Sent;
+            data.messages
+                .entry(accepted.chat_id)
+                .or_default()
+                .push(accepted.clone());
+        }
+        let id = accepted.id;
+        self.emit(LiveEvent::Acknowledged {
+            random_id: accepted.random_id,
+            id,
+            date: accepted.date,
+        });
+        self.emit(LiveEvent::NewMessage(accepted));
+        Ok(Acknowledgement {
+            id,
+            date: chrono::Utc::now().timestamp(),
+        })
+    }
+
     async fn send_file(
         &self,
         chat_id: ChatId,

@@ -342,6 +342,17 @@ pub struct Folder {
     pub exclude_archived: bool,
 }
 
+/// One sendable sticker from the picker's fixture/server list. The
+/// picker shows the emoji glyph; sending uses the remote file id, which
+/// TDLib resolves without the client holding the sticker bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StickerRef {
+    pub emoji: String,
+    pub remote_id: String,
+    pub width: u32,
+    pub height: u32,
+}
+
 /// One chat or message search result.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SearchHit {

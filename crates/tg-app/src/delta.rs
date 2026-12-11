@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use crate::model::{
     AvatarTarget, Chat, ChatId, DeleteScope, Folder, Message, MsgId, RasterImage, SearchHit,
+    StickerRef,
 };
 
 /// Status of the sign-in flow shown before the main window.
@@ -159,6 +160,8 @@ pub enum Delta {
     Status(Status),
     Loading(bool),
     EmojiToggle,
+    /// The sticker picker's current contents.
+    Stickers(Vec<StickerRef>),
     Toast(String),
 }
 
