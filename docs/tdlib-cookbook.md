@@ -6,6 +6,16 @@ build they live in `target/debug/build/tdlib-rs-*/out/generated.rs`
 (enums/types/functions). Check a name there before calling it; a name
 that does not compile does not exist.
 
+**Pinned-version rule:** verify every name against the generated types of
+the *vendored* `tdlib-rs` and `reference/td` **at the pinned tdjson
+1.8.61** — upstream `main` may differ (the `gift.background` schema-drift
+lesson: tdjson 1.8.61 omits a field the older schema required; the patch
+is in [vendor/README.md](../vendor/README.md)). Never copy a call shape
+from current upstream docs without checking it compiles against the pin.
+This table lists only calls actually present in the adapter (read-only
+extraction, 2026-12-12); extending it is part of the change that adds a
+call.
+
 ## Rules
 
 - Typed `tdlib_rs::functions::*` only. **Never** raw JSON strings or a
@@ -33,6 +43,8 @@ that does not compile does not exist.
 | `get_authorization_state` | Kicks the update stream; response deliberately discarded. |
 | `set_tdlib_parameters` | Applies DB/files dirs + api_id/api_hash (`TdClient::configure`). |
 | `add_proxy` | Registers proxy before first connection: SOCKS5 (`ProxyTypeSocks5`, local bridge) or MTProto (`ProxyTypeMtproto`, native, hex secret). Only after parameters. |
+| `disable_proxy` | Direct route: clears any proxy left on the shared client by a previous session, so Direct does not silently stay proxied. |
+| `get_option` | Reads `version` for the pinned-version gate (runtime tdjson version vs pinned 1.8.61; mismatch hard-fails unless `TG_RS_ALLOW_TD_VERSION_MISMATCH=1`). |
 | `set_authentication_phone_number` | Submit phone; answer raced in `next_step`, state arrives as update. |
 | `check_authentication_code` | Submit login code; same race. |
 | `check_authentication_password` | Submit 2FA password; same race. |
@@ -70,8 +82,8 @@ that does not compile does not exist.
 
 | Call | Purpose |
 | --- | --- |
-| `download_file` | Media preview, full photo, avatar. Register the pending download in the live bridge *before* requesting, so a fast completion update is not lost; priority 1, synchronous flag off here. |
-| `optimize_storage` | Backs `clear_cache` (TDLib owns file storage; the app's own bounds apply to decoded RAM). |
+| `download_file` | Media preview, full photo, avatar. Register the pending download in the live bridge *before* requesting, so a fast completion update is not lost; priority 1, synchronous flag off here. The worker `auto_download_media` gate decides *whether* to request; TDLib is never told about the preference. |
+| `optimize_storage` | Two uses: manual `clear_cache` (clear-to-(almost)-zero, `size=1`) and the periodic `storage_plan` run behind `TgClient::optimize_storage` (cap from `storage_limit`, TTL 14 d, immunity 3600 s, empty filters — TDLib defaults spare thumbnails/profile photos/stickers/wallpapers, so `files/` can exceed the cap; see [STORAGE.md](STORAGE.md)). |
 
 ## Update translation (`tg-app/src/td_live.rs`)
 

@@ -4,6 +4,36 @@ Telegram Desktop paths are relative to `reference/tdesktop/Telegram/SourceFiles/
 That checkout is read-only. See [detailed port notes](docs/PORTING-details.md) for
 behavioral comparisons and tests of the original ports.
 
+## License note (OWNER DECISION open)
+
+Ported tdesktop code is GPLv3 with the OpenSSL exception and **no
+“or later”**. This project's declared text is currently GPL-3.0-or-later.
+Whether that text should become GPL-3.0-only to match the ported code is
+an open **OWNER DECISION** (see [PROGRESS.md](docs/PROGRESS.md) and
+README.md); agents do not decide it. `LICENSE`/`NOTICE` are not edited by
+documentation passes.
+
+## TDLib stack (default backend; extracted read-only from the adapter)
+
+tg-rs is an independent client, not a fork: Rust owns UI/app/state, the
+protocol is TDLib (C++, `reference/td`, read-only) reached through the
+vendored `tdlib-rs` 1.4.0 + tdjson 1.8.61. The vendor row below plus
+[vendor/README.md](vendor/README.md) record provenance and the checksum
+pin; the `gift.background` patch exists because tdjson 1.8.61 omits the
+field while the generator emits struct-typed fields verbatim (schema
+drift — a newer tdjson sending the field is fine, serde ignores it).
+
+| tg-rs module | TDLib surface | Role |
+| --- | --- | --- |
+| `crates/td-core/src/lib.rs` | `tdjson` client lifecycle, `receive` fan-out, `set_tdlib_parameters`, `add_proxy`/`disable_proxy`, `get_option("version")` pinned-version gate, `log_out`, `call` panic containment | Transport + containment only; no mapping, no UI types |
+| `crates/td-core/src/session.rs` | `updateAuthorizationState` state machine; `set_log_verbosity_level(1)`, phone/code/password submits, `get_authorization_state` kick (response discarded) | Sign-in driver |
+| `crates/tg-app/src/td_real.rs` (`TdTg`) | `load_chats`/`get_chats`/`get_chat`, `get_chat_folder`, `get_chat_history`, `get_message`, `search_messages`/`search_chat_messages`, `send_message`/`edit_message_text`/`delete_messages`/`view_messages`/`send_chat_action`/`forward_messages`, `add_message_reaction`/`remove_message_reaction`, `toggle_chat_is_pinned`, `add_chat_to_list`, `open_chat`/`close_chat`, `download_file`, `optimize_storage` (clear-to-zero + `storage_plan` periodic), `get_stickers`, `get_user`/`get_user_full_info`, `set_chat_notification_settings` | Whole `TgClient` boundary (see [tdlib-cookbook.md](docs/tdlib-cookbook.md) for the per-call table) |
+| `crates/tg-app/src/td_live.rs` | `Update` variants → `LiveEvent` (new/edited/deleted, send succeeded/failed via ack registry + early-ack buffer, positions, reactions, interaction-info views, typing, presence, file completion) | Live bridge; detached fetches log by error class |
+| `crates/tg-app/src/td_markup.rs` | `FormattedText` entity ↔ app markup projection (UTF-16 offsets) — no `td_execute` in tdlib-rs | Markup conversion in Rust |
+
+`getMessageAvailableReactions` exists in the pinned schema but is **unused**
+(RX-4 open; chips toggle existing reactions, rollback covers rejections).
+
 | tg-rs module | Source | Port |
 | --- | --- | --- |
 | `crates/tg-core/src/utils/date_format.rs` | `ui/text/format_values.cpp` (`FormatDialogsDate`), `api/api_who_reacted.cpp` (`FormatReadDate`), `lang/lang_keys.cpp` (`langDayOfWeek`) | Date thresholds and weekday mapping (preserved from the Slint tree) |
@@ -14,7 +44,14 @@ behavioral comparisons and tests of the original ports.
 | `crates/layout-core/src/bubble.rs` | `docs/history/bakeoff/hy4flash.rs` (`bubble_width`) | Bubble cap/floor, padding and saturating arithmetic |
 | `vendor/tdlib-rs/` | crates.io `tdlib-rs 1.4.0` (checksum `22b81aaf77a285bb07e6e5f53d5309964af5a79d2e70fc3d03300a6ae1db4da7`) | Vendored copy with local patches (see [vendor/README.md](vendor/README.md) and root `NOTICE`); build downloads SHA-256-pinned tdjson 1.8.61 into a per-user cache |
 
-| Existing raw Telegram calls | Adapter | Purpose |
+| Existing raw Telegram calls (**frozen/legacy grammers path**) | Adapter | Purpose |
 | --- | --- | --- |
 | `messages.getDialogFilters` | `crates/tg-core/src/tg/client.rs` | Fetch server-defined folders |
 | `messages.sendMessage` | `crates/tg-core/src/tg/text_send.rs` | Pass a caller-provided `random_id` and read `UpdateMessageID`; the grammers convenience method generates its own nonce |
+
+The table above is the frozen escape hatch only (ADR 0010); new protocol
+work lands on the TDLib stack above, never here.
+
+| Area | Upstream tdesktop | tg-rs | Fidelity |
+| --- | --- | --- | --- |
+| Search | Dialog-list search (`dialogs/dialogs_search_*`) kept separate from in-chat compose search (`history/view/controls/history_view_compose_search.*`) | One merged Ctrl+F surface over TDLib `search_messages` + `search_chat_messages` with query/selection epochs | **Port fidelity unverified** — do not claim an exact port; settling this is open work (see BACKLOG.md §Unverified) |

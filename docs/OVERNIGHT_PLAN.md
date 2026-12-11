@@ -9,6 +9,12 @@ in PROGRESS and move on. No live account in automated checks (only
 
 Status key: [ ] todo, [x] done, [~] in progress.
 
+> **Superseded (2026-12-12 docs-polish-2):** this plan is historical.
+> Its completed slices are recorded in [PROGRESS.md](PROGRESS.md); open
+> work now lives in the owner-approved v0.1 finish list (FINISH-1) in
+> [ROADMAP.md](ROADMAP.md) / [BACKLOG.md](BACKLOG.md). Do not execute from
+> this file; statuses below are as-of their completion commits.
+
 ## Phase 0 — transport (done: fe24002, 14b6fdf)
 
 - [x] updateMessageSendSucceeded/Failed mapping with local->random ack
