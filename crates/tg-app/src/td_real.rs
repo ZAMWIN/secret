@@ -1291,6 +1291,7 @@ pub fn map_chat(chat: &TdChat) -> Chat {
             })
             .unwrap_or_default(),
         server_folders: folders.clone(),
+        has_photo: chat.photo.is_some(),
         folders,
     }
 }

@@ -368,6 +368,7 @@ fn chat(
         draft: String::new(),
         folders: if id == 12 { vec![0, 2] } else { vec![0] },
         server_folders: Vec::new(),
+        has_photo: true,
     }
 }
 

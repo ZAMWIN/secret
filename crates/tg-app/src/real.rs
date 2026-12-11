@@ -419,6 +419,7 @@ fn map_chat(info: DialogInfo) -> Chat {
         draft: String::new(),
         folders: vec![0],
         server_folders: Vec::new(),
+        has_photo: true,
     }
 }
 

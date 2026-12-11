@@ -1401,6 +1401,7 @@ mod tests {
             draft: String::new(),
             folders: vec![0],
             server_folders: Vec::new(),
+            has_photo: true,
         }]));
         worker.state.apply(Delta::Selected(Some(11)));
         worker
@@ -1459,6 +1460,7 @@ mod tests {
             draft: String::new(),
             folders: vec![0],
             server_folders: Vec::new(),
+            has_photo: true,
         };
         worker.state.apply(Delta::Chats(vec![row]));
         worker.state.apply(Delta::Selected(Some(10)));
@@ -2265,6 +2267,7 @@ mod tests {
             draft: String::new(),
             folders: vec![0],
             server_folders: Vec::new(),
+            has_photo: true,
         }]));
 
         worker

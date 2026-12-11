@@ -60,6 +60,7 @@ fn fixture_chat(id: i64) -> Chat {
         draft: String::new(),
         folders: vec![0],
         server_folders: Vec::new(),
+        has_photo: true,
     }
 }
 

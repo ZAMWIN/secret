@@ -521,7 +521,9 @@ impl State {
     /// yet", and the replacement image arrives via `AvatarReady`.
     fn place_chat(&mut self, mut chat: Chat) {
         if let Some(index) = self.chats.iter().position(|row| row.id == chat.id) {
-            if chat.avatar.is_none() {
+            // Keep the shown avatar while a photo exists but has not been
+            // decoded yet; a chat reported without a photo clears it.
+            if chat.avatar.is_none() && chat.has_photo {
                 chat.avatar = self.chats[index].avatar.clone();
             }
             self.chats.remove(index);
@@ -661,6 +663,7 @@ mod tests {
             draft: String::new(),
             folders: vec![0],
             server_folders: Vec::new(),
+            has_photo: true,
         }
     }
 
@@ -801,6 +804,25 @@ mod tests {
             "decoded avatar survives"
         );
         assert_eq!(state.chats[0].date, 20, "other fields still refresh");
+    }
+
+    #[test]
+    fn a_chat_without_a_photo_clears_the_shown_avatar() {
+        let mut state = State::new();
+        let image = Arc::new(RasterImage {
+            width: 1,
+            height: 1,
+            rgba: Arc::from(vec![9, 9, 9, 255]),
+        });
+        let mut row = chat(1, 10, false);
+        row.avatar = Some(image);
+        state.apply(Delta::Chats(vec![row]));
+
+        // has_photo=true (helper default) keeps it; false clears it.
+        let mut refreshed = chat(1, 20, false);
+        refreshed.has_photo = false;
+        state.apply(Delta::ChatUpsert(refreshed));
+        assert_eq!(state.chats[0].avatar, None);
     }
 
     #[test]

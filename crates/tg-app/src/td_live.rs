@@ -6,9 +6,10 @@
 //! [`LiveEvent`]s. Downloads become `MediaReady`, `FullPhotoReady` or
 //! `AvatarReady` once TDLib reports the file as locally complete.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use td_core::TdClient;
 use tdlib_rs::enums::{ConnectionState, Update};
@@ -33,12 +34,27 @@ pub enum Download {
 ///
 /// Shared between the client methods, which register a request, and the
 /// update loop, which consumes it when the file is complete.
+/// Bounded buffer for a send-success update that arrived before the
+/// `sendMessage` response registered its local id (cap + TTL, oldest
+/// evicted first).
+const EARLY_ACK_CAP: usize = 64;
+const EARLY_ACK_TTL: Duration = Duration::from_secs(10);
+
+/// One buffered early acknowledgement.
+struct EarlyAck {
+    old_id: i64,
+    new_id: i64,
+    date: i64,
+    at: Instant,
+}
+
 #[derive(Default)]
 pub struct Pending {
     files: HashMap<i32, Download>,
     /// TDLib local message id -> the worker's optimistic random id, so
     /// `updateMessageSendSucceeded/Failed` can acknowledge the right row.
     acks: HashMap<i64, i64>,
+    early_acks: VecDeque<EarlyAck>,
 }
 
 impl Pending {
@@ -52,9 +68,51 @@ impl Pending {
         self.files.remove(&file_id)
     }
 
+    fn prune_early_acks(&mut self, now: Instant) {
+        self.early_acks
+            .retain(|ack| now.duration_since(ack.at) < EARLY_ACK_TTL);
+    }
+
+    /// Buffer a send-success whose local id has not registered yet.
+    pub fn record_early_ack(&mut self, old_id: i64, new_id: i64, date: i64, now: Instant) {
+        self.prune_early_acks(now);
+        if let Some(existing) = self.early_acks.iter_mut().find(|ack| ack.old_id == old_id) {
+            existing.new_id = new_id;
+            existing.date = date;
+            existing.at = now;
+            return;
+        }
+        self.early_acks.push_back(EarlyAck {
+            old_id,
+            new_id,
+            date,
+            at: now,
+        });
+        while self.early_acks.len() > EARLY_ACK_CAP {
+            self.early_acks.pop_front();
+        }
+    }
+
     /// Remember which optimistic row a local TDLib message id belongs to.
-    pub fn register_ack(&mut self, local_id: i64, random_id: i64) {
+    /// Returns the buffered acknowledgement when the success update won
+    /// the race against this registration.
+    pub fn register_ack(
+        &mut self,
+        local_id: i64,
+        random_id: i64,
+        now: Instant,
+    ) -> Option<(i64, i64)> {
+        self.prune_early_acks(now);
+        if let Some(position) = self
+            .early_acks
+            .iter()
+            .position(|ack| ack.old_id == local_id)
+        {
+            let early = self.early_acks.remove(position)?;
+            return Some((early.new_id, early.date));
+        }
         self.acks.insert(local_id, random_id);
+        None
     }
 
     /// Remove and return the optimistic random id for a local message id.
@@ -113,7 +171,18 @@ impl LiveBridge {
     /// Map a TDLib local message id to the worker's optimistic random id,
     /// registered when the `sendMessage` response comes back.
     pub async fn register_ack(&self, local_id: i64, random_id: i64) {
-        self.pending.lock().await.register_ack(local_id, random_id);
+        let early = self
+            .pending
+            .lock()
+            .await
+            .register_ack(local_id, random_id, Instant::now());
+        if let Some((new_id, date)) = early {
+            self.emit(LiveEvent::Acknowledged {
+                random_id,
+                id: new_id,
+                date,
+            });
+        }
     }
 
     /// Chat folder summaries from the latest `updateChatFolders`.
@@ -251,12 +320,19 @@ impl LiveBridge {
                         id: update.message.id,
                         date: i64::from(update.message.date),
                     }),
-                    // The direct send response already produced the row;
-                    // an unregistered success would only duplicate it.
+                    // The sendMessage response may not have registered
+                    // its local id yet (different paths race); buffer the
+                    // ack briefly so registration can consume it.
                     None => {
+                        self.pending.lock().await.record_early_ack(
+                            update.old_message_id,
+                            update.message.id,
+                            i64::from(update.message.date),
+                            Instant::now(),
+                        );
                         tracing::debug!(
                             old_message_id = update.old_message_id,
-                            "send succeeded without a registered optimistic row"
+                            "send succeeded before its id registered; buffered"
                         );
                     }
                 }
@@ -520,7 +596,7 @@ mod tests {
     #[test]
     fn a_pending_ack_is_consumed_once() {
         let mut pending = Pending::default();
-        pending.register_ack(4242, 77);
+        pending.register_ack(4242, 77, std::time::Instant::now());
         assert_eq!(pending.take_ack(4242), Some(77));
         assert_eq!(pending.take_ack(4242), None);
         assert_eq!(pending.take_ack(1), None);
@@ -538,6 +614,48 @@ mod tests {
 
         assert_eq!(pending.take(7), Some(target));
         assert_eq!(pending.take(7), None);
+    }
+
+    #[test]
+    fn an_early_ack_is_consumed_when_the_id_registers_later() {
+        // updateMessageSendSucceeded arrived before the sendMessage
+        // response registered the local id: the buffered ack must be
+        // handed to that registration instead of being dropped.
+        let mut pending = Pending::default();
+        pending.record_early_ack(10, 50, 123, std::time::Instant::now());
+        assert_eq!(
+            pending.register_ack(10, 99, std::time::Instant::now()),
+            Some((50, 123))
+        );
+        assert_eq!(
+            pending.take_ack(10),
+            None,
+            "mapping was consumed, not stored"
+        );
+
+        // The normal order is untouched.
+        assert_eq!(
+            pending.register_ack(11, 98, std::time::Instant::now()),
+            None
+        );
+        assert_eq!(pending.take_ack(11), Some(98));
+    }
+
+    #[test]
+    fn early_acks_expire_and_the_buffer_is_bounded() {
+        let mut pending = Pending::default();
+        let now = std::time::Instant::now();
+        pending.record_early_ack(1, 100, 1, now - std::time::Duration::from_secs(11));
+        assert_eq!(pending.register_ack(1, 99, now), None, "stale ack expired");
+
+        for id in 0..80 {
+            pending.record_early_ack(1000 + id, 2000 + id, 5, now);
+        }
+        assert_eq!(pending.register_ack(1000, 77, now), None, "oldest evicted");
+        assert!(
+            pending.register_ack(1079, 78, now).is_some(),
+            "newest retained"
+        );
     }
 
     #[test]

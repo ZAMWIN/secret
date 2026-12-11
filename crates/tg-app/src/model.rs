@@ -201,6 +201,9 @@ pub struct Chat {
     pub initials: String,
     pub color: u32,
     pub avatar: Option<Arc<RasterImage>>,
+    /// Whether the server says this chat has a profile photo. Distinguishes
+    /// "photo removed" (clear the shown avatar) from "not decoded yet".
+    pub has_photo: bool,
     pub preview: Preview,
     pub date: i64,
     pub unread: u32,
