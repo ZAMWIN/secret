@@ -118,6 +118,11 @@ thread_local! {
         RefCell::new(HashMap::new());
 }
 
+/// Number of memoized bubble geometries on this thread (perf snapshots only).
+pub(crate) fn width_cache_len() -> usize {
+    WIDTH_CACHE.with(|cache| cache.borrow().len())
+}
+
 /// Memoized bubble geometry including the footer-fit decision; the footer
 /// width is part of the key because view counts and ticks change it.
 fn cached_bubble_geometry(
@@ -1146,6 +1151,7 @@ mod tests {
         let uncached =
             layout_core::bubble_geometry(&message.text, 700, 0, |s| measure_text(s, 100));
         assert_eq!(cached_bubble_geometry(&message, 0, 700, 100), uncached);
+        assert!(width_cache_len() >= 1, "inserted geometries are counted");
     }
 
     #[test]

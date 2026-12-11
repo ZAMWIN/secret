@@ -6,7 +6,11 @@ report: cargo run -- --mem-report
 test:   cargo test --all
 fmt:    cargo fmt --all
 clippy: cargo clippy --all-targets --all-features -- -D warnings
-check:  fmt clippy test
+check:  fmt clippy test generated-check
+generated-check:
+    powershell -NoProfile -ExecutionPolicy Bypass -File tools/check-generated.ps1
+vendor-test:
+    powershell -NoProfile -ExecutionPolicy Bypass -File tools/test-vendor.ps1
 docs-check:
     powershell -NoProfile -ExecutionPolicy Bypass -File tools/check-doc-links.ps1
 commits:

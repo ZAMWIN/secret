@@ -56,6 +56,8 @@ pub enum Message {
     ToggleShowViews,
     /// Flip per-sender avatars in group feeds.
     ToggleSenderAvatars,
+    /// Cycle the renderer preference (takes effect on restart).
+    CycleRenderer,
     /// Open a search hit: select its chat and jump to the message.
     OpenSearchHit { chat: i64, id: Option<i64> },
     /// Open the system file picker for an attachment.

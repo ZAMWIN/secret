@@ -4,7 +4,8 @@
 //! place that owns an action sender; views never touch a channel directly.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::ffi::OsStr;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use iced::futures::channel::mpsc as future_mpsc;
@@ -87,6 +88,8 @@ pub struct App {
     /// Message waiting for destination chats, collected until confirmed.
     forwarding: Option<Forwarding>,
     photo_viewer: Option<PhotoViewer>,
+    /// Last opt-in perf snapshot; only used when `TG_RS_PERF=1`.
+    last_perf_snapshot: Option<Instant>,
 }
 
 /// A message being forwarded: source chat, message id and the target
@@ -135,6 +138,7 @@ impl Default for App {
         state.settings.auto_download_media = preferences.auto_download_media;
         state.settings.show_views = preferences.show_views;
         state.settings.show_sender_avatars = preferences.show_sender_avatars;
+        state.settings.renderer = preferences.renderer;
         let args: Vec<String> = std::env::args().collect();
         let mode = if args.iter().any(|arg| arg == "--mock") {
             Mode::Mock
@@ -165,6 +169,7 @@ impl Default for App {
             forwarding: None,
             settings_open: false,
             photo_viewer: None,
+            last_perf_snapshot: None,
             state,
             actions: None,
             config: LayoutConfig::load(&config_path),
@@ -798,6 +803,17 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             app.dirty_preferences = true;
             write_preferences(app)
         }
+        Message::CycleRenderer => {
+            let next = match app.preferences.renderer {
+                tg_app::persist::RendererPref::Auto => tg_app::persist::RendererPref::Wgpu,
+                tg_app::persist::RendererPref::Wgpu => tg_app::persist::RendererPref::TinySkia,
+                tg_app::persist::RendererPref::TinySkia => tg_app::persist::RendererPref::Auto,
+            };
+            app.preferences.renderer = next;
+            app.state.settings.renderer = next;
+            app.dirty_preferences = true;
+            write_preferences(app)
+        }
         Message::ToggleSenderAvatars => {
             let enabled = !app.preferences.show_sender_avatars;
             app.preferences.show_sender_avatars = enabled;
@@ -877,6 +893,7 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
                 app.typing_since = None;
                 app.state.apply(Delta::Typing(None));
             }
+            maybe_log_perf_snapshot(app);
             write_preferences(app)
         }
         Message::SmokeElapsed => {
@@ -895,6 +912,99 @@ const TYPING_TIMEOUT: Duration = Duration::from_secs(6);
 /// Whether a typing indicator that started at `since` has expired by `now`.
 fn typing_expired(since: Option<Instant>, now: Instant) -> bool {
     since.is_some_and(|since| now.duration_since(since) >= TYPING_TIMEOUT)
+}
+
+/// Opt-in memory counters, mirroring `tg_core::perf`: read once, exact `1`.
+static PERF_SNAPSHOT_ENABLED: OnceLock<bool> = OnceLock::new();
+
+fn perf_snapshot_enabled() -> bool {
+    *PERF_SNAPSHOT_ENABLED
+        .get_or_init(|| perf_enabled_value(std::env::var_os("TG_RS_PERF").as_deref()))
+}
+
+fn perf_enabled_value(value: Option<&OsStr>) -> bool {
+    value == Some(OsStr::new("1"))
+}
+
+/// Minimum gap between `perf_snapshot` log lines on the 5 s tick.
+const PERF_SNAPSHOT_INTERVAL: Duration = Duration::from_secs(30);
+
+fn perf_snapshot_due(last: Option<Instant>, now: Instant) -> bool {
+    last.is_none_or(|last| now.duration_since(last) >= PERF_SNAPSHOT_INTERVAL)
+}
+
+/// Counts and byte totals collected for one snapshot. No content, names,
+/// paths or ids are ever logged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PerfSnapshot {
+    dialogs: usize,
+    history_rows: usize,
+    open_rows: usize,
+    sender_avatar_entries: usize,
+    sender_avatar_bytes: usize,
+    chat_avatar_entries: usize,
+    chat_avatar_bytes: usize,
+    stickers: usize,
+    width_cache_entries: usize,
+}
+
+fn perf_snapshot(state: &State) -> PerfSnapshot {
+    let (chat_avatar_entries, chat_avatar_bytes) = state
+        .chats
+        .iter()
+        .filter_map(|chat| chat.avatar.as_deref())
+        .fold((0usize, 0usize), |(count, bytes), image| {
+            (count + 1, bytes + image.rgba.len())
+        });
+    PerfSnapshot {
+        dialogs: state.chats.len(),
+        history_rows: state.messages.values().map(Vec::len).sum(),
+        open_rows: state.open_messages().len(),
+        sender_avatar_entries: state.sender_avatars.len(),
+        sender_avatar_bytes: state
+            .sender_avatars
+            .values()
+            .map(|image| image.rgba.len())
+            .sum(),
+        chat_avatar_entries,
+        chat_avatar_bytes,
+        stickers: state.stickers.len(),
+        width_cache_entries: feed::width_cache_len(),
+    }
+}
+
+/// Log one `perf_snapshot` line at most every [`PERF_SNAPSHOT_INTERVAL`],
+/// called from the existing periodic tick. No-op unless `TG_RS_PERF=1`.
+/// In-flight download counts are not reachable from the shell `State`, so
+/// they are deliberately not reported here rather than approximated.
+fn maybe_log_perf_snapshot(app: &mut App) {
+    if !perf_snapshot_enabled() {
+        return;
+    }
+    let now = Instant::now();
+    if !perf_snapshot_due(app.last_perf_snapshot, now) {
+        return;
+    }
+    app.last_perf_snapshot = Some(now);
+    let snapshot = perf_snapshot(&app.state);
+    // tg-ui has no `tracing` dependency (only `tracing-subscriber`), so this
+    // uses the shell's existing `eprintln!` pattern with the same stable
+    // prefix and field names a `tracing::info!` line would carry.
+    eprintln!(
+        "perf_snapshot dialogs={} history_rows={} open_rows={} \
+         sender_avatar_entries={} sender_avatar_bytes={} \
+         chat_avatar_entries={} chat_avatar_bytes={} stickers={} \
+         width_cache_entries={}",
+        snapshot.dialogs,
+        snapshot.history_rows,
+        snapshot.open_rows,
+        snapshot.sender_avatar_entries,
+        snapshot.sender_avatar_bytes,
+        snapshot.chat_avatar_entries,
+        snapshot.chat_avatar_bytes,
+        snapshot.stickers,
+        snapshot.width_cache_entries,
+    );
 }
 
 fn finish_drafts(app: &mut App) -> Task<Message> {
@@ -1483,6 +1593,12 @@ fn settings_panel<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message
         Message::ToggleSenderAvatars,
         tokens,
     );
+    let renderer_label = match app.preferences.renderer {
+        tg_app::persist::RendererPref::Auto => "Renderer: Auto (restart)",
+        tg_app::persist::RendererPref::Wgpu => "Renderer: wgpu (restart)",
+        tg_app::persist::RendererPref::TinySkia => "Renderer: tiny-skia (restart)",
+    };
+    let renderer = action_button(renderer_label, Message::CycleRenderer, tokens);
     let maintenance = row![
         action_button(
             "Clear cache",
@@ -1498,6 +1614,7 @@ fn settings_panel<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message
             font,
             row![enter, counters].spacing(6),
             row![auto_download, views, avatars].spacing(6),
+            row![renderer].spacing(6),
             maintenance
         ]
         .spacing(6)
@@ -1855,6 +1972,63 @@ pub fn theme(_app: &App) -> iced::Theme {
 }
 
 /// Run the Iced application with the configured window and subscriptions.
+/// Resolved renderer env overrides for startup. An explicit
+/// `ICED_BACKEND` in the environment always wins and nothing is
+/// overridden; otherwise the preference decides, with `Auto` resolving
+/// to tiny-skia (measured default, ADR 0011) and wgpu pinned to DX12
+/// on Windows (measured far cheaper than Vulkan on old Intel drivers).
+struct RendererChoice {
+    iced_backend: Option<&'static str>,
+    wgpu_backend: Option<&'static str>,
+    active: String,
+}
+
+fn resolve_renderer(
+    env_iced: Option<&str>,
+    preference: tg_app::persist::RendererPref,
+    is_windows: bool,
+) -> RendererChoice {
+    if let Some(active) = env_iced {
+        return RendererChoice {
+            iced_backend: None,
+            wgpu_backend: None,
+            active: format!("env ({active})"),
+        };
+    }
+    match preference {
+        tg_app::persist::RendererPref::Wgpu => RendererChoice {
+            iced_backend: Some("wgpu"),
+            wgpu_backend: is_windows.then_some("dx12"),
+            active: "wgpu".to_owned(),
+        },
+        tg_app::persist::RendererPref::TinySkia => RendererChoice {
+            iced_backend: Some("tiny-skia"),
+            wgpu_backend: None,
+            active: "tiny-skia".to_owned(),
+        },
+        tg_app::persist::RendererPref::Auto => RendererChoice {
+            iced_backend: Some("tiny-skia"),
+            wgpu_backend: None,
+            active: "tiny-skia (auto)".to_owned(),
+        },
+    }
+}
+
+/// Apply the resolved renderer choices to the process environment
+/// before iced starts (only for variables the user did not set).
+fn apply_renderer_choice(choice: &RendererChoice) {
+    if let Some(backend) = choice.iced_backend {
+        if std::env::var_os("ICED_BACKEND").is_none() {
+            std::env::set_var("ICED_BACKEND", backend);
+        }
+    }
+    if let Some(backend) = choice.wgpu_backend {
+        if std::env::var_os("WGPU_BACKEND").is_none() {
+            std::env::set_var("WGPU_BACKEND", backend);
+        }
+    }
+}
+
 pub fn run() -> iced::Result {
     if std::env::args().any(|arg| arg == "--mem-report") {
         if let Err(error) = crate::mem::run() {
@@ -1873,6 +2047,13 @@ pub fn run() -> iced::Result {
         tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn".into())
     };
     let _ = tracing_subscriber::fmt().with_env_filter(filter).try_init();
+    let renderer_choice = resolve_renderer(
+        std::env::var("ICED_BACKEND").ok().as_deref(),
+        persist::load_preferences().renderer,
+        cfg!(windows),
+    );
+    apply_renderer_choice(&renderer_choice);
+    eprintln!("renderer selected: {}", renderer_choice.active);
     println!("{}", startup::banner(&info));
     let mode = info.mode;
     iced::application(new, update, view)
@@ -1897,6 +2078,61 @@ pub fn run() -> iced::Result {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashMap as StdHashMap;
+
+    #[test]
+    fn perf_snapshot_flag_starts_only_for_exact_one() {
+        assert!(perf_enabled_value(Some(OsStr::new("1"))));
+        assert!(!perf_enabled_value(None));
+        assert!(!perf_enabled_value(Some(OsStr::new("0"))));
+        assert!(!perf_enabled_value(Some(OsStr::new("true"))));
+    }
+
+    #[test]
+    fn perf_snapshot_is_due_at_start_and_after_the_interval() {
+        let now = Instant::now();
+        assert!(perf_snapshot_due(None, now));
+        assert!(!perf_snapshot_due(Some(now), now));
+        assert!(!perf_snapshot_due(
+            Some(now),
+            now + PERF_SNAPSHOT_INTERVAL - Duration::from_secs(1)
+        ));
+        assert!(perf_snapshot_due(Some(now), now + PERF_SNAPSHOT_INTERVAL));
+    }
+
+    #[test]
+    fn perf_snapshot_counts_only_sizes_and_totals() {
+        let mut state = State::new();
+        let image = Arc::new(tg_app::model::RasterImage {
+            width: 2,
+            height: 2,
+            rgba: Arc::from(vec![0u8; 16]),
+        });
+        state.sender_avatars = Arc::new(StdHashMap::from([(1, image)]));
+        state.stickers = vec![
+            tg_app::model::StickerRef {
+                emoji: "a".into(),
+                remote_id: "r1".into(),
+                width: 1,
+                height: 1,
+            },
+            tg_app::model::StickerRef {
+                emoji: "b".into(),
+                remote_id: "r2".into(),
+                width: 1,
+                height: 1,
+            },
+        ];
+        let snapshot = perf_snapshot(&state);
+        assert_eq!(snapshot.dialogs, 0);
+        assert_eq!(snapshot.history_rows, 0);
+        assert_eq!(snapshot.open_rows, 0);
+        assert_eq!(snapshot.sender_avatar_entries, 1);
+        assert_eq!(snapshot.sender_avatar_bytes, 16);
+        assert_eq!(snapshot.chat_avatar_entries, 0);
+        assert_eq!(snapshot.chat_avatar_bytes, 0);
+        assert_eq!(snapshot.stickers, 2);
+    }
 
     #[test]
     fn panel_order_follows_the_config_and_the_rail_edge() {
@@ -2337,6 +2573,29 @@ mod tests {
         app.menu = Some(target);
         let _ = update(&mut app, Message::Copy("message".into()));
         assert_eq!(app.menu, None);
+    }
+
+    #[test]
+    fn renderer_resolution_env_wins_and_auto_is_tiny_skia() {
+        use tg_app::persist::RendererPref;
+
+        let env = resolve_renderer(Some("wgpu"), RendererPref::TinySkia, true);
+        assert_eq!(env.iced_backend, None, "env set: never override");
+        assert_eq!(env.wgpu_backend, None);
+
+        let auto = resolve_renderer(None, RendererPref::Auto, true);
+        assert_eq!(auto.iced_backend, Some("tiny-skia"));
+        assert_eq!(auto.wgpu_backend, None);
+
+        let wgpu_win = resolve_renderer(None, RendererPref::Wgpu, true);
+        assert_eq!(wgpu_win.iced_backend, Some("wgpu"));
+        assert_eq!(wgpu_win.wgpu_backend, Some("dx12"));
+
+        let wgpu_other = resolve_renderer(None, RendererPref::Wgpu, false);
+        assert_eq!(wgpu_other.wgpu_backend, None);
+
+        let tiny = resolve_renderer(None, RendererPref::TinySkia, true);
+        assert_eq!(tiny.iced_backend, Some("tiny-skia"));
     }
 
     #[test]

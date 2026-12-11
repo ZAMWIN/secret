@@ -46,6 +46,8 @@ pub struct Settings {
     pub show_views: bool,
     /// Show per-sender avatars next to group messages.
     pub show_sender_avatars: bool,
+    /// Renderer backend preference (applied at startup).
+    pub renderer: crate::persist::RendererPref,
 }
 
 impl Default for Settings {
@@ -57,6 +59,7 @@ impl Default for Settings {
             auto_download_media: true,
             show_views: true,
             show_sender_avatars: true,
+            renderer: crate::persist::RendererPref::default(),
         }
     }
 }

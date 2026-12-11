@@ -48,6 +48,17 @@ impl WindowGeometry {
 /// Current schema version of the preferences file.
 const PREFERENCES_VERSION: u32 = 1;
 
+/// Renderer backend preference. `Auto` resolves to the measured
+/// default (tiny-skia, see docs/adr/0011-renderer-backend.md).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum RendererPref {
+    #[default]
+    Auto,
+    Wgpu,
+    TinySkia,
+}
+
 /// Persisted user preferences.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -62,6 +73,9 @@ pub struct Preferences {
     pub auto_download_media: bool,
     pub show_views: bool,
     pub show_sender_avatars: bool,
+    /// Older files predate this and load as `Auto`.
+    #[serde(default)]
+    pub renderer: RendererPref,
     pub window: WindowGeometry,
 }
 
@@ -75,6 +89,7 @@ impl Default for Preferences {
             auto_download_media: true,
             show_views: true,
             show_sender_avatars: true,
+            renderer: RendererPref::default(),
             window: WindowGeometry::default(),
         }
     }
@@ -250,6 +265,7 @@ mod tests {
         assert!(loaded.auto_download_media);
         assert!(loaded.show_views);
         assert!(loaded.show_sender_avatars);
+        assert_eq!(loaded.renderer, RendererPref::Auto);
         let _ = std::fs::remove_dir_all(dir);
     }
 
