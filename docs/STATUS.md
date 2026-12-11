@@ -197,16 +197,17 @@ shape (deleted-id tombstones vs sequencing refetches per message).
   process alive, stderr empty. The literal `cargo run -- --mock`
   command was **not** run to completion.
 
-Release `--mem-report` (background build finished after this pass
-started; headless workload, no renderer): startup to dialogs 3 ms,
-loaded working set 14.53 MiB, worst 100-row batch 0 ms — vs debug
-13.76 MiB / 4 ms. These are **not** the GUI figure: the owner's
-~201 MB Task Manager reading was the debug GUI with tdjson and the
-renderer. Correct comparison basis: release build, same scenario
-(cold start, one chat open, after scrolling), Private Working Set
-(`Working Set - Private` counter). That GUI measurement is still
-outstanding. The RSS budget itself remains an OWNER DECISION in
-`docs/MVP.md`.
+Release `--mem-report` (headless workload, no renderer): startup to
+dialogs 3 ms, loaded working set 14.53 MiB, worst 100-row batch 0 ms
+— vs debug 13.76 MiB / 4 ms. Release GUI measurement (2026-12-11,
+session auto-load, samples at 20/45/75 s, no scrolling interaction):
+Private Working Set 309–310 MB, Working Set 280 MB, single process.
+That exceeds the owner's debug Task Manager figure (~201 MB working
+set) and the "measured × 1.1" budget idea is rejected at this number.
+Proposed budget ≤200 MB Private after scrolling — currently FAILING;
+a memory slice (decoded-image/GPU texture retention, TDLib caches)
+is needed before the ADR 0010 gate can pass. The budget itself
+remains an OWNER DECISION in `docs/MVP.md`.
 
 ## 7. Notes on the "not done" items
 
@@ -232,8 +233,9 @@ outstanding. The RSS budget itself remains an OWNER DECISION in
 - Double-extension / ADS / trailing-dot denials (section 3) — by
   `Path::extension` construction, no dedicated tests.
 - A10, A11, A13, A14, A20, A21, A22 statuses — not re-read this pass.
-- Release GUI memory (Private Working Set in a live window) — only
-  the headless release `--mem-report` exists (section 6).
+- Release GUI memory after scrolling/interaction — measured only at
+  idle cold start (310 MB Private, section 6); after-scroll sample
+  outstanding.
 - Grammers ~150 MB comparison figure — owner's recollection, not measured here.
 
 ## Appendix: ignored tests (`cargo test --all -- --ignored --list`, FIX-C)
