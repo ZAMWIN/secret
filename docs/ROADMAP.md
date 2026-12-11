@@ -58,8 +58,10 @@ rows) is part of the goal, not decoration.
    exe + DLLs beside it, FIRST_RUN, SHA256SUMS, clean-dir smoke verified:
    extracted zip, PATH without `~/.cargo/bin`, `--mock --smoke` exit 0).
    Next open item is 3 (UI parity pass).
-3. UI parity pass — main-menu drawer, exact folder badge counts,
-   emoji/sticker/GIF panel tabs, dialog-row details from owner screenshots.
+3. UI parity pass — **done** (exact folder badge counts, bottom Edit,
+   Emoji/Stickers/GIFs tabs, main-menu drawer with working actions only;
+   dialog-row detail remains conditional on the owner's screenshot check).
+   Next open item is 4 (RX-4 reaction picker).
 4. Reaction picker via `getMessageAvailableReactions` (RX-4).
 5. Read-only text selection overlay (iced `text_editor`).
 6. JumpTo anchoring by measured row heights.
