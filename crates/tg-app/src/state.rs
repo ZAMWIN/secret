@@ -240,6 +240,19 @@ impl State {
                     message.reactions = reactions;
                 }
             }
+            Delta::MessageViews {
+                chat_id,
+                message_id,
+                views,
+            } => {
+                if let Some(message) = self
+                    .messages
+                    .get_mut(&chat_id)
+                    .and_then(|feed| feed.iter_mut().find(|row| row.id == message_id))
+                {
+                    message.views = views.max(0);
+                }
+            }
             Delta::Selected(id) => {
                 self.selected = id;
                 self.selection_epoch = self.selection_epoch.wrapping_add(1);
@@ -745,6 +758,38 @@ mod tests {
             selection_epoch: 0,
         });
         assert!(state.search.is_empty());
+    }
+
+    #[test]
+    fn a_views_update_changes_only_the_loaded_message() {
+        let mut state = State::new();
+        state.apply(Delta::Messages {
+            chat_id: 10,
+            messages: vec![message(1, 10, 0)],
+            prepend: false,
+        });
+
+        state.apply(Delta::MessageViews {
+            chat_id: 10,
+            message_id: 1,
+            views: 42,
+        });
+        assert_eq!(state.messages[&10][0].views, 42);
+
+        // Unknown chats/messages are ignored, never created.
+        state.apply(Delta::MessageViews {
+            chat_id: 10,
+            message_id: 99,
+            views: 7,
+        });
+        state.apply(Delta::MessageViews {
+            chat_id: 77,
+            message_id: 1,
+            views: 7,
+        });
+        assert_eq!(state.messages[&10].len(), 1);
+        assert_eq!(state.messages[&10][0].views, 42);
+        assert!(!state.messages.contains_key(&77));
     }
 
     #[test]

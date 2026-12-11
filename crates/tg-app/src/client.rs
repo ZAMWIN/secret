@@ -83,6 +83,12 @@ pub enum LiveEvent {
         message_id: MsgId,
         reactions: Vec<Reaction>,
     },
+    /// View count changed on one loaded message (channel post).
+    MessageViews {
+        chat_id: ChatId,
+        message_id: MsgId,
+        views: i64,
+    },
     Presence {
         chat_id: ChatId,
         online: bool,

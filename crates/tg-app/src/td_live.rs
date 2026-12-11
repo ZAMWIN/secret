@@ -168,6 +168,16 @@ impl LiveBridge {
                 });
             }
             Update::MessageInteractionInfo(update) => {
+                // TDLib has no dedicated views update in this schema:
+                // view counters ride along in the interaction info, the
+                // same payload that carries reaction totals.
+                if let Some(views) = update.interaction_info.as_ref().map(|info| info.view_count) {
+                    self.emit(LiveEvent::MessageViews {
+                        chat_id: update.chat_id,
+                        message_id: update.message_id,
+                        views: i64::from(views),
+                    });
+                }
                 let reactions = update
                     .interaction_info
                     .and_then(|info| info.reactions)

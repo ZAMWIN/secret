@@ -110,6 +110,12 @@ pub enum Delta {
         message_id: MsgId,
         reactions: Vec<crate::model::Reaction>,
     },
+    /// New view count for one loaded message.
+    MessageViews {
+        chat_id: ChatId,
+        message_id: MsgId,
+        views: i64,
+    },
     Selected(Option<ChatId>),
     /// Ask the feed to bring one already-loaded message into view.
     ScrollTo {

@@ -281,6 +281,7 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
                 Delta::MessagesAppend { chat_id, .. } => Some(*chat_id) == selected,
                 Delta::MessageUpsert(message) => Some(message.chat_id) == selected,
                 Delta::Reactions { chat_id, .. } => Some(*chat_id) == selected,
+                Delta::MessageViews { chat_id, .. } => Some(*chat_id) == selected,
                 Delta::AvatarReady { .. } => true,
                 Delta::MessagesRemoved { scope, ids } => {
                     selected.is_some_and(|chat| scope.matches(chat))

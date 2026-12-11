@@ -1138,6 +1138,15 @@ impl<C: TgClient> Worker<C> {
                 message_id,
                 reactions,
             }),
+            LiveEvent::MessageViews {
+                chat_id,
+                message_id,
+                views,
+            } => self.apply(Delta::MessageViews {
+                chat_id,
+                message_id,
+                views,
+            }),
         }
     }
 
@@ -1357,6 +1366,63 @@ mod tests {
         assert_eq!(worker.state.chats[0].unread, 0);
         assert!(!worker.state.chats[0].unread_mark);
         assert_eq!(worker.state.unread_total, 0);
+    }
+
+    #[tokio::test]
+    async fn a_live_views_event_updates_the_loaded_row() {
+        let mock = MockTg::new();
+        let live = mock.subscribe();
+        let (_action_tx, action_rx) = mpsc::unbounded_channel();
+        let (delta_tx, mut deltas) = mpsc::unbounded_channel();
+        let mut worker = Worker::new(mock, live, action_rx, delta_tx);
+        worker.state.apply(Delta::Messages {
+            chat_id: 10,
+            messages: vec![Message {
+                id: 5,
+                chat_id: 10,
+                sender_id: 2,
+                sender_name: "Ada".into(),
+                sender_color: 0x5288c1,
+                text: "post".into(),
+                rich_text: None,
+                date: 1,
+                outgoing: false,
+                state: SendState::Sent,
+                reply: None,
+                media: None,
+                media_dimensions: None,
+                media_path: None,
+                edited: false,
+                random_id: 0,
+                views: 3,
+                reactions: Vec::new(),
+            }],
+            prepend: false,
+        });
+
+        worker
+            .live_event(LiveEvent::MessageViews {
+                chat_id: 10,
+                message_id: 5,
+                views: 128,
+            })
+            .await;
+
+        assert_eq!(worker.state.messages[&10][0].views, 128);
+        let mut saw_delta = false;
+        while let Ok(delta) = deltas.try_recv() {
+            if matches!(
+                delta,
+                Delta::MessageViews {
+                    chat_id: 10,
+                    message_id: 5,
+                    views: 128
+                }
+            ) {
+                saw_delta = true;
+            }
+        }
+        assert!(saw_delta, "the UI must be told about the new count");
     }
 
     #[tokio::test]
