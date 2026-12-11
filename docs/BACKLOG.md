@@ -9,11 +9,13 @@ reviews the diff after the tests).
 
 ## Owner-directed
 
-- **T0 - TDLib migration** (ADR 0009) - risky - In progress. `crates/td-core`
+- **T0 - TDLib migration** (ADR 0009/0010) - risky - In progress. `crates/td-core`
   has the tdjson update loop, sign-in driver and proxy; `TdTg` covers the whole
-  `TgClient` boundary and is selected with `TG_BACKEND=tdlib`. Remaining:
-  owner live verification, RSS/startup measurement, then removing grammers.
-  Audit findings below still gate unrelated feature slices.
+  `TgClient` boundary and **TDLib is the default backend** (`TG_BACKEND=grammers`
+  selects the frozen escape hatch). Remaining: owner live verification, the
+  after-scroll memory sample against the (still open) budget decision, then
+  removing grammers after the ADR 0010 gate. Audit findings below still gate
+  unrelated feature slices.
 
 - **v0.1 finish order** (owner-approved 2026-12-11) - the agent works this
   list top to bottom; see the same list with exit criteria in
@@ -27,7 +29,9 @@ reviews the diff after the tests).
 - **Live-smoke debt** (owner-run, mutating checks only in Saved Messages):
   login all routes; folders/order/pin; history both directions + Latest;
   send/reply-quote/react/forward; logout→relogin; launch-to-dialogs ≤30 s;
-  memory after scrolling (budget = measured +20%, see MEMORY.md);
+  memory after scrolling (numeric budget is an open OWNER DECISION — see
+  the canonical metric/scenario in [MEMORY.md](MEMORY.md) §0; no number is
+  asserted here);
   photo/lightbox/sticker/voice/video opening; mute on an empty chat;
   file send; network drop 30 s → reconnect + visible offline state.
   Blocks the ADR 0010 grammers retirement (gate numbers in PROGRESS.md).
@@ -120,5 +124,12 @@ reviews the diff after the tests).
   (`history/view/controls/history_view_compose_search.*`). Whether the merged
   Ctrl+F surface in this client is a faithful port is unverified; RX/A05 work
   should settle it.
-- No live RSS measurement with one chat open exists yet, so the v0.1 memory
-  budget in [MVP.md](MVP.md) is still OWNER DECISION.
+- Live RSS measurements with one chat open now exist (idle cold-start,
+  2026-12-11 — see [MEMORY.md](MEMORY.md) §4); the **after-scroll** sample is
+  still Manual-pending, so the v0.1 memory budget in [MVP.md](MVP.md) remains
+  an open OWNER DECISION (candidate formulations recorded in MEMORY.md §0;
+  none is selected here).
+- Proposed (agent), awaiting owner: settle the search-fidelity question
+  above (merged Ctrl+F surface vs tdesktop's split search) as part of the
+  UI-parity slice — recorded in PORTING.md as “port fidelity unverified”;
+  no backlog order change is proposed.

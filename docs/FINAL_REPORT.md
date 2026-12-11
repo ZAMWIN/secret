@@ -1,5 +1,16 @@
 # tg-rs phase A delivery report
 
+> **Historical scope note (2026-12-12 docs-polish-2):** this report
+> describes the Phase A delivery. Every number in “Performance” below is
+> a **headless mock** figure (`--mem-report` workload, no window, no
+> renderer, no tdjson) — explicitly **not** GUI memory. Release-GUI
+> measurements taken later (2026-12-11) are tabled after “Performance”;
+> the numeric memory budget remains an open OWNER DECISION (see
+> [MEMORY.md](MEMORY.md) §0). Ignored tests (3, td-core real-tdjson) are
+> listed in [STATUS.md](STATUS.md) appendix. Current backend truth:
+> TDLib default, grammers frozen escape hatch (ADR 0010); tiny-skia
+> default renderer (ADR 0011).
+
 ## Scope
 
 Phase A replaces the Slint UI and app layer with **Iced 0.14.0** while
@@ -59,6 +70,25 @@ The stress fixture intentionally retains all 10,000 rows; the steady-state
 history cap of 500 rows per chat is exercised by the app tests. These are
 headless numbers: native wgpu/tiny-skia timings and the Telegram Desktop
 baseline columns in `MANUAL_TESTS.md` are filled in by the owner.
+
+### Release GUI measurements (2026-12-11, release binary, owner's machine)
+
+Facts of record from PROGRESS / MEMORY.md §4 — metric, renderer, backend
+and scenario named per row; do not compare across metrics (§0 vocabulary):
+
+| Scenario | Renderer / backend | Working Set | Private |
+| --- | --- | ---: | ---: |
+| Mock idle | wgpu default (Vulkan) | 197 MB | 247 MB |
+| Mock idle | wgpu DX12 | 132 MB | 177 MB |
+| Mock idle | wgpu Vulkan | 181 MB | 236 MB |
+| Mock idle | tiny-skia | 33 MB | 16 MB |
+| Real, idle cold start (no scrolling) | wgpu default | 280 MB | 309–310 MB |
+| Real, idle | wgpu DX12 | 220 MB | 235 MB |
+| Real, idle | tiny-skia (now default, ADR 0011) | 110 MB | 66 MB |
+| Real grammers, idle | wgpu default | 253 MB | 303 MB |
+
+After-scroll GUI sample: **Manual-pending**. Numeric budget: **OWNER
+DECISION (open)** — candidate formulations conflict (MEMORY.md §0).
 
 ## Toolchain adaptations
 

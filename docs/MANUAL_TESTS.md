@@ -42,7 +42,7 @@ Record the build hash: `git rev-parse --short HEAD` → `______`.
 | 33 | Observe typing and online | Throttled ~5 s sending, `typing...` in header, online/last seen match | Manual-pending | |
 | 34 | Open a profile panel | Avatar, name, @username, phone if available, Copy ID | Manual-pending | |
 | 35 | Change settings and scale | Header gear opens the local panel; font 80–150% applies live; Send with Enter and unread counters toggle and survive restart | Manual-pending | |
-| 36 | Clear Cache | Disk cache drops to ≤200 MiB without losing messages | Manual-pending | |
+| 36 | Clear Cache + storage limit | Manual Clear Cache still clears to ~(almost) zero by design. Separately, with a `storage_limit` selected in Settings (default 1 GiB), after the periodic optimizer runs the TDLib `files/` directory trends toward the cap — **not** an absolute ≤cap at every instant: empty file-type filters spare thumbnails/profile photos/stickers/wallpapers and the 3600 s immunity window lets recent files survive. Messages/text/history intact either way. (The old “≤200 MiB” wording described only the frozen grammers cache.) | Manual-pending | |
 | 37 | Resize/move window and restart | Geometry persists; minimum 940×600; never starts maximized | Manual-pending | |
 | 38 | Edit `config.toml` rail side/widths/panel order | Panels follow `panel_order` and `rail_side`, `archive_in_rail` hides the archived folder, and `composer_min_height` sets the empty composer height without a rebuild | Manual-pending | |
 | 39 | Log Out (last!) | Confirm → session cleared → login screens | Manual-pending | |
@@ -80,6 +80,39 @@ Record the build hash: `git rev-parse --short HEAD` → `______`.
 | 66 | Open a group and compare senders | Every author keeps one stable palette colour across chats instead of a shared blue | Manual-pending | |
 | 67 | Turn unread counters off in the settings panel | Sidebar badges and the title `(N)` disappear while chats stay reachable; turning them back on restores the counts | Manual-pending | |
 | 68 | With `TG_RS_PERF=1`, compare release startup with `TG_BRIDGE_NODELAY` unset and set to `1`; keep account, proxy and time window constant, run each 7–10 times, discard the first run | Record min/median/max for startup milestones and each dialog/history network-call duration; timing lines contain only static event labels and elapsed time | Manual-pending | |
+
+## TDLib live checklist (ADR 0010 gate — owner only, mutating checks in Saved Messages only)
+
+All Manual-pending. Mutating steps (send/edit/delete/react/forward/mute/
+logout) run **only** in «Избранное» (Saved Messages) unless the owner
+directs otherwise for a specific check.
+
+| ID | Check | Expected |
+| --- | --- | --- |
+| T1 | Login on all three routes (Direct/VPN, Native MTProto to tg-ws-proxy, SOCKS bridge) | Each route connects; switching via the login toggle reconnects in place |
+| T2 | Folders / order / pins | Server folder order and pinned chats match Telegram Desktop |
+| T3 | History both directions without reopening | Page up to older and back down to the true tail; Latest works |
+| T4 | Send / receive / reactions / reply quotes | Send acks resolve (no stuck “Sending”); reactions toggle; reply quotes show real sender+text |
+| T5 | Logout → relogin | Sign out returns to login; relogin restores dialogs |
+| T6 | Launch → dialogs ≤30 s | Wall-clock on the owner's machine, cold start |
+| T7 | GUI memory after scrolling | Private Working Set (WMI `WorkingSetPrivate`) sampled after scrolling per MEMORY.md protocol; numeric budget is an open OWNER DECISION — record the figure with binary/renderer/backend/scenario/time |
+| T8 | tiny-skia scroll/zoom smoothness at owner scale | Feed scroll with images and lightbox zoom to 400% feel acceptable on the default renderer |
+| T9 | `files/` actually shrinks toward the selected cap | Size (only) before/after optimizer runs; spared types + immunity window may keep it above cap transiently (see #36) |
+| T10 | System player / GIF | Voice/video/audio tiles open in the system player; GIF animates externally, first frame inline |
+| T11 | Sticker round-trip | Picker shows catalogue; sent sticker appears for the peer |
+| T12 | Settings toggles live | Auto-download pause, hidden view counters, sender-avatar toggle take effect without restart where designed |
+| T13 | Network drop 30 s → reconnect | Visible offline state, then reconnect and live updates resume without reopening the chat |
+
+## Device matrix (sample at least the shaded rows for v0.1)
+
+| Dimension | Values to sample | Status |
+| --- | --- | --- |
+| OS | Windows 10, Windows 11 | Manual-pending |
+| DPI scale | 100%, 125%, 150% | Manual-pending |
+| Renderer | tiny-skia (default) vs wgpu DX12 / Vulkan | Manual-pending |
+| GPU/driver | Old Intel driver (owner machine) vs a second machine if available | Manual-pending |
+| RAM | Owner machine; one low-RAM sample if available | Manual-pending |
+| Linux / macOS | Phase C — **not promised for v0.1** | — |
 
 ## Baseline supplied by the owner (fill in the morning)
 

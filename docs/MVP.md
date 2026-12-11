@@ -30,8 +30,11 @@ here.
 - Emoji reactions, forwarding, drafts, edit/delete/copy, mark read, profiles,
   settings and logout (S5, S6, S10, plus the reaction and forward slices in
   [PROGRESS.md](PROGRESS.md)).
-- SOCKS5-to-MTProto proxy path with a visible retry/offline state, bounded
-  history, image decoding and media cache, no secrets in logs.
+- Three proxy routes (Direct / native MTProto `addProxy` / SOCKS5 bridge)
+  behind the login-screen route toggle, with a visible retry/offline state;
+  bounded history, image decoding and media storage, no secrets in logs.
+  TDLib is the default backend; grammers is the frozen escape hatch
+  (ADR 0010).
 
 ### v0.2 — media
 
@@ -42,8 +45,8 @@ until the user opens the corresponding message.
 - Animated stickers and their own bounded cache.
 - Voice notes and their player surface.
 - Video messages with their own cache and player surface.
-- Lightbox zoom, multi-forward, mute and partial text selection (stretch items
-  promoted in Phase B).
+- Lightbox zoom, multi-forward and mute already landed (2026-12-11).
+  Partial text selection remains open — v0.1 finish item 5, not Phase B.
 
 ### v0.3 and later
 
@@ -90,12 +93,25 @@ never mark a release ready. Mutating checks are run by the owner only.
 - No lost sent messages or drafts during a normal reconnect/restart; failures
   stay visible and retryable.
 - Bounds recorded in [ARCHITECTURE.md](ARCHITECTURE.md) still hold: 500 history
-  rows per chat, 1,000 loaded dialogs, 200 MiB media cache.
-- **RSS with one chat open must stay at or below the agreed limit.** Measure it
-  live on the owner's machine; the headless `--mem-report` is regression
-  evidence, not proof of renderer frame time or live RSS. A feature that
-  exceeds the limit is made lazy or optional instead of being dropped from the
-  release without a decision.
+  rows per chat, 1,000 loaded dialogs. Disk storage follows the persisted
+  `storage_limit` policy in [STORAGE.md](STORAGE.md) (default 1 GiB cap,
+  TTL 14 days, immunity 3600 s, periodic `optimizeStorage`): empty
+  file-type filters spare thumbnails/profile photos/stickers/wallpapers
+  and the immunity window lets `files/` exceed the cap between runs —
+  that is policy working as designed, not a gate failure. (The frozen
+  grammers cache keeps its own 200 MiB bound; it is not the TDLib gate.)
+- **Memory: Private Working Set in the release GUI must stay at or below
+  the agreed limit** — canonical metric and scenarios (cold-start /
+  one-chat / after-scroll, sampled via WMI `WorkingSetPrivate`) are
+  defined in [MEMORY.md](MEMORY.md) §0/§4; every figure names binary,
+  renderer, backend, scenario and time. Measure live on the owner's
+  machine; the headless `--mem-report` loaded working-set is a different
+  metric and is regression evidence only, never proof of GUI memory.
+  **The numeric budget is an open OWNER DECISION.** Existing formulations
+  conflict and none is selected here: BACKLOG “measured +20%”, PROGRESS
+  “≤200 MB Private proposed”, ADR 0011 “≤150 MB rule” (that rule decided
+  the renderer default). A feature that exceeds the chosen limit is made
+  lazy or optional instead of being dropped without a decision.
 - No reproducible crash, unbounded retry loop or high-severity data-loss issue.
 
 ### 4. Handoff
@@ -106,5 +122,23 @@ never mark a release ready. Mutating checks are run by the owner only.
 - Keep secrets, real session data and personal test-account content out of the
   repository and screenshots.
 
-OWNER DECISION: confirm the release split (v0.1 daily driver, v0.2 media,
-v0.3 and later) and set the memory budget in RSS MB with one chat open.
+### v0.1 exit checklist (all required; none is owner-verified yet)
+
+1. FINISH-1 items 0–10 in [ROADMAP.md](ROADMAP.md) complete (0/1 done;
+   per-item status lives there and in PROGRESS).
+2. ADR 0010 live-smoke gate (7 numeric criteria in PROGRESS.md), owner-run,
+   mutating checks only in Saved Messages («Избранное»).
+3. PACK-1 release zip verified from a clean directory (exe + DLLs,
+   FIRST_RUN, SHA256SUMS) — code-session work, not done by docs passes.
+4. License text settled (GPL-3.0-or-later vs only — OWNER DECISION below).
+5. Distribution uses the recipient's own `api_id`/`api_hash` from
+   environment only; no credentials ship in the zip or the repo.
+6. Device matrix in [MANUAL_TESTS.md](MANUAL_TESTS.md) sampled
+   (Win10/11, DPI 100/125/150%, tiny-skia default vs wgpu DX12/Vulkan,
+   old Intel driver, low RAM). Linux/macOS are Phase C, not promised.
+
+OWNER DECISION (open): confirm the release split (v0.1 daily driver, v0.2
+media, v0.3 and later); set the numeric memory budget (canonical metric
+and scenario in MEMORY.md §0 — candidate formulations conflict, see §3
+above); settle the license text (or-later vs only). Agents decide none
+of these.

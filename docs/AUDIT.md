@@ -30,9 +30,11 @@ carry the current status.
   end-to-end (`td_core::TdError`), the shared
   `tg_app::worker::is_ignored_error`, and suppressed shell connect paths
   (`6fe1fe9`). A live 406 delivery was never exercised.
-- **A08 partial (open, risky)** — direct path-logging vectors are closed and
-  the duplicate toast/status `eprintln` sinks were removed (`6fe1fe9`);
-  error chains still reach the UI unsanitized at the boundary.
+- **A08 closed in code (supersedes the earlier “partial” line)** — direct
+  path-logging vectors closed and duplicate toast/status `eprintln` sinks
+  removed (`6fe1fe9`); `sanitize_error_text` wired into every user-facing
+  worker error (`f351df3`). Residual generic-`%error` tracing exposure is
+  tracked as A10 (open), not A08.
 - **A12 closed** — the remaining Win32 blocks in `taskbar.rs` carry their own
   `// SAFETY:` comments (`5ba1462`); lifetime completeness was not audited
   beyond those preconditions.

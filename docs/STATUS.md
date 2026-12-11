@@ -5,6 +5,20 @@ marked **Unverified** where this pass did not re-check them. Paths and
 commits are as of `f54afe4` plus the uncommitted working-tree fixes
 listed in section 4.
 
+> **Sync note (2026-12-12 docs-polish-2):** sections below are the
+> 2026-12-11 snapshot. Superseded in place where marked: §2 vendor gaps
+> (NOTICE/PORTING entries and tdlib-rs hardening have since landed —
+> see [vendor/README.md](../vendor/README.md) and
+> [TDLIB_RS_REVIEW.md](TDLIB_RS_REVIEW.md) option B-lite), §4 working-tree
+> items (tombstones, early-ack buffer, `Chat.has_photo` are committed —
+> FIX-A/FIX-B), §6 gate counts (dated evidence of that pass; current
+> counts live only in PROGRESS/run-logs and are not restated here), §7
+> backup (a verified local bundle now exists; pushing remains an owner
+> decision). Audit truth today: A01–A09/A12 **closed in code** (A02/A07
+> live receipts Manual-pending; A08's “partial” line in AUDIT.md is
+> superseded by `f351df3`); A10, A13–A17, A19–A22 remain **open** and are
+> not closed by this note. Ignored tests: see the appendix below.
+
 ## 1. Audit findings (docs/AUDIT.md A01–A22)
 
 | ID | Status | Evidence |
@@ -58,10 +72,14 @@ so tg-core findings stay live until that retirement.
   verbatim owner-log gift JSON.
 - Rebase procedure is documented in `vendor/README.md`.
 - Gaps found this pass: there is no `NOTICE.md`, and `PORTING.md` has
-  no vendor/tdlib-rs mention (grep, 2026-12-11).
-  **OWNER DECISION:** add a NOTICE/PORTING entry and/or offer the
-  schema fix upstream; until then a version bump relies on the manual
-  rebase procedure above — the patch will not apply itself.
+  no vendor/tdlib-rs mention (grep, 2026-12-11). **Superseded
+  2026-12-12:** NOTICE/PORTING vendor entries have since landed, and the
+  vendored copy was hardened (decode-error post-processing, SHA-256-pinned
+  tdjson archive in a per-user cache, runtime version gate in td-core,
+  observer hardening) — see [vendor/README.md](../vendor/README.md) items
+  3–7 and [TDLIB_RS_REVIEW.md](TDLIB_RS_REVIEW.md). Still open as
+  **OWNER DECISION:** offering the schema fix upstream; a version bump
+  still relies on the manual rebase procedure above.
 
 ## 3. Open-in-system-player safety
 
