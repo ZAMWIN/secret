@@ -268,10 +268,13 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
                 _ => {}
             }
             let reset_sidebar = matches!(&delta, Delta::ActiveFolder(id) if *id != app.state.active_folder)
-                || matches!(&delta, Delta::Query(query) if *query != app.state.query);
+                || matches!(&delta, Delta::Query { query, .. } if *query != app.state.query);
             let request_sidebar_avatars = matches!(
                 &delta,
-                Delta::Chats(_) | Delta::ChatsAppend(_) | Delta::ActiveFolder(_) | Delta::Query(_)
+                Delta::Chats(_)
+                    | Delta::ChatsAppend(_)
+                    | Delta::ActiveFolder(_)
+                    | Delta::Query { .. }
             );
             let chat_changed = match &delta {
                 Delta::Messages { chat_id, .. } => Some(*chat_id) == selected,
@@ -497,10 +500,14 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             finish_drafts(app)
         }
         Message::SearchInput(query) => {
-            app.state.apply(Delta::Query(query.clone()));
+            let epoch = app.state.search_epoch().wrapping_add(1);
+            app.state.apply(Delta::Query {
+                query: query.clone(),
+                epoch,
+            });
             let (task, handle) = Task::perform(
                 async { tokio::time::sleep(Duration::from_millis(300)).await },
-                move |_| Message::CommitSearch(query),
+                move |_| Message::CommitSearch { query, epoch },
             )
             .abortable();
             if let Some(previous) = app.search_timer.replace(handle) {
@@ -508,9 +515,9 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             }
             Task::batch([sidebar_top(app), task])
         }
-        Message::CommitSearch(query) => {
-            if query == app.state.query {
-                send(app, UserAction::SetQuery(query));
+        Message::CommitSearch { query, epoch } => {
+            if query == app.state.query && epoch == app.state.search_epoch() {
+                send(app, UserAction::SetQuery { query, epoch });
             }
             Task::none()
         }
@@ -2222,11 +2229,26 @@ mod tests {
         app.actions = Some(Arc::new(actions));
         let _ = update(&mut app, Message::SearchInput("a".into()));
         let _ = update(&mut app, Message::SearchInput("ab".into()));
-        let _ = update(&mut app, Message::CommitSearch("a".into()));
-        let _ = update(&mut app, Message::CommitSearch("ab".into()));
+        let _ = update(
+            &mut app,
+            Message::CommitSearch {
+                query: "a".into(),
+                epoch: 1,
+            },
+        );
+        let _ = update(
+            &mut app,
+            Message::CommitSearch {
+                query: "ab".into(),
+                epoch: 2,
+            },
+        );
         assert_eq!(
             rx.try_recv().expect("latest search"),
-            UserAction::SetQuery("ab".into())
+            UserAction::SetQuery {
+                query: "ab".into(),
+                epoch: 2,
+            }
         );
         assert!(rx.try_recv().is_err());
     }

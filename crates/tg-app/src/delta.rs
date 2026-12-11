@@ -125,8 +125,18 @@ pub enum Delta {
     Search {
         query: String,
         hits: Vec<SearchHit>,
+        /// Query epoch assigned by the shell when the text changed; a
+        /// result whose epoch is no longer current is dropped by `State`,
+        /// including the A->B->A case where the strings match again.
+        epoch: u64,
+        /// Selection epoch captured when the search started; relevance-bound
+        /// results die with the selection that requested them.
+        selection_epoch: u64,
     },
-    Query(String),
+    Query {
+        query: String,
+        epoch: u64,
+    },
     Draft(String),
     Reply(Option<MsgId>),
     Editing(Option<MsgId>),

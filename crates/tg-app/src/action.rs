@@ -11,7 +11,12 @@ pub enum UserAction {
     Bootstrap,
     SelectChat(ChatId),
     SelectFolder(i64),
-    SetQuery(String),
+    SetQuery {
+        query: String,
+        /// Monotonic token assigned by the shell on each keystroke so a
+        /// late search result can be told apart from a fresh one.
+        epoch: u64,
+    },
     Send {
         chat: ChatId,
         text: String,

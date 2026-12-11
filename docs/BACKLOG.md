@@ -48,10 +48,12 @@ reviews the diff after the tests).
 
 ## Next audit finding
 
-8. **A05 — no selection epoch or cancellation** — normal — Open. Search is
-   relevance-bound but late `Delta::Search` results are applied unconditionally
-   by `Worker::handle`; there is no epoch guard for A→B→A. tdesktop keeps
-   chat-list search and in-chat search as separate surfaces; see note below.
+8. **A05 — no selection epoch or cancellation** — normal — **Closed in code
+   2026-12-11:** `Delta::Query`/`Delta::Search` carry monotonic query and
+   selection epochs (assigned by the shell, bumped on selection), the worker
+   rechecks both after every search await and suppresses stale errors, and
+   `State` drops stale results including the A→B→A case. Covered by the
+   state epoch tests and the shell debounce test.
 
 ## ROADMAP slices
 

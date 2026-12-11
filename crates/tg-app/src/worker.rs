@@ -163,22 +163,47 @@ impl<C: TgClient> Worker<C> {
             UserAction::Bootstrap => self.bootstrap().await,
             UserAction::SelectChat(id) => self.select_chat(id).await,
             UserAction::SelectFolder(id) => self.apply(Delta::ActiveFolder(id)),
-            UserAction::SetQuery(query) => {
-                self.state.apply(Delta::Query(query.clone()));
+            UserAction::SetQuery { query, epoch } => {
+                self.state.apply(Delta::Query {
+                    query: query.clone(),
+                    epoch,
+                });
+                let selection_epoch = self.state.selection_epoch();
+                let stale = |worker: &Self| {
+                    worker.state.search_epoch() != epoch
+                        || worker.state.selection_epoch() != selection_epoch
+                };
                 let mut hits = match self.client.search(query.clone()).await {
                     Ok(hits) => hits,
                     Err(error) => {
-                        self.report_error("Search failed", &error);
+                        if !stale(self) {
+                            self.report_error("Search failed", &error);
+                        }
                         Vec::new()
                     }
                 };
+                if stale(self) {
+                    return;
+                }
                 if let Some(chat) = self.state.selected {
                     match self.client.search_in_chat(chat, query.clone()).await {
                         Ok(local) => hits = crate::search::merge(local, hits),
-                        Err(error) => self.report_error("Chat search failed", &error),
+                        Err(error) => {
+                            if !stale(self) {
+                                self.report_error("Chat search failed", &error);
+                            }
+                        }
                     }
                 }
-                self.apply(Delta::Search { query, hits });
+                if stale(self) {
+                    return;
+                }
+                self.apply(Delta::Search {
+                    query,
+                    hits,
+                    epoch,
+                    selection_epoch,
+                });
             }
             UserAction::Send {
                 chat,
@@ -1924,7 +1949,12 @@ mod tests {
         worker.handle(UserAction::SelectChat(10)).await;
         while deltas.try_recv().is_ok() {}
 
-        worker.handle(UserAction::SetQuery("message".into())).await;
+        worker
+            .handle(UserAction::SetQuery {
+                query: "message".into(),
+                epoch: 1,
+            })
+            .await;
 
         let mut hits = Vec::new();
         while let Ok(delta) = deltas.try_recv() {

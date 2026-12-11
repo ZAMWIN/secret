@@ -35,6 +35,11 @@ pub struct State {
     pub active_folder: i64,
     pub search: Vec<SearchHit>,
     pub query: String,
+    /// Epoch of the current query, assigned by the shell on each change.
+    search_epoch: u64,
+    /// Bumped on every selection change so in-flight relevance-bound
+    /// search results are dropped when their chat is left behind.
+    selection_epoch: u64,
     pub draft: String,
     pub reply_to: Option<MsgId>,
     pub editing: Option<MsgId>,
@@ -68,6 +73,8 @@ impl Default for State {
             folders: Vec::new(),
             search: Vec::new(),
             query: String::new(),
+            search_epoch: 0,
+            selection_epoch: 0,
             draft: String::new(),
             reply_to: None,
             editing: None,
@@ -97,6 +104,16 @@ impl State {
             history_cap,
             ..Self::default()
         }
+    }
+
+    /// Epoch of the current search query.
+    pub fn search_epoch(&self) -> u64 {
+        self.search_epoch
+    }
+
+    /// Selection epoch, bumped whenever the open chat changes.
+    pub(crate) fn selection_epoch(&self) -> u64 {
+        self.selection_epoch
     }
 
     /// Apply one incremental change.
@@ -223,7 +240,10 @@ impl State {
                     message.reactions = reactions;
                 }
             }
-            Delta::Selected(id) => self.selected = id,
+            Delta::Selected(id) => {
+                self.selected = id;
+                self.selection_epoch = self.selection_epoch.wrapping_add(1);
+            }
             Delta::ChatRead(chat) => {
                 if let Some(found) = self.chats.iter_mut().find(|row| row.id == chat) {
                     found.unread = 0;
@@ -246,15 +266,26 @@ impl State {
                 self.refresh_folders();
             }
             Delta::ActiveFolder(id) => self.active_folder = id,
-            Delta::Search { query, hits } => {
-                // Late results are dropped once the query has moved on.
-                if query == self.query {
+            Delta::Search {
+                query,
+                hits,
+                epoch,
+                selection_epoch,
+            } => {
+                // Late results are dropped once the query or the selection
+                // has moved on; the epoch check also covers A->B->A, where
+                // the query strings match again but the request is stale.
+                if epoch == self.search_epoch
+                    && selection_epoch == self.selection_epoch
+                    && query == self.query
+                {
                     self.search = hits;
                 }
             }
-            Delta::Query(query) => {
+            Delta::Query { query, epoch } => {
                 self.query_key = query.to_lowercase();
                 self.query = query;
+                self.search_epoch = epoch;
                 // Results for the previous query must not appear under the new one.
                 self.search.clear();
             }
@@ -609,7 +640,10 @@ mod tests {
     #[test]
     fn a_late_search_result_for_an_old_query_is_ignored() {
         let mut state = State::new();
-        state.apply(Delta::Query("new".into()));
+        state.apply(Delta::Query {
+            query: "new".into(),
+            epoch: 1,
+        });
         let hit = SearchHit {
             chat_id: 1,
             message_id: Some(2),
@@ -620,16 +654,96 @@ mod tests {
         state.apply(Delta::Search {
             query: "old".into(),
             hits: vec![hit.clone()],
+            epoch: 0,
+            selection_epoch: 0,
         });
         assert!(state.search.is_empty());
 
         state.apply(Delta::Search {
             query: "new".into(),
             hits: vec![hit.clone()],
+            epoch: 1,
+            selection_epoch: 0,
         });
         assert_eq!(state.search, vec![hit]);
 
-        state.apply(Delta::Query("newer".into()));
+        state.apply(Delta::Query {
+            query: "newer".into(),
+            epoch: 2,
+        });
+        assert!(state.search.is_empty());
+    }
+
+    #[test]
+    fn a_late_search_result_after_returning_to_the_same_query_is_ignored() {
+        // A -> B -> A: the strings match again, but the result belongs to
+        // the first A request and must not replace the second one's.
+        let mut state = State::new();
+        state.apply(Delta::Query {
+            query: "a".into(),
+            epoch: 1,
+        });
+        state.apply(Delta::Query {
+            query: "ab".into(),
+            epoch: 2,
+        });
+        state.apply(Delta::Query {
+            query: "a".into(),
+            epoch: 3,
+        });
+        let stale = SearchHit {
+            chat_id: 1,
+            message_id: Some(1),
+            title: "stale".into(),
+            snippet: "first a".into(),
+        };
+        let fresh = SearchHit {
+            chat_id: 2,
+            message_id: Some(2),
+            title: "fresh".into(),
+            snippet: "second a".into(),
+        };
+
+        state.apply(Delta::Search {
+            query: "a".into(),
+            hits: vec![stale],
+            epoch: 1,
+            selection_epoch: 0,
+        });
+        assert!(state.search.is_empty(), "stale epoch must be dropped");
+
+        state.apply(Delta::Search {
+            query: "a".into(),
+            hits: vec![fresh.clone()],
+            epoch: 3,
+            selection_epoch: 0,
+        });
+        assert_eq!(state.search, vec![fresh]);
+    }
+
+    #[test]
+    fn a_search_result_after_a_selection_change_is_ignored() {
+        // In-chat hits are relevance-bound: selecting another chat while a
+        // search is in flight invalidates its epoch.
+        let mut state = State::new();
+        state.apply(Delta::Query {
+            query: "a".into(),
+            epoch: 1,
+        });
+        state.apply(Delta::Selected(Some(10)));
+        let hit = SearchHit {
+            chat_id: 10,
+            message_id: Some(1),
+            title: "old chat".into(),
+            snippet: "hit".into(),
+        };
+
+        state.apply(Delta::Search {
+            query: "a".into(),
+            hits: vec![hit],
+            epoch: 1,
+            selection_epoch: 0,
+        });
         assert!(state.search.is_empty());
     }
 
@@ -637,19 +751,31 @@ mod tests {
     fn a_rename_updates_the_search_key_and_removal_drops_it() {
         let mut state = State::new();
         state.apply(Delta::Chats(vec![chat(1, 1, false), chat(2, 2, false)]));
-        state.apply(Delta::Query("chat 1".into()));
+        state.apply(Delta::Query {
+            query: "chat 1".into(),
+            epoch: 1,
+        });
         assert_eq!(state.visible_chats().len(), 1);
 
         let mut renamed = chat(1, 1, false);
         renamed.title = "Team Standup".into();
         state.apply(Delta::ChatUpsert(renamed));
-        state.apply(Delta::Query("standup".into()));
+        state.apply(Delta::Query {
+            query: "standup".into(),
+            epoch: 2,
+        });
         assert_eq!(state.visible_chats().len(), 1);
-        state.apply(Delta::Query("chat 1".into()));
+        state.apply(Delta::Query {
+            query: "chat 1".into(),
+            epoch: 3,
+        });
         assert!(state.visible_chats().is_empty());
 
         state.apply(Delta::ChatRemoved(1));
-        state.apply(Delta::Query("standup".into()));
+        state.apply(Delta::Query {
+            query: "standup".into(),
+            epoch: 4,
+        });
         assert!(state.visible_chats().is_empty());
     }
 

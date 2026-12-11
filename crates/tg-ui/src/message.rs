@@ -32,8 +32,8 @@ pub enum Message {
     ComposerInput(String),
     /// Search field changed; debounced before `CommitSearch`.
     SearchInput(String),
-    /// Debounce timer fired.
-    CommitSearch(String),
+    /// Debounce timer fired; carries the query's epoch.
+    CommitSearch { query: String, epoch: u64 },
     /// The single in-flight background draft write has completed.
     DraftSaved(Option<String>),
     /// The single in-flight background preferences write has completed.
