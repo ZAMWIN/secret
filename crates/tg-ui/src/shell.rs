@@ -12,7 +12,7 @@ use iced::futures::{SinkExt, Stream};
 use iced::widget::text::Wrapping;
 use iced::widget::{
     button, center as center_widget, column, container, image, mouse_area, opaque, operation, row,
-    stack, text, text_input, Column, Space,
+    scrollable, stack, text, text_input, Column, Space,
 };
 use iced::{keyboard, time, Color, ContentFit, Element, Fill, Subscription, Task};
 use tg_app::delta::{Delta, LoginStep, Status};
@@ -103,6 +103,23 @@ struct PhotoViewer {
     preview_path: Option<std::path::PathBuf>,
     image: Option<image::Handle>,
     error: Option<String>,
+    /// Fit-to-window is 1.0; larger values render into a scrollable.
+    zoom: f32,
+}
+
+/// Maximum lightbox zoom factor.
+const MAX_PHOTO_ZOOM: f32 = 4.0;
+
+fn zoom_in(zoom: f32) -> f32 {
+    (zoom * 1.25).min(MAX_PHOTO_ZOOM)
+}
+
+fn zoom_out(zoom: f32) -> f32 {
+    (zoom / 1.25).max(1.0)
+}
+
+fn zoom_percent(zoom: f32) -> u32 {
+    (zoom * 100.0).round().max(1.0) as u32
 }
 
 impl Default for App {
@@ -693,6 +710,7 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
                 preview_path: message.media_path.clone(),
                 image: None,
                 error: None,
+                zoom: 1.0,
             });
             send(
                 app,
@@ -705,6 +723,24 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
         }
         Message::ClosePhoto => {
             app.photo_viewer = None;
+            Task::none()
+        }
+        Message::PhotoZoomIn => {
+            if let Some(viewer) = app.photo_viewer.as_mut() {
+                viewer.zoom = zoom_in(viewer.zoom);
+            }
+            Task::none()
+        }
+        Message::PhotoZoomOut => {
+            if let Some(viewer) = app.photo_viewer.as_mut() {
+                viewer.zoom = zoom_out(viewer.zoom);
+            }
+            Task::none()
+        }
+        Message::PhotoZoomReset => {
+            if let Some(viewer) = app.photo_viewer.as_mut() {
+                viewer.zoom = 1.0;
+            }
             Task::none()
         }
         Message::ToggleSearch => {
@@ -1160,40 +1196,70 @@ fn photo_viewer(
     window_height: u32,
     tokens: &ThemeTokens,
 ) -> Element<'static, Message> {
-    let photo: Element<'_, Message> = if let Some(handle) = &viewer.image {
-        image(handle.clone())
-            .width(Fill)
-            .height(Fill)
-            .content_fit(ContentFit::Contain)
-            .into()
-    } else if let Some(path) = &viewer.preview_path {
-        image(image::Handle::from_path(path.clone()))
-            .width(Fill)
-            .height(Fill)
-            .content_fit(ContentFit::Contain)
-            .into()
+    let max_width = (window_width as f32 * 0.92).max(400.0);
+    let max_height = (window_height as f32 * 0.92).max(320.0);
+    let make_image = |width: iced::Length, height: iced::Length| -> Element<'_, Message> {
+        if let Some(handle) = &viewer.image {
+            image(handle.clone())
+                .width(width)
+                .height(height)
+                .content_fit(ContentFit::Contain)
+                .into()
+        } else if let Some(path) = &viewer.preview_path {
+            image(image::Handle::from_path(path.clone()))
+                .width(width)
+                .height(height)
+                .content_fit(ContentFit::Contain)
+                .into()
+        } else {
+            container(text("Loading photo…").size(14).color(tokens.text))
+                .width(width)
+                .height(height)
+                .center_x(Fill)
+                .center_y(Fill)
+                .into()
+        }
+    };
+    // Past fit-to-window the image renders at the zoomed size inside a
+    // scrollable, so every part of the photo can be scrolled into view.
+    let photo: Element<'_, Message> = if viewer.zoom > 1.0 {
+        scrollable(make_image(
+            iced::Length::Fixed(max_width * viewer.zoom),
+            iced::Length::Fixed(max_height * viewer.zoom),
+        ))
+        .width(Fill)
+        .height(Fill)
+        .into()
     } else {
-        container(text("Loading photo…").size(14).color(tokens.text))
+        container(make_image(Fill, Fill))
+            .width(Fill)
+            .height(Fill)
             .center_x(Fill)
             .center_y(Fill)
             .into()
     };
-    let max_width = (window_width as f32 * 0.92).max(400.0);
-    let max_height = (window_height as f32 * 0.92).max(320.0);
     let mut content = column![
         row![
             text("Photo").size(14).color(tokens.text),
             Space::new().width(Fill),
+            button(text("−").size(14).color(tokens.text))
+                .on_press(Message::PhotoZoomOut)
+                .style(Tokens::flat_button(tokens.header_bg, tokens.text)),
+            text(format!("{}%", zoom_percent(viewer.zoom)))
+                .size(12)
+                .color(tokens.muted),
+            button(text("+").size(14).color(tokens.text))
+                .on_press(Message::PhotoZoomIn)
+                .style(Tokens::flat_button(tokens.header_bg, tokens.text)),
+            button(text("Fit").size(12).color(tokens.text))
+                .on_press(Message::PhotoZoomReset)
+                .style(Tokens::flat_button(tokens.header_bg, tokens.text)),
             button(text("✕").size(16).color(tokens.text))
                 .on_press(Message::ClosePhoto)
                 .style(Tokens::flat_button(tokens.header_bg, tokens.text)),
         ]
         .align_y(iced::alignment::Vertical::Center),
-        container(photo)
-            .width(Fill)
-            .height(Fill)
-            .center_x(Fill)
-            .center_y(Fill),
+        photo,
     ]
     .width(Fill)
     .height(Fill)
@@ -2246,6 +2312,62 @@ mod tests {
         app.menu = Some(target);
         let _ = update(&mut app, Message::Copy("message".into()));
         assert_eq!(app.menu, None);
+    }
+
+    #[test]
+    fn photo_zoom_steps_clamp_at_fit_and_maximum() {
+        assert_eq!(zoom_in(1.0), 1.25);
+        assert_eq!(zoom_in(3.9), MAX_PHOTO_ZOOM);
+        assert_eq!(zoom_out(1.25), 1.0);
+        assert_eq!(zoom_out(1.0), 1.0);
+        assert_eq!(zoom_percent(1.0), 100);
+        assert_eq!(zoom_percent(1.25), 125);
+    }
+
+    #[test]
+    fn photo_zoom_messages_update_and_reset_the_viewer() {
+        let mut app = App::default();
+        app.state.messages.insert(
+            10,
+            vec![tg_app::model::Message {
+                id: 42,
+                chat_id: 10,
+                sender_id: 2,
+                sender_name: "Ada".into(),
+                sender_color: 0,
+                text: String::new(),
+                rich_text: None,
+                date: 0,
+                outgoing: false,
+                state: tg_app::model::SendState::Sent,
+                reply: None,
+                media: Some(MediaKind::Photo),
+                media_dimensions: Some((800, 600)),
+                media_path: Some("preview.png".into()),
+                edited: false,
+                random_id: 0,
+                views: 0,
+                media_duration: 0,
+                author_signature: String::new(),
+                reactions: Vec::new(),
+            }],
+        );
+
+        let _ = update(&mut app, Message::OpenPhoto { chat: 10, id: 42 });
+        assert_eq!(app.photo_viewer.as_ref().map(|v| v.zoom), Some(1.0));
+
+        let _ = update(&mut app, Message::PhotoZoomIn);
+        assert_eq!(app.photo_viewer.as_ref().map(|v| v.zoom), Some(1.25));
+        let _ = update(&mut app, Message::PhotoZoomIn);
+        let _ = update(&mut app, Message::PhotoZoomOut);
+        assert_eq!(app.photo_viewer.as_ref().map(|v| v.zoom), Some(1.25));
+        let _ = update(&mut app, Message::PhotoZoomReset);
+        assert_eq!(app.photo_viewer.as_ref().map(|v| v.zoom), Some(1.0));
+
+        // Zooming with no viewer open is a no-op.
+        let _ = update(&mut app, Message::ClosePhoto);
+        let _ = update(&mut app, Message::PhotoZoomIn);
+        assert!(app.photo_viewer.is_none());
     }
 
     #[test]

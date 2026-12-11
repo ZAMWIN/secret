@@ -94,6 +94,12 @@ pub enum Message {
     OpenPhoto { chat: i64, id: i64 },
     /// Close the photo viewer.
     ClosePhoto,
+    /// Zoom the photo viewer in one step.
+    PhotoZoomIn,
+    /// Zoom the photo viewer out one step.
+    PhotoZoomOut,
+    /// Return the photo viewer to fit-to-window.
+    PhotoZoomReset,
     /// Ask for confirmation before contacting Telegram.
     ConfirmDelete { chat: i64, id: i64 },
     /// Dismiss any open menu or overlay.
