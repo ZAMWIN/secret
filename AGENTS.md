@@ -6,7 +6,9 @@ tg-rs is a keyboard-first native Telegram client for Windows. Read
 ## Stack
 
 - Rust 2021, MSRV 1.88; Tokio;
-  grammers 0.12 (MTProto); Iced 0.14.0 (wgpu primary, tiny-skia fallback).
+  grammers 0.12 (MTProto, **frozen escape hatch**, ADR 0010); TDLib via
+  vendored `tdlib-rs` (**default backend**); Iced 0.14.0 (tiny-skia
+  **default renderer**, ADR 0011; wgpu opt-in).
 - `dotenvy` reads `.env` only at runtime; `thiserror` in library modules,
   `anyhow` at boundaries; `tracing` for logs (network details at debug level).
 - New dependencies are limited to `iced` (wgpu/tiny-skia/tokio/svg/image/lazy),
@@ -30,9 +32,25 @@ tg-rs is a keyboard-first native Telegram client for Windows. Read
   bridge, markup) lives in `tg-app`; the app reaches the protocol only through
   the `TgClient` seam, and `tdlib_rs` types stay inside the three td-* modules
   there. No UI types here.
-- TDLib calls are typed `tdlib_rs` functions only — never raw JSON strings.
-  Check [docs/tdlib-cookbook.md](docs/tdlib-cookbook.md) and the generated
-  types before using a new call, and extend the cookbook in the same change.
+- TDLib calls are typed `tdlib_rs` functions through `td-core`/the `tg-app`
+  adapter only — never raw JSON strings. Verify names against the generated
+  types of the **vendored** `tdlib-rs` and `reference/td` at the **pinned
+  tdjson 1.8.61** (upstream `main` may differ — the `gift.background`
+  lesson); check [docs/tdlib-cookbook.md](docs/tdlib-cookbook.md) and extend
+  it in the same change. Every new call needs a fixture/unit test where the
+  mapping is pure. Message/chat-bearing calls go through `td_core::call`
+  (panic containment).
+- Renderer: tiny-skia is the default (ADR 0011). Decode before render: image
+  kinds render only from decoded rasters (tiny-skia panics on undecodable
+  path handles); never rely on image `border_radius` (avatars use a software
+  circular mask). New image views follow the same rule.
+- Storage: `optimizeStorage` goes only through the `TgClient` seam / pure
+  `storage_plan`. Never promise an absolute cap (empty file-type filters
+  spare thumbnails/photos/stickers/wallpapers; immunity window applies).
+  Directory inspection is sizes/counts only, never listings.
+- Memory: use the canonical metric vocabulary in [MEMORY.md](docs/MEMORY.md)
+  §0 (headless `--mem-report` ≠ Working Set ≠ WMI `WorkingSetPrivate`); every
+  figure names binary, renderer, backend, scenario, time. Headless ≠ GUI.
 - `crates/tg-app/`: the ONLY writer of `State`. `Worker` takes `UserAction`
   and `LiveEvent`, emits immutable `Delta` snapshots. UI actions are
   prioritised with a biased `tokio::select!`; no lock is held across an await.
@@ -73,6 +91,26 @@ tg-rs is a keyboard-first native Telegram client for Windows. Read
 - Persisted JSON: new fields get #[serde(default)]; keep a version field; old files must still load.
 - Commits: one plain subject line, no assistant trailers, no backup branches before history rewrites.
 - Process levels: trivial (UI-only) / normal (tests first) / risky (tg-core, read state, session: the owner reviews the diff).
+
+## Docs and process conventions
+
+- Docs are English, terse. One fact, one home (single-source map):
+  MVP.md = release gates; BACKLOG.md = order; PROGRESS.md = evidence
+  journal (append-only, never restate test counts — link the run-log);
+  ROADMAP.md = phase history + FINISH-1; FEATURES.md = Auto/Manual-pending
+  matrix; STATUS.md = audit table + ignored tests; MEMORY.md = metrics;
+  STORAGE.md = disk policy; MANUAL_TESTS.md = owner-live checklist;
+  DECISIONS.md = decision registry.
+- Statuses are exactly `Auto`, `Manual-pending`, `OWNER DECISION`.
+  Timestamps carry `+04:00`. No secrets, paths or ids in docs; examples use
+  placeholders only. Live claims are Manual-pending until the owner runs them.
+- Process: written plan → owner «погнали» → sequential slices, tests first.
+  One agent owns a file at a time (e.g. `td_real.rs`). >5 iterations on one
+  problem → record Manual-pending in PROGRESS and move on. Gates + one
+  commit per slice; `git add` by explicit doc/code paths only, never `-A`;
+  BACKLOG.md order is owner-ordered — never reshuffle or mark done/deferred
+  without the owner. Live checks are owner-only; automated tests are
+  mock/fixtures only.
 
 ## Feature gate
 

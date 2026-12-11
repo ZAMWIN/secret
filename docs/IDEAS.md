@@ -31,6 +31,21 @@ All sources below are recorded only at README level; no claim is made about fork
 | Streamer mode: hide names/numbers/previews | tdesktop forks (README level) | medium | UI only. | post-MVP |
 | Font choice/scale | tdesktop forks (README level) | small | Font scale already exists as persisted `font_percent`; a font-family choice was not found. | post-MVP |
 
+## Proposed 2026-12-12 (agent) — awaiting owner, not backlog order
+
+Recorded per owner direction (parity first; plugins deferred; TUI after
+the seam is proven). None of these enters BACKLOG.md order without the
+owner; costs are judgement, **Unverified**.
+
+| Idea | Sketch | Note | Status |
+|---|---|---|---|
+| Icon packs | Swappable semantic icon sets behind the existing icon abstraction | UI-only; keep the current set as default | proposed (agent) |
+| Font-metrics abstraction in layout-core | Replace the current width *estimate* (not renderer measurement) with measured metrics behind one seam | A custom font would otherwise break ellipsis/bubble width; the estimate is a known approximation (see BACKLOG FP3-4 note) | proposed (agent) |
+| Rail position top/left/right/bottom | Full `LayoutConfig.rail_side` support incl. horizontal rails | Top/bottom currently fall back to left/right edges | proposed (agent) |
+| TUI frontend | ratatui + crossterm over the same `tg-app` seam (`Worker`/`State`/`Delta`); media via kitty/sixel where supported | Only after the GUI proves the seam; no protocol duplication (reuse `TgClient`) | proposed (agent), deferred until seam proven |
+| WASM plugin tiers | UI → events → actions tiers; import section as the capability declaration (what the host grants is declared, not inferred) | **Deferred** per owner direction; capability model must be designed before any loader | deferred (owner direction) |
+| Linux / Flatpak (stretch) | Package a vendored `libtdjson.so` with the same SHA-256 pin discipline as Windows | Phase C; not promised for v0.1 (see MANUAL_TESTS device matrix) | proposed (agent), stretch |
+
 ## Do not implement
 
 - Delete-for-everyone checked by default: irreversible default.

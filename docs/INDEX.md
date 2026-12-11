@@ -29,7 +29,14 @@ graph. The vault config ignores `reference/`, `target/`, `.agents/` and
 ## Decisions
 
 - [Decision ledger](decisions/DECISIONS.md) · [request classes](decisions/REQUEST_CLASSES.md) · [grammers over tdlib](decisions/0001-grammers-over-tdlib.md) · [Slint for UI](decisions/0002-slint-for-ui.md) · [security before code](decisions/0003-security-before-code.md)
-- ADRs: [0001 GPLv3](adr/0001-relicense-gplv3.md) · [0002 rewrite](adr/0002-ui-app-rewrite.md) · [0003 search](adr/0003-local-search.md) · [0004 Iced](adr/0004-iced-0-14.md) · [0005 subscription bridge](adr/0005-tokio-subscription-bridge.md) · [0006 layout as data](adr/0006-layout-as-data.md) · [0007 workspace](adr/0007-workspace-crates.md) · [0008 no Tantivy](adr/0008-no-tantivy-in-new-core.md) · [0009 TDLib](adr/0009-tdlib-evaluation.md) · [0010 sole backend](adr/0010-tdlib-sole-backend.md) · [TDLib cookbook](tdlib-cookbook.md)
+- ADRs: [index](adr/README.md) · [0001 GPLv3](adr/0001-relicense-gplv3.md) · [0002 rewrite](adr/0002-ui-app-rewrite.md) · [0003 search](adr/0003-local-search.md) · [0004 Iced](adr/0004-iced-0-14.md) · [0005 subscription bridge](adr/0005-tokio-subscription-bridge.md) · [0006 layout as data](adr/0006-layout-as-data.md) · [0007 workspace](adr/0007-workspace-crates.md) · [0008 no Tantivy](adr/0008-no-tantivy-in-new-core.md) · [0009 TDLib](adr/0009-tdlib-evaluation.md) · [0010 sole backend](adr/0010-tdlib-sole-backend.md) · [0011 renderer](adr/0011-renderer-backend.md) · [TDLib cookbook](tdlib-cookbook.md)
+
+## Memory / storage / audit evidence
+
+- [Memory](MEMORY.md) — canonical metric vocabulary, measurements, open budget decision.
+- [Storage](STORAGE.md) — STOR-1 analysis + implemented STOR-2 policy.
+- [Status](STATUS.md) — audit-table sync, vendor patch record, ignored tests.
+- [tdlib-rs review](TDLIB_RS_REVIEW.md) — vendored-crate review and A/B/C/D options (B-lite taken).
 
 ## Crate maps
 

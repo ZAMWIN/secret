@@ -53,3 +53,17 @@ APIs for the official schema — the compiler is the documentation.
 - RSS budget in MB with one chat open (carried from ADR 0009).
 - Native MTProto proxy vs SOCKS5 bridge as the default external route,
   after the live smoke discriminates them.
+
+## Addendum (2026-12-11/12, docs-polish-2)
+
+The removal gate above was fixed **numerically** in PROGRESS.md
+(2026-12-11): seven PASS criteria — (1) login on all three routes,
+(2) folders/order/pinned correct, (3) history both directions without
+reopening, (4) send/receive + reactions + reply quotes, (5)
+logout→relogin, (6) launch→dialogs ≤30 s, (7) release-GUI memory in the
+canonical scenario (MEMORY.md §0/§4) at or below the budget. Criterion
+(7)'s numeric value is still an open OWNER DECISION (candidate
+formulations conflict; see DECISIONS.md). Retirement remains gated:
+escape-hatch release first, then the removal slice, PORTING update and
+archive tag. None of this has been owner-verified live yet
+(Manual-pending).
