@@ -434,6 +434,79 @@ async fn fetch_dialog(
     Some(mapped)
 }
 
+/// Fetch one folder definition behind the concurrency semaphore.
+async fn fetch_one_folder(
+    client: TdClient,
+    info: tdlib_rs::types::ChatFolderInfo,
+    semaphore: Arc<tokio::sync::Semaphore>,
+) -> Option<Folder> {
+    let _permit = semaphore.acquire().await.ok()?;
+    let tdlib_rs::enums::ChatFolder::ChatFolder(folder) =
+        match td_core::call(tdlib_rs::functions::get_chat_folder(info.id, client.id())).await {
+            Ok(folder) => folder,
+            Err(error) => {
+                tracing::warn!(folder_id = info.id, %error, "skipping folder after failed fetch");
+                return None;
+            }
+        };
+    Some(Folder {
+        id: FOLDER_OFFSET + i64::from(info.id),
+        title: info.name.text.text,
+        icon: "folder".into(),
+        include_peers: folder.included_chat_ids,
+        exclude_peers: folder.excluded_chat_ids,
+        contacts: folder.include_contacts,
+        non_contacts: folder.include_non_contacts,
+        bots: folder.include_bots,
+        groups: folder.include_groups,
+        broadcasts: folder.include_channels,
+        exclude_muted: folder.exclude_muted,
+        exclude_read: folder.exclude_read,
+        exclude_archived: folder.exclude_archived,
+        ..Folder::default()
+    })
+}
+
+/// Folder list with the built-in All/Archived rows plus one entry per
+/// server folder, fetched with bounded concurrency (order preserved).
+/// A folder whose definition cannot be fetched is skipped with a warning
+/// instead of failing the whole list.
+pub(crate) async fn fetch_folders(
+    infos: Vec<tdlib_rs::types::ChatFolderInfo>,
+    client: &TdClient,
+) -> Vec<Folder> {
+    let mut folders = vec![
+        Folder {
+            id: 0,
+            title: "All Chats".into(),
+            icon: "chats".into(),
+            ..Folder::default()
+        },
+        Folder {
+            id: 1,
+            title: "Archived".into(),
+            icon: "archive".into(),
+            archived: true,
+            ..Folder::default()
+        },
+    ];
+    let semaphore = Arc::new(tokio::sync::Semaphore::new(DIALOG_FETCH_CONCURRENCY));
+    let mut handles = Vec::with_capacity(infos.len());
+    for info in infos {
+        let client = client.clone();
+        let semaphore = Arc::clone(&semaphore);
+        handles.push(tokio::spawn(async move {
+            fetch_one_folder(client, info, semaphore).await
+        }));
+    }
+    for handle in handles {
+        if let Ok(Some(folder)) = handle.await {
+            folders.push(folder);
+        }
+    }
+    folders
+}
+
 impl TgClient for TdTg {
     async fn chats(&self) -> Result<Vec<Chat>> {
         let mut ids = self.chat_ids(None).await?;
@@ -471,48 +544,11 @@ impl TgClient for TdTg {
     }
 
     async fn folders(&self) -> Result<Vec<Folder>> {
-        let mut folders = vec![
-            Folder {
-                id: 0,
-                title: "All Chats".into(),
-                icon: "chats".into(),
-                ..Folder::default()
-            },
-            Folder {
-                id: 1,
-                title: "Archived".into(),
-                icon: "archive".into(),
-                archived: true,
-                ..Folder::default()
-            },
-        ];
-        for info in self
+        let infos = self
             .bridge
             .folder_infos(std::time::Duration::from_secs(2))
-            .await
-        {
-            let tdlib_rs::enums::ChatFolder::ChatFolder(folder) =
-                tdlib_rs::functions::get_chat_folder(info.id, self.client.id())
-                    .await
-                    .map_err(td_error)?;
-            folders.push(Folder {
-                id: FOLDER_OFFSET + i64::from(info.id),
-                title: info.name.text.text,
-                icon: "folder".into(),
-                include_peers: folder.included_chat_ids,
-                exclude_peers: folder.excluded_chat_ids,
-                contacts: folder.include_contacts,
-                non_contacts: folder.include_non_contacts,
-                bots: folder.include_bots,
-                groups: folder.include_groups,
-                broadcasts: folder.include_channels,
-                exclude_muted: folder.exclude_muted,
-                exclude_read: folder.exclude_read,
-                exclude_archived: folder.exclude_archived,
-                ..Folder::default()
-            });
-        }
-        Ok(folders)
+            .await;
+        Ok(fetch_folders(infos, &self.client).await)
     }
 
     async fn history(

@@ -118,7 +118,10 @@ impl<C: TgClient> Worker<C> {
                 },
                 event = self.live.recv() => match event {
                     Ok(event) => self.live_event(event).await,
-                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                        tracing::warn!(skipped, "live stream lagged; refetching open chat");
+                        self.recover_after_lag().await;
+                    }
                     Err(broadcast::error::RecvError::Closed) => break,
                 },
                 done = self.uploads.recv() => {
@@ -933,6 +936,32 @@ impl<C: TgClient> Worker<C> {
                 }
                 self.report_error("Attachment failed", &error);
             }
+        }
+    }
+
+    /// Recover after the live broadcast dropped events: refetch the open
+    /// chat's newest page and merge it over the loaded window instead of
+    /// trying to replay what was skipped. Dialog rows refresh on their
+    /// next position/last-message update or bootstrap.
+    async fn recover_after_lag(&mut self) {
+        let Some(chat) = self.state.selected else {
+            return;
+        };
+        match self.client.history(chat, i64::MAX, INITIAL_HISTORY).await {
+            Ok(messages) if !messages.is_empty() => {
+                let newest = messages.last().map(|message| message.id);
+                self.apply(Delta::Messages {
+                    chat_id: chat,
+                    messages,
+                    prepend: false,
+                });
+                if let Some(message_id) = newest {
+                    self.queue_read(chat, message_id);
+                    self.remember_unread(chat);
+                }
+            }
+            Ok(_) => {}
+            Err(error) => self.report_status_error(&error),
         }
     }
 
@@ -2119,6 +2148,51 @@ mod tests {
         worker.handle(UserAction::SetAutoDownloadMedia(true)).await;
         worker.request_media(10, vec![3]).await;
         assert_eq!(mock.media_requests(), vec![(10, vec![1]), (10, vec![3])]);
+    }
+
+    #[tokio::test]
+    async fn a_lagged_live_stream_refetches_the_open_chat_history() {
+        let mock = MockTg::new();
+        let live = mock.subscribe();
+        let (_actions, action_rx) = mpsc::unbounded_channel();
+        let (delta_tx, _deltas) = mpsc::unbounded_channel();
+        let mut worker = Worker::new(mock, live, action_rx, delta_tx);
+
+        // Nothing selected: recovery is a no-op, not a panic.
+        worker.recover_after_lag().await;
+
+        worker.state.apply(Delta::Selected(Some(10)));
+        worker.state.apply(Delta::Messages {
+            chat_id: 10,
+            messages: vec![Message {
+                id: 1,
+                chat_id: 10,
+                sender_id: 2,
+                sender_name: "Ada".into(),
+                sender_color: 0x5288c1,
+                text: "stale".into(),
+                rich_text: None,
+                date: 1,
+                outgoing: false,
+                state: SendState::Sent,
+                reply: None,
+                media: None,
+                media_duration: 0,
+                media_dimensions: None,
+                media_path: None,
+                edited: false,
+                random_id: 0,
+                views: 0,
+                reactions: Vec::new(),
+            }],
+            prepend: false,
+        });
+
+        worker.recover_after_lag().await;
+
+        let feed = &worker.state.messages[&10];
+        assert!(feed.len() > 1, "history was refetched: {feed:?}");
+        assert!(feed.iter().all(|message| message.id > 0));
     }
 
     #[tokio::test]

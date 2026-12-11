@@ -70,6 +70,9 @@ pub struct LiveBridge {
     folders: Arc<Mutex<Vec<tdlib_rs::types::ChatFolderInfo>>>,
     folders_ready: Arc<tokio::sync::Notify>,
     sender_names: Arc<Mutex<HashMap<i64, String>>>,
+    /// Chat titles for typing indicators, fetched once per chat instead
+    /// of one `get_chat` round-trip per typing update.
+    typing_names: Arc<Mutex<HashMap<i64, String>>>,
 }
 
 impl Default for LiveBridge {
@@ -88,6 +91,7 @@ impl LiveBridge {
             folders: Arc::default(),
             folders_ready: Arc::default(),
             sender_names: Arc::default(),
+            typing_names: Arc::default(),
         }
     }
 
@@ -138,19 +142,17 @@ impl LiveBridge {
         });
     }
 
-    async fn handle(&self, update: Update, client: &TdClient) {
+    async fn handle(self: &Arc<Self>, update: Update, client: &TdClient) {
         match update {
             Update::NewMessage(update) => {
                 let message = named(map_message(&update.message), client, &self.sender_names).await;
                 self.emit(LiveEvent::NewMessage(message));
             }
             Update::MessageContent(update) => {
-                self.emit_edited(update.chat_id, update.message_id, client)
-                    .await;
+                self.spawn_edited(update.chat_id, update.message_id, client);
             }
             Update::MessageEdited(update) => {
-                self.emit_edited(update.chat_id, update.message_id, client)
-                    .await;
+                self.spawn_edited(update.chat_id, update.message_id, client);
             }
             Update::DeleteMessages(update) => {
                 if update.from_cache {
@@ -193,17 +195,42 @@ impl LiveBridge {
                 if !matches!(update.action, tdlib_rs::enums::ChatAction::Typing) {
                     return;
                 }
-                let name =
-                    match td_core::call(tdlib_rs::functions::get_chat(update.chat_id, client.id()))
-                        .await
-                    {
-                        Ok(tdlib_rs::enums::Chat::Chat(chat)) => chat.title,
-                        _ => "Peer".into(),
-                    };
-                self.emit(LiveEvent::Typing {
-                    chat_id: update.chat_id,
-                    name,
-                });
+                // Title lookup is cached (block-scoped lock, see `named`):
+                // typing updates repeat for seconds and must not each
+                // cost a get_chat round-trip on the bridge loop.
+                let cached = { self.typing_names.lock().await.get(&update.chat_id).cloned() };
+                match cached {
+                    Some(name) => {
+                        self.emit(LiveEvent::Typing {
+                            chat_id: update.chat_id,
+                            name,
+                        });
+                    }
+                    None => {
+                        let bridge = Arc::clone(self);
+                        let client = client.clone();
+                        let chat_id = update.chat_id;
+                        tokio::spawn(async move {
+                            let name = match td_core::call(tdlib_rs::functions::get_chat(
+                                chat_id,
+                                client.id(),
+                            ))
+                            .await
+                            {
+                                Ok(tdlib_rs::enums::Chat::Chat(chat)) => chat.title,
+                                _ => "Peer".into(),
+                            };
+                            {
+                                let mut cache = bridge.typing_names.lock().await;
+                                if cache.len() >= 512 {
+                                    cache.clear();
+                                }
+                                cache.insert(chat_id, name.clone());
+                            }
+                            bridge.emit(LiveEvent::Typing { chat_id, name });
+                        });
+                    }
+                }
             }
             Update::UserStatus(update) => {
                 self.emit(LiveEvent::Presence {
@@ -251,10 +278,12 @@ impl LiveBridge {
                     }
                 }
             }
-            Update::ChatPosition(update) => self.emit_chat_upsert(update.chat_id, client).await,
+            Update::ChatPosition(update) => {
+                self.spawn_chat_upsert(update.chat_id, client);
+            }
             Update::ChatLastMessage(update) => {
                 if update.last_message.is_some() {
-                    self.emit_chat_upsert(update.chat_id, client).await;
+                    self.spawn_chat_upsert(update.chat_id, client);
                 }
             }
             Update::File(update) => self.file(update.file).await,
@@ -264,48 +293,38 @@ impl LiveBridge {
                 // Folder definitions can arrive or change long after the
                 // bootstrap fetch; republish the full list so membership
                 // (including manually placed chats) is recomputed live.
-                let mut folders = vec![
-                    crate::model::Folder {
-                        id: 0,
-                        title: "All Chats".into(),
-                        icon: "chats".into(),
-                        ..crate::model::Folder::default()
-                    },
-                    crate::model::Folder {
-                        id: 1,
-                        title: "Archived".into(),
-                        icon: "archive".into(),
-                        archived: true,
-                        ..crate::model::Folder::default()
-                    },
-                ];
-                for info in &update.chat_folders {
-                    if let Ok(tdlib_rs::enums::ChatFolder::ChatFolder(folder)) =
-                        td_core::call(tdlib_rs::functions::get_chat_folder(info.id, client.id()))
-                            .await
-                    {
-                        folders.push(crate::model::Folder {
-                            id: crate::td_real::FOLDER_OFFSET + i64::from(info.id),
-                            title: info.name.text.text.clone(),
-                            icon: "folder".into(),
-                            include_peers: folder.included_chat_ids,
-                            exclude_peers: folder.excluded_chat_ids,
-                            contacts: folder.include_contacts,
-                            non_contacts: folder.include_non_contacts,
-                            bots: folder.include_bots,
-                            groups: folder.include_groups,
-                            broadcasts: folder.include_channels,
-                            exclude_muted: folder.exclude_muted,
-                            exclude_read: folder.exclude_read,
-                            exclude_archived: folder.exclude_archived,
-                            ..crate::model::Folder::default()
-                        });
-                    }
-                }
-                self.emit(LiveEvent::Folders(folders));
+                // The fetch runs off-loop with bounded concurrency so a
+                // folder burst cannot stall later live updates.
+                let bridge = Arc::clone(self);
+                let client = client.clone();
+                let infos = update.chat_folders;
+                tokio::spawn(async move {
+                    let folders = crate::td_real::fetch_folders(infos, &client).await;
+                    bridge.emit(LiveEvent::Folders(folders));
+                });
             }
             _ => {}
         }
+    }
+
+    /// Fire-and-forget chat upsert: position bursts must not stall the
+    /// bridge loop behind one get_chat each. Each task fetches fresh
+    /// state when it runs, so a late task still emits current data.
+    fn spawn_chat_upsert(self: &Arc<Self>, chat_id: ChatId, client: &TdClient) {
+        let bridge = Arc::clone(self);
+        let client = client.clone();
+        tokio::spawn(async move {
+            bridge.emit_chat_upsert(chat_id, &client).await;
+        });
+    }
+
+    /// Fire-and-forget edited-message refetch, off the bridge loop.
+    fn spawn_edited(self: &Arc<Self>, chat_id: ChatId, message_id: MsgId, client: &TdClient) {
+        let bridge = Arc::clone(self);
+        let client = client.clone();
+        tokio::spawn(async move {
+            bridge.emit_edited(chat_id, message_id, &client).await;
+        });
     }
 
     /// Re-fetch one chat row after a position/last-message update, so the
