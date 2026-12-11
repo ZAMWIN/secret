@@ -822,6 +822,15 @@ impl TgClient for MockTg {
         Ok(())
     }
 
+    async fn mute(&self, chat_id: ChatId, muted: bool) -> anyhow::Result<()> {
+        if let Ok(mut data) = self.data.lock() {
+            if let Some(chat) = data.chats.iter_mut().find(|c| c.id == chat_id) {
+                chat.muted = muted;
+            }
+        }
+        Ok(())
+    }
+
     async fn search(&self, query: String) -> anyhow::Result<Vec<SearchHit>> {
         let needle = query.to_lowercase();
         let mut hits: Vec<SearchHit> = self

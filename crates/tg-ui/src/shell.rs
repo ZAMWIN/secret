@@ -1081,7 +1081,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
     }
     if let Some(ContextTarget::Chat(id)) = app.menu {
         if let Some(row) = app.state.chats.iter().find(|row| row.id == id) {
-            chat = chat.push(chat_menu(id, row.pinned, row.archived, &tokens));
+            chat = chat.push(chat_menu(id, row.pinned, row.archived, row.muted, &tokens));
         }
     }
     chat = chat
@@ -1481,6 +1481,7 @@ fn chat_menu(
     id: i64,
     pinned: bool,
     archived: bool,
+    muted: bool,
     tokens: &ThemeTokens,
 ) -> Element<'static, Message> {
     container(
@@ -1497,6 +1498,12 @@ fn chat_menu(
                 UserAction::Archive {
                     chat: id,
                     archive: !archived,
+                }
+            )),
+            button(text(if muted { "Unmute" } else { "Mute" })).on_press(Message::Action(
+                UserAction::SetMuted {
+                    chat: id,
+                    muted: !muted,
                 }
             )),
             button(text("Close")).on_press(Message::CloseMenu),

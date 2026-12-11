@@ -1118,6 +1118,21 @@ impl TgClient for TdTg {
             .map_err(td_error)
     }
 
+    async fn mute(&self, chat_id: ChatId, muted: bool) -> Result<()> {
+        // Read-modify-write: toggling mute_for must not clobber the
+        // chat's sound/preview choices.
+        let tdlib_rs::enums::Chat::Chat(chat) =
+            td_core::call(tdlib_rs::functions::get_chat(chat_id, self.client.id())).await?;
+        let settings = muted_settings(&chat.notification_settings, muted);
+        td_core::call(tdlib_rs::functions::set_chat_notification_settings(
+            chat_id,
+            settings,
+            self.client.id(),
+        ))
+        .await?;
+        Ok(())
+    }
+
     async fn clear_cache(&self) -> Result<usize> {
         // Optimize to (almost) zero bytes: every cached file is deleted and the
         // returned statistics count what went away.
@@ -1500,6 +1515,27 @@ fn sticker_refs(stickers: &[tdlib_rs::types::Sticker]) -> Vec<crate::model::Stic
                 .unwrap_or(512),
         })
         .collect()
+}
+
+/// `mute_for` value for a mute toggle: indefinite mute uses the
+/// largest int32; unmuting is zero.
+fn mute_for_seconds(muted: bool) -> i32 {
+    if muted {
+        i32::MAX
+    } else {
+        0
+    }
+}
+
+/// The chat's notification settings with only the mute flag changed.
+fn muted_settings(
+    current: &tdlib_rs::types::ChatNotificationSettings,
+    muted: bool,
+) -> tdlib_rs::types::ChatNotificationSettings {
+    let mut settings = current.clone();
+    settings.use_default_mute_for = false;
+    settings.mute_for = mute_for_seconds(muted);
+    settings
 }
 
 /// Map TDLib reaction counters, skipping kinds the client cannot draw.
@@ -2136,6 +2172,27 @@ mod tests {
         assert_eq!(refs[0].emoji, "🐱");
         assert_eq!(refs[0].remote_id, "remote-cat");
         assert_eq!((refs[1].width, refs[1].height), (512, 512));
+    }
+
+    #[test]
+    fn mute_for_seconds_is_indefinite_when_muted_and_zero_when_not() {
+        assert_eq!(super::mute_for_seconds(true), i32::MAX);
+        assert_eq!(super::mute_for_seconds(false), 0);
+
+        // The rest of the chat's notification settings survive a mute toggle.
+        let current = tdlib_rs::types::ChatNotificationSettings {
+            sound_id: 7,
+            show_preview: false,
+            ..Default::default()
+        };
+        let muted = super::muted_settings(&current, true);
+        assert_eq!(muted.mute_for, i32::MAX);
+        assert!(!muted.use_default_mute_for);
+        assert_eq!(muted.sound_id, 7);
+        assert!(!muted.show_preview);
+        let unmuted = super::muted_settings(&current, false);
+        assert_eq!(unmuted.mute_for, 0);
+        assert_eq!(unmuted.sound_id, 7);
     }
 
     #[test]

@@ -170,6 +170,8 @@ pub trait TgClient: Send + Sync + 'static {
         chat_id: ChatId,
         archive: bool,
     ) -> impl Future<Output = anyhow::Result<()>> + Send;
+    fn mute(&self, chat_id: ChatId, muted: bool)
+        -> impl Future<Output = anyhow::Result<()>> + Send;
     fn search(&self, query: String) -> impl Future<Output = anyhow::Result<Vec<SearchHit>>> + Send;
     /// Search inside one chat's history.
     fn search_in_chat(

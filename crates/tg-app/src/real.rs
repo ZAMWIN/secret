@@ -1012,6 +1012,10 @@ impl TgClient for RealTg {
         tg_core::tg::actions::archive_dialog(&self.client, peer, archive).await
     }
 
+    async fn mute(&self, _chat_id: ChatId, _muted: bool) -> Result<()> {
+        anyhow::bail!("mute requires the TDLib backend")
+    }
+
     async fn search(&self, query: String) -> Result<Vec<SearchHit>> {
         let mut hits: Vec<SearchHit> = tg_core::tg::search::search_peers(&self.client, &query)
             .await?

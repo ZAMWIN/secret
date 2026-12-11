@@ -329,6 +329,16 @@ impl<C: TgClient> Worker<C> {
                     }
                 }
             }
+            UserAction::SetMuted { chat, muted } => match self.client.mute(chat, muted).await {
+                Ok(()) => {
+                    if let Some(mut found) = self.state.chats.iter().find(|c| c.id == chat).cloned()
+                    {
+                        found.muted = muted;
+                        self.apply(Delta::ChatUpsert(found));
+                    }
+                }
+                Err(error) => self.report_error("Mute failed", &error),
+            },
             UserAction::Archive { chat, archive } => {
                 if self.client.archive(chat, archive).await.is_ok() {
                     if let Some(mut found) = self.state.chats.iter().find(|c| c.id == chat).cloned()
@@ -2200,6 +2210,53 @@ mod tests {
         let feed = &worker.state.messages[&10];
         assert!(feed.len() > 1, "history was refetched: {feed:?}");
         assert!(feed.iter().all(|message| message.id > 0));
+    }
+
+    #[tokio::test]
+    async fn muting_a_chat_updates_its_row_after_the_client_confirms() {
+        let mock = MockTg::new();
+        let live = mock.subscribe();
+        let (_actions, action_rx) = mpsc::unbounded_channel();
+        let (delta_tx, _deltas) = mpsc::unbounded_channel();
+        let mut worker = Worker::new(mock, live, action_rx, delta_tx);
+        worker.state.apply(Delta::Chats(vec![crate::model::Chat {
+            id: 10,
+            title: "Ada".into(),
+            kind: crate::model::ChatKind::Private,
+            is_contact: false,
+            is_bot: false,
+            initials: "A".into(),
+            color: 0x5288c1,
+            avatar: None,
+            preview: Preview::Text(String::new()),
+            date: 0,
+            unread: 0,
+            pinned: false,
+            order: 0,
+            muted: false,
+            archived: false,
+            unread_mark: false,
+            online: false,
+            draft: String::new(),
+            folders: vec![0],
+            server_folders: Vec::new(),
+        }]));
+
+        worker
+            .handle(UserAction::SetMuted {
+                chat: 10,
+                muted: true,
+            })
+            .await;
+        assert!(worker.state.chats[0].muted);
+
+        worker
+            .handle(UserAction::SetMuted {
+                chat: 10,
+                muted: false,
+            })
+            .await;
+        assert!(!worker.state.chats[0].muted);
     }
 
     #[tokio::test]

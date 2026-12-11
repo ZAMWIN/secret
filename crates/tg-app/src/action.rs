@@ -25,6 +25,11 @@ pub enum UserAction {
     /// The shell's persisted auto-download preference, mirrored into the
     /// worker so preview downloads can be paused without a restart.
     SetAutoDownloadMedia(bool),
+    /// Mute or unmute notifications for one chat.
+    SetMuted {
+        chat: ChatId,
+        muted: bool,
+    },
     Send {
         chat: ChatId,
         text: String,
