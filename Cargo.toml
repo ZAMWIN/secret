@@ -23,3 +23,8 @@ opt-level = 1
 [profile.release]
 lto = "thin"
 codegen-units = 1
+
+# Vendored tdlib-rs 1.4.0 with local schema patches (see vendor/README.md).
+# Remove this section when upstream ships the fixes.
+[patch.crates-io]
+tdlib-rs = { path = "vendor/tdlib-rs" }

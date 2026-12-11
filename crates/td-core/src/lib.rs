@@ -299,6 +299,17 @@ mod tests {
     use std::time::Duration;
 
     #[test]
+    fn a_gift_without_background_deserializes() {
+        // Verbatim tdjson 1.8.61 gift payload (owner live log): no
+        // `background` key. The generated Gift type used to require it
+        // and panicked every getter returning a chat/message with one.
+        const GIFT_JSON: &str = r#"{"@type":"gift","id":"5170250947678437525","publisher_chat_id":0,"sticker":{"@type":"sticker","id":"5203996991054432397","set_id":"778160933443731507","width":512,"height":512,"emoji":"🎁","format":{"@type":"stickerFormatTgs"},"full_type":{"@type":"stickerFullTypeCustomEmoji","custom_emoji_id":"5203996991054432397","needs_repainting":false},"thumbnail":{"@type":"thumbnail","format":{"@type":"thumbnailFormatWebp"},"width":128,"height":128,"file":{"@type":"file","id":1709,"size":5010,"expected_size":5010,"local":{"@type":"localFile","path":"","can_be_downloaded":true,"can_be_deleted":false,"is_downloading_active":false,"is_downloading_completed":false,"download_offset":0,"downloaded_prefix_size":0,"downloaded_size":0},"remote":{"@type":"remoteFile","id":"AAMCAgADFQABaxrwrS_8Xj84g0rgq3tAl7N9q8UAAo1IAAKxTzhIy4HiB7tX_AYBAAdtAAM6BA","unique_id":"AQADjUgAArFPOEhy","is_uploading_active":false,"is_uploading_completed":true,"uploaded_size":5010}}},"sticker":{"@type":"file","id":1710,"size":10199,"expected_size":10199,"local":{"@type":"localFile","path":"","can_be_downloaded":true,"can_be_deleted":false,"is_downloading_active":false,"is_downloading_completed":false,"download_offset":0,"downloaded_prefix_size":0,"downloaded_size":0},"remote":{"@type":"remoteFile","id":"AgADjUgAArFPOEg","unique_id":"AgADjUgAArFPOEg","is_uploading_active":false,"is_uploading_completed":true,"uploaded_size":10199}}},"star_count":25,"default_sell_star_count":21,"upgrade_star_count":0,"upgrade_variant_count":0,"has_colors":false,"is_for_birthday":true,"is_premium":false,"next_send_date":0,"first_send_date":0,"last_send_date":0}"#;
+        let gift: tdlib_rs::types::Gift =
+            serde_json::from_str(GIFT_JSON).expect("gift without background parses");
+        assert_eq!(gift.id, 5170250947678437525);
+    }
+
+    #[test]
     fn mtproto_secret_shape_is_checked_without_logging_it() {
         assert!(super::valid_mtproto_secret(
             "dd000102030405060708090a0b0c0d0e0f"

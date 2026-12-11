@@ -5215,6 +5215,7 @@ name = "td-core"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "serde_json",
  "tdlib-rs",
  "tokio",
  "tracing",
@@ -5223,8 +5224,6 @@ dependencies = [
 [[package]]
 name = "tdlib-rs"
 version = "1.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "22b81aaf77a285bb07e6e5f53d5309964af5a79d2e70fc3d03300a6ae1db4da7"
 dependencies = [
  "dirs 6.0.0",
  "futures-channel",
