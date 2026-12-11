@@ -47,6 +47,10 @@ pub enum Message {
     ToggleSettings,
     /// Rail Edit pressed; folder management is not implemented yet.
     EditFolders,
+    /// Toggle the main-menu drawer.
+    ToggleDrawer,
+    /// Drawer item chosen: close the drawer, then forward to the worker.
+    DrawerAction(UserAction),
     /// Switch the composer emoji panel tab (Emoji / Stickers / GIFs).
     SelectEmojiTab(crate::composer::EmojiTab),
     /// Apply a font scale and persist it.

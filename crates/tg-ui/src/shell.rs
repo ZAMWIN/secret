@@ -81,6 +81,8 @@ pub struct App {
     storage_bytes: Option<u64>,
     /// Active composer panel tab; reset to Emoji when the panel closes.
     emoji_tab: composer::EmojiTab,
+    /// Main-menu drawer visibility (shell-local).
+    drawer_open: bool,
     /// Oldest message id already requested for the open chat.
     older_request: Option<(i64, i64)>,
     /// Newest message id already requested for the open chat.
@@ -175,6 +177,7 @@ impl Default for App {
             settings_open: false,
             storage_bytes: None,
             emoji_tab: composer::EmojiTab::Emoji,
+            drawer_open: false,
             photo_viewer: None,
             last_perf_snapshot: None,
             state,
@@ -774,7 +777,17 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
                 Task::none()
             }
         }
+        Message::ToggleDrawer => {
+            app.drawer_open = !app.drawer_open;
+            Task::none()
+        }
+        Message::DrawerAction(action) => {
+            app.drawer_open = false;
+            send(app, action);
+            Task::none()
+        }
         Message::ToggleSettings => {
+            app.drawer_open = false;
             app.settings_open = !app.settings_open;
             app.emoji_close();
             if app.settings_open {
@@ -1308,6 +1321,9 @@ pub fn view(app: &App) -> Element<'_, Message> {
     if app.settings_open {
         chat = chat.push(settings_panel(app, &tokens));
     }
+    if app.drawer_open {
+        chat = chat.push(drawer_panel(app, &tokens));
+    }
     if let Some(ContextTarget::Chat(id)) = app.menu {
         if let Some(row) = app.state.chats.iter().find(|row| row.id == id) {
             chat = chat.push(chat_menu(id, row.pinned, row.archived, row.muted, &tokens));
@@ -1702,6 +1718,75 @@ fn action_button(
         .into()
 }
 
+/// Main-menu drawer. Only working actions are listed (tdesktop parity):
+/// Saved Messages when the chat is loaded, folder jumps, Settings and
+/// Log out. Unimplemented entries (new group/channel, contacts) are
+/// omitted rather than rendered dead.
+fn drawer_panel<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message> {
+    fn item<'a>(
+        icon: &'static str,
+        label: &'static str,
+        message: Message,
+        tokens: &ThemeTokens,
+    ) -> Element<'a, Message> {
+        button(
+            row![
+                crate::icons::icon(icon, 18),
+                text(label).size(13).color(tokens.text)
+            ]
+            .spacing(10)
+            .align_y(iced::alignment::Vertical::Center),
+        )
+        .width(260)
+        .style(Tokens::flat_button(tokens.header_bg, tokens.text))
+        .on_press(message)
+        .into()
+    }
+    let mut panel = column![].spacing(2).padding(6);
+    if let Some(saved) = app
+        .state
+        .chats
+        .iter()
+        .find(|chat| chat.kind == tg_app::model::ChatKind::Saved)
+    {
+        panel = panel.push(item(
+            "book-bookmark",
+            "Saved Messages",
+            Message::DrawerAction(UserAction::SelectChat(saved.id)),
+            tokens,
+        ));
+    }
+    panel = panel
+        .push(item(
+            "message-circle",
+            "All Chats",
+            Message::DrawerAction(UserAction::SelectFolder(0)),
+            tokens,
+        ))
+        .push(item(
+            "archive",
+            "Archived",
+            Message::DrawerAction(UserAction::SelectFolder(1)),
+            tokens,
+        ))
+        .push(item(
+            "settings",
+            "Settings",
+            Message::ToggleSettings,
+            tokens,
+        ))
+        .push(item(
+            "log-out",
+            "Log Out",
+            Message::DrawerAction(UserAction::Logout),
+            tokens,
+        ));
+    container(panel)
+        .width(272)
+        .style(Tokens::panel(tokens.header_bg))
+        .into()
+}
+
 fn header<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message> {
     let selected = app.state.selected;
     let title = selected
@@ -1741,7 +1826,10 @@ fn header<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message> {
                 .style(Tokens::flat_button(tokens.header_bg, tokens.text)),
         );
     }
-    let bar = row![identity, Space::new().width(Fill), actions]
+    let burger = button(crate::icons::icon("menu", 20))
+        .on_press(Message::ToggleDrawer)
+        .style(Tokens::flat_button(tokens.header_bg, tokens.muted));
+    let bar = row![burger, identity, Space::new().width(Fill), actions]
         .width(Fill)
         .spacing(10)
         .padding([0, 12])
@@ -2638,6 +2726,48 @@ mod tests {
         let _ = update(&mut app, Message::EditFolders);
         assert_eq!(app.notice, "Folder editing is not available yet");
         assert!(app.notice_since.is_some());
+    }
+
+    #[test]
+    fn drawer_toggles_and_actions_close_it() {
+        let mut app = App::default();
+        assert!(!app.drawer_open);
+        let _ = update(&mut app, Message::ToggleDrawer);
+        assert!(app.drawer_open);
+        // Panel builds with a loaded Saved Messages chat.
+        app.state.chats = vec![tg_app::model::Chat {
+            id: 42,
+            title: "Saved Messages".into(),
+            kind: tg_app::model::ChatKind::Saved,
+            is_contact: false,
+            is_bot: false,
+            initials: "S".into(),
+            color: 0,
+            avatar: None,
+            has_photo: false,
+            preview: tg_app::model::Preview::Text(String::new()),
+            date: 0,
+            unread: 0,
+            pinned: false,
+            order: 0,
+            muted: false,
+            archived: false,
+            unread_mark: false,
+            online: false,
+            draft: String::new(),
+            folders: Vec::new(),
+            server_folders: Vec::new(),
+        }];
+        let tokens = ThemeTokens::default();
+        let _ = drawer_panel(&app, &tokens);
+        let _ = update(&mut app, Message::DrawerAction(UserAction::SelectFolder(0)));
+        assert!(!app.drawer_open);
+        // Settings from the drawer also closes it.
+        let _ = update(&mut app, Message::ToggleDrawer);
+        assert!(app.drawer_open);
+        let _ = update(&mut app, Message::ToggleSettings);
+        assert!(!app.drawer_open);
+        assert!(app.settings_open);
     }
 
     #[test]
