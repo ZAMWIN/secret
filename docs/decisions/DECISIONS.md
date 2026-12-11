@@ -71,7 +71,7 @@
 | Consolidate Windows unsafe into a `windows` module | **Defer** — keep links/mem/taskbar as-is now | No churn without a forcing slice. Revisit when the notifications/tray slice adds new unsafe surface; consolidate then, in that slice. |
 | Typed `setOption` storage optimizer | **Research only; keep periodic `optimizeStorage`** | No documented option proven in the pinned schema (STOR-1 §2/§6D). Adopt only if proven against tdjson 1.8.61 with a fixture; periodic plan stands meanwhile. |
 | RX-4 precheck | **Build the picker in FINISH-1 item 4** on `getMessageAvailableReactions` via `td_core::call` | Schema function exists at the pin; refusal path stays RX-3 rollback + toast. Live error codes Manual-pending. Fallback if the call fails: existing chips/👍 behavior, no picker crash. |
-| Notifications / tray / start-minimized | **ADR-first (FINISH-1 item 8)**; prefer existing `windows`-crate APIs; no new dependency without the ADR | New dep/unsafe surface is exactly what the ADR gate exists for. Skeleton only until that slice. |
+| Notifications / tray / start-minimized | **ADR 0012 (accepted 2026-12-12), phased:** phase 1 start-minimized env opt-in implemented (`window::minimize` after login, once); phase 2 tray+balloons via existing `windows` crate only, owner-verified live — no blind unsafe, no new dependency | ADR 0012, ROADMAP FINISH-1 item 8 |
 | TDRS-1 fuller B/C/D | **Stay B-lite** | Revisit D only if `cargo build --release --timings` proves codegen dominates. |
 | Release split (MVP §4 remainder) | **Keep v0.1/v0.2/v0.3+ as written** (agent-recommended, owner to confirm at v0.1 exit) | The split already matches FINISH-1 sequencing; reopening it would reorder owner-approved work. |
 

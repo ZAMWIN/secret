@@ -99,6 +99,9 @@ pub struct App {
     use_test_dc: bool,
     /// Renderer name resolved at startup (About display).
     renderer_active: String,
+    /// Minimize once after login when `TG_RS_START_MINIMIZED=1` (ADR 0012).
+    start_minimized: bool,
+    start_minimized_sent: bool,
     /// Oldest message id already requested for the open chat.
     older_request: Option<(i64, i64)>,
     /// Newest message id already requested for the open chat.
@@ -147,6 +150,11 @@ fn zoom_out(zoom: f32) -> f32 {
 
 fn zoom_percent(zoom: f32) -> u32 {
     (zoom * 100.0).round().max(1.0) as u32
+}
+
+/// Start-minimized opt-in: exact `1` after trimming (ADR 0012 phase 1).
+fn start_minimized_from(value: Option<&str>) -> bool {
+    value.is_some_and(|value| value.trim() == "1")
 }
 
 /// Git short hash injected at build time by the packaging script
@@ -218,6 +226,10 @@ impl Default for App {
                 cfg!(windows),
             )
             .active,
+            start_minimized: start_minimized_from(
+                std::env::var("TG_RS_START_MINIMIZED").ok().as_deref(),
+            ),
+            start_minimized_sent: false,
             photo_viewer: None,
             last_perf_snapshot: None,
             state,
@@ -435,6 +447,18 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
                 Delta::Typing(None) => app.typing_since = None,
                 _ => {}
             }
+            let minimize_task = if matches!(&delta, Delta::Login(LoginStep::LoggedIn))
+                && app.start_minimized
+                && !app.start_minimized_sent
+            {
+                app.start_minimized_sent = true;
+                iced::window::oldest().then(|id| match id {
+                    Some(id) => iced::window::minimize(id, true),
+                    None => Task::none(),
+                })
+            } else {
+                Task::none()
+            };
             let restore_draft = matches!(&delta, Delta::Selected(_))
                 || matches!(&delta, Delta::Editing(None) if app.state.editing.is_some());
             app.state.apply(delta);
@@ -447,7 +471,7 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
                     .unwrap_or_default();
                 app.state.apply(Delta::Draft(draft));
             }
-            if reset_feed {
+            let task = if reset_feed {
                 app.menu = None;
                 app.pending_delete = None;
                 app.last_typing = None;
@@ -478,7 +502,8 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
                     request_visible_sidebar_avatars(app);
                 }
                 Task::none()
-            }
+            };
+            Task::batch([minimize_task, task])
         }
         Message::Action(action) => {
             app.notice.clear();
@@ -3096,6 +3121,26 @@ mod tests {
         // Opening Settings closes About (mutually exclusive panels).
         let _ = update(&mut app, Message::ToggleSettings);
         assert!(!app.about_open);
+    }
+
+    #[test]
+    fn start_minimized_opt_in_is_exact_one_and_fires_once() {
+        assert!(start_minimized_from(Some("1")));
+        assert!(start_minimized_from(Some(" 1 ")));
+        assert!(!start_minimized_from(None));
+        assert!(!start_minimized_from(Some("true")));
+        assert!(!start_minimized_from(Some("0")));
+
+        let mut app = App {
+            start_minimized: true,
+            ..App::default()
+        };
+        let _ = update(&mut app, Message::Delta(Delta::Login(LoginStep::LoggedIn)));
+        assert!(app.start_minimized_sent);
+        // A later relogin does not re-minimize in the same process.
+        app.state.apply(Delta::Login(LoginStep::Phone));
+        let _ = update(&mut app, Message::Delta(Delta::Login(LoginStep::LoggedIn)));
+        assert!(app.start_minimized_sent);
     }
 
     #[test]

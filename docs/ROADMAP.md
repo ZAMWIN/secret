@@ -78,6 +78,10 @@ rows) is part of the goal, not decoration.
    8 (notifications/tray ADR).
 8. System notifications + tray + start minimized — ADR first if new
    dependencies/unsafe are needed; do not implement blindly.
+   **Phase 1 done** (ADR 0012: `TG_RS_START_MINIMIZED=1` minimizes once
+   after login); phase 2 (tray icon + balloons) designed in ADR 0012 and
+   deferred to an owner-verified live slice. Next open item is 9
+   (keyboard navigation audit).
 9. Keyboard navigation audit against docs; implement listed shortcuts only.
 10. Audit hygiene: remaining open findings (A10, A13–A17, A19–A22 in
     [STATUS.md](STATUS.md)).
