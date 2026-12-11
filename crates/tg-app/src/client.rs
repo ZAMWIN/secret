@@ -186,6 +186,11 @@ pub trait TgClient: Send + Sync + 'static {
     fn profile(&self, chat_id: ChatId) -> impl Future<Output = anyhow::Result<Profile>> + Send;
     /// Delete cached attachments and avatars, returning the number of files.
     fn clear_cache(&self) -> impl Future<Output = anyhow::Result<usize>> + Send;
+    /// Trim the managed files cache to `limit`, returning freed bytes.
+    fn optimize_storage(
+        &self,
+        limit: crate::persist::StorageLimit,
+    ) -> impl Future<Output = anyhow::Result<i64>> + Send;
     fn typing(&self, chat_id: ChatId) -> impl Future<Output = anyhow::Result<()>> + Send;
     fn login_phone(&self, phone: String) -> impl Future<Output = anyhow::Result<LoginStep>> + Send;
     fn login_code(&self, code: String) -> impl Future<Output = anyhow::Result<LoginStep>> + Send;

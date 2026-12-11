@@ -50,6 +50,9 @@ pub struct Worker<C: TgClient> {
     /// Background text sends; a FLOOD_WAIT must not freeze the loop.
     sends: mpsc::UnboundedReceiver<SendOutcome>,
     sends_tx: mpsc::UnboundedSender<SendOutcome>,
+    /// Periodic storage optimizer; cancelled on logout.
+    storage_task: Option<tokio::task::JoinHandle<()>>,
+    storage_limit_tx: tokio::sync::watch::Sender<crate::persist::StorageLimit>,
 }
 
 /// Result of one background read request.
@@ -79,6 +82,16 @@ pub fn is_ignored_error(error: &anyhow::Error) -> bool {
     tg_core::tg::errors::is_ignored(error) || td_core::is_ignored(error)
 }
 
+/// One storage-optimization pass. Failures surface to the caller once;
+/// the periodic timer logs by class and waits for the next interval
+/// instead of retrying in a loop.
+async fn storage_step<C: TgClient>(
+    client: &C,
+    limit: crate::persist::StorageLimit,
+) -> anyhow::Result<i64> {
+    client.optimize_storage(limit).await
+}
+
 /// Error text safe for the UI: absolute filesystem paths redacted (A08).
 fn sanitized(error: &anyhow::Error) -> String {
     tg_core::tg::errors::sanitize_error_text(&format!("{error}"))
@@ -95,6 +108,8 @@ impl<C: TgClient> Worker<C> {
         let (reads_done_tx, reads_done) = mpsc::unbounded_channel();
         let (uploads_tx, uploads) = mpsc::unbounded_channel();
         let (sends_tx, sends) = mpsc::unbounded_channel();
+        let (storage_limit_tx, _) =
+            tokio::sync::watch::channel(crate::persist::StorageLimit::default());
         Self {
             client: Arc::new(client),
             state: State::new(),
@@ -109,6 +124,8 @@ impl<C: TgClient> Worker<C> {
             uploads_tx,
             sends,
             sends_tx,
+            storage_task: None,
+            storage_limit_tx,
         }
     }
 
@@ -228,6 +245,10 @@ impl<C: TgClient> Worker<C> {
                 // settings without republishing (the shell already updated
                 // its own copy and must not receive its font etc. reset).
                 self.state.settings.auto_download_media = enabled;
+            }
+            UserAction::SetStorageLimit(limit) => {
+                self.state.settings.storage_limit = limit;
+                let _ = self.storage_limit_tx.send(limit);
             }
             UserAction::Edit { chat, id, text } => {
                 // A confirmed edit is must-reach: it targets the chat captured
@@ -441,10 +462,15 @@ impl<C: TgClient> Worker<C> {
                 }
                 Err(error) => self.report_error("Could not clear cache", &error),
             },
-            UserAction::Logout => match self.client.sign_out().await {
-                Ok(()) => self.apply(Delta::SignedOut),
-                Err(error) => self.report_error("Sign out failed", &error),
-            },
+            UserAction::Logout => {
+                if let Some(task) = self.storage_task.take() {
+                    task.abort();
+                }
+                match self.client.sign_out().await {
+                    Ok(()) => self.apply(Delta::SignedOut),
+                    Err(error) => self.report_error("Sign out failed", &error),
+                }
+            }
             UserAction::LoginPhone(phone) => {
                 self.login_step(self.client.login_phone(phone).await).await
             }
@@ -557,6 +583,36 @@ impl<C: TgClient> Worker<C> {
         self.apply(Delta::Login(LoginStep::LoggedIn));
         self.apply(Delta::Loading(false));
         tg_core::perf::record("bootstrap_total", bootstrap_started);
+        // First optimization ~60 s after bootstrap, then every 6 h.
+        self.spawn_storage_timer();
+    }
+
+    /// Arm the periodic storage optimizer (idempotent; cancelled on logout).
+    fn spawn_storage_timer(&mut self) {
+        if self.storage_task.is_some() {
+            return;
+        }
+        let client = Arc::clone(&self.client);
+        let limit_rx = self.storage_limit_tx.subscribe();
+        self.storage_task = Some(tokio::spawn(async move {
+            let mut delay = std::time::Duration::from_secs(60);
+            loop {
+                tokio::time::sleep(delay).await;
+                delay = std::time::Duration::from_secs(6 * 3600);
+                let limit = *limit_rx.borrow();
+                match storage_step(&*client, limit).await {
+                    Ok(freed) => {
+                        tracing::info!(freed_bytes = freed, "storage optimization finished");
+                    }
+                    Err(error) => {
+                        tracing::warn!(
+                            class = crate::td_live::error_class(&error),
+                            "storage optimization failed"
+                        );
+                    }
+                }
+            }
+        }));
     }
 
     async fn select_chat(&mut self, id: i64) {
@@ -2441,6 +2497,50 @@ mod tests {
         assert_eq!(feed.len(), 1, "one row survives: {feed:?}");
         assert_eq!(feed[0].id, 50, "the server id wins over the local id");
         assert_eq!(feed[0].state, SendState::Sent);
+    }
+
+    #[tokio::test]
+    async fn bootstrap_does_not_run_storage_optimization() {
+        let mock = MockTg::new();
+        let live = mock.subscribe();
+        let (_actions, action_rx) = mpsc::unbounded_channel();
+        let (delta_tx, _deltas) = mpsc::unbounded_channel();
+        let mut worker = Worker::new(mock.clone(), live, action_rx, delta_tx);
+
+        worker.handle(UserAction::Bootstrap).await;
+
+        assert!(
+            mock.optimize_calls().is_empty(),
+            "first run is ~60s after bootstrap"
+        );
+        assert!(worker.storage_task.is_some(), "timer armed for later");
+    }
+
+    #[tokio::test]
+    async fn storage_step_failure_is_reported_once() {
+        let mock = MockTg::new();
+        mock.fail_optimize();
+        let result = super::storage_step(&mock, crate::persist::StorageLimit::Gib1).await;
+        assert!(result.is_err());
+        assert_eq!(
+            mock.optimize_calls().len(),
+            1,
+            "no retry loop inside one step"
+        );
+    }
+
+    #[tokio::test]
+    async fn logout_cancels_the_storage_timer() {
+        let mock = MockTg::new();
+        let live = mock.subscribe();
+        let (_actions, action_rx) = mpsc::unbounded_channel();
+        let (delta_tx, _deltas) = mpsc::unbounded_channel();
+        let mut worker = Worker::new(mock, live, action_rx, delta_tx);
+
+        worker.spawn_storage_timer();
+        assert!(worker.storage_task.is_some());
+        worker.handle(UserAction::Logout).await;
+        assert!(worker.storage_task.is_none(), "timer cancelled on logout");
     }
 
     #[tokio::test]

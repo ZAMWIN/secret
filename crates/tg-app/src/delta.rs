@@ -48,6 +48,8 @@ pub struct Settings {
     pub show_sender_avatars: bool,
     /// Renderer backend preference (applied at startup).
     pub renderer: crate::persist::RendererPref,
+    /// TDLib files-directory cap enforced periodically.
+    pub storage_limit: crate::persist::StorageLimit,
 }
 
 impl Default for Settings {
@@ -60,6 +62,7 @@ impl Default for Settings {
             show_views: true,
             show_sender_avatars: true,
             renderer: crate::persist::RendererPref::default(),
+            storage_limit: crate::persist::StorageLimit::default(),
         }
     }
 }

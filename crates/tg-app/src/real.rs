@@ -1120,6 +1120,10 @@ impl TgClient for RealTg {
             .await
             .context("clear media cache")
     }
+
+    async fn optimize_storage(&self, _limit: crate::persist::StorageLimit) -> Result<i64> {
+        anyhow::bail!("storage optimization requires the TDLib backend")
+    }
 }
 
 #[cfg(test)]

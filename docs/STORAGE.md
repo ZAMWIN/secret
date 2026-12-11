@@ -417,3 +417,24 @@ the migration/lockout risk?
 - **OWNER DECISION:** `database_encryption_key = ""` (§7) — keep
   plaintext for this personal client, or require a key and accept
   migration/lockout risk?
+
+## Implemented (2026-12-11, STOR-2)
+
+Owner-approved values from the advisor card (cap choice replaces the
+200 MiB question above; encryption key stays plaintext — recorded
+here as the personal-client decision):
+
+- Preference `storage_limit`: 500 MiB / **1 GiB (default)** / 2 GiB /
+  5 GiB, persisted (`#[serde(default)]`, legacy files load as 1 GiB),
+  cyclable in Settings.
+- `storage_plan` (pure, unit-tested): `size = limit`,
+  `ttl = 14 days`, `count = -1` (size-driven),
+  `immunity_delay = 3600 s`, empty file/chat filters (TDLib defaults
+  spare thumbnails/photos/stickers/wallpapers, same as Clear Cache).
+- Worker timer: first run 60 s after bootstrap, then every 6 h;
+  limit mirrored live via watch channel; cancelled on logout;
+  failures logged by error class only, no retry loop.
+- Settings shows the current `files/` size (measured on panel open,
+  sizes only). Manual Clear Cache unchanged (clear-to-zero).
+- Manual-pending: owner confirms the directory actually shrinks
+  toward the cap after the first runs (live TDLib behaviour).

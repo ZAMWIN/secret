@@ -15,6 +15,23 @@ reviews the diff after the tests).
   owner live verification, RSS/startup measurement, then removing grammers.
   Audit findings below still gate unrelated feature slices.
 
+- **v0.1 finish order** (owner-approved 2026-12-11) - the agent works this
+  list top to bottom; see the same list with exit criteria in
+  [ROADMAP.md](ROADMAP.md): 0 crash/avatar fix, 1 STOR-2 storage cap,
+  2 PACK-1 release packaging, 3 UI parity pass (menu drawer, folder
+  badges, emoji/GIF panel), 4 reaction picker (RX-4), 5 read-only text
+  selection, 6 JumpTo anchoring, 7 About/diagnostics screen,
+  8 notifications/tray (ADR first), 9 keyboard-navigation audit,
+  10 audit hygiene (A10, A13–A17, A19–A22).
+
+- **Live-smoke debt** (owner-run, mutating checks only in Saved Messages):
+  login all routes; folders/order/pin; history both directions + Latest;
+  send/reply-quote/react/forward; logout→relogin; launch-to-dialogs ≤30 s;
+  memory after scrolling (budget = measured +20%, see MEMORY.md);
+  photo/lightbox/sticker/voice/video opening; mute on an empty chat;
+  file send; network drop 30 s → reconnect + visible offline state.
+  Blocks the ADR 0010 grammers retirement (gate numbers in PROGRESS.md).
+
 ## Audit findings — owner-ordered High group
 
 1. **A01 — read cursor can move backwards** — risky — **Closed 2026-12-10

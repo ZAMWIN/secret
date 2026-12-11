@@ -1133,6 +1133,25 @@ impl TgClient for TdTg {
         Ok(())
     }
 
+    async fn optimize_storage(&self, limit: crate::persist::StorageLimit) -> Result<i64> {
+        let plan = storage_plan(limit);
+        let stats = td_core::call(tdlib_rs::functions::optimize_storage(
+            plan.size_bytes,
+            plan.ttl_days,
+            plan.count,
+            plan.immunity_delay,
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            true,
+            100,
+            self.client.id(),
+        ))
+        .await?;
+        let tdlib_rs::enums::StorageStatistics::StorageStatistics(stats) = stats;
+        Ok(stats.size.max(0))
+    }
+
     async fn clear_cache(&self) -> Result<usize> {
         // Optimize to (almost) zero bytes: every cached file is deleted and the
         // returned statistics count what went away.
@@ -1531,6 +1550,25 @@ fn muted_settings(
     settings.use_default_mute_for = false;
     settings.mute_for = mute_for_seconds(muted);
     settings
+}
+
+/// Arguments for one periodic `optimizeStorage` run: the selected size
+/// cap, a 14-day idle TTL, no count limit, and a one-hour immunity
+/// delay so freshly downloaded files survive the current session.
+pub(crate) struct StoragePlan {
+    pub size_bytes: i64,
+    pub ttl_days: i32,
+    pub count: i32,
+    pub immunity_delay: i32,
+}
+
+pub(crate) fn storage_plan(limit: crate::persist::StorageLimit) -> StoragePlan {
+    StoragePlan {
+        size_bytes: limit.bytes(),
+        ttl_days: 14,
+        count: -1,
+        immunity_delay: 3600,
+    }
 }
 
 /// Map TDLib reaction counters, skipping kinds the client cannot draw.
@@ -2217,6 +2255,30 @@ mod tests {
             preview_of(&document),
             Preview::Media { caption, .. } if caption == "report.pdf"
         ));
+    }
+
+    #[test]
+    fn storage_plan_matches_the_limit_enum() {
+        use crate::persist::StorageLimit;
+
+        let plan = super::storage_plan(StorageLimit::MiB500);
+        assert_eq!(plan.size_bytes, 500 * 1024 * 1024);
+        assert_eq!(plan.ttl_days, 14);
+        assert_eq!(plan.count, -1, "size-driven, not count-driven");
+        assert_eq!(plan.immunity_delay, 3600);
+
+        assert_eq!(
+            super::storage_plan(StorageLimit::Gib1).size_bytes,
+            1024 * 1024 * 1024
+        );
+        assert_eq!(
+            super::storage_plan(StorageLimit::Gib2).size_bytes,
+            2 * 1024 * 1024 * 1024
+        );
+        assert_eq!(
+            super::storage_plan(StorageLimit::Gib5).size_bytes,
+            5 * 1024 * 1024 * 1024
+        );
     }
 
     #[test]

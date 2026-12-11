@@ -59,6 +59,10 @@ pub enum Message {
     ToggleSenderAvatars,
     /// Cycle the renderer preference (takes effect on restart).
     CycleRenderer,
+    /// Cycle the TDLib files-cache cap preference.
+    CycleStorageLimit,
+    /// Measured size of the TDLib files directory (bytes).
+    StorageSize(u64),
     /// Open a search hit: select its chat and jump to the message.
     OpenSearchHit { chat: i64, id: Option<i64> },
     /// Open the system file picker for an attachment.

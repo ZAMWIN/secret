@@ -59,6 +59,51 @@ pub enum RendererPref {
     TinySkia,
 }
 
+/// Cap for TDLib's managed files directory, enforced periodically by
+/// `optimizeStorage` (docs/STORAGE.md). The 200 MiB figure in older
+/// docs only ever bounded the frozen grammers cache.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum StorageLimit {
+    #[serde(rename = "500mib")]
+    MiB500,
+    #[default]
+    #[serde(rename = "1gib")]
+    Gib1,
+    #[serde(rename = "2gib")]
+    Gib2,
+    #[serde(rename = "5gib")]
+    Gib5,
+}
+
+impl StorageLimit {
+    pub fn bytes(self) -> i64 {
+        match self {
+            Self::MiB500 => 500 * 1024 * 1024,
+            Self::Gib1 => 1024 * 1024 * 1024,
+            Self::Gib2 => 2 * 1024 * 1024 * 1024,
+            Self::Gib5 => 5 * 1024 * 1024 * 1024,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::MiB500 => "500 MiB",
+            Self::Gib1 => "1 GiB",
+            Self::Gib2 => "2 GiB",
+            Self::Gib5 => "5 GiB",
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            Self::MiB500 => Self::Gib1,
+            Self::Gib1 => Self::Gib2,
+            Self::Gib2 => Self::Gib5,
+            Self::Gib5 => Self::MiB500,
+        }
+    }
+}
+
 /// Persisted user preferences.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -76,6 +121,9 @@ pub struct Preferences {
     /// Older files predate this and load as `Auto`.
     #[serde(default)]
     pub renderer: RendererPref,
+    /// Older files predate this and load as `Gib1`.
+    #[serde(default)]
+    pub storage_limit: StorageLimit,
     pub window: WindowGeometry,
 }
 
@@ -90,6 +138,7 @@ impl Default for Preferences {
             show_views: true,
             show_sender_avatars: true,
             renderer: RendererPref::default(),
+            storage_limit: StorageLimit::default(),
             window: WindowGeometry::default(),
         }
     }
@@ -266,6 +315,7 @@ mod tests {
         assert!(loaded.show_views);
         assert!(loaded.show_sender_avatars);
         assert_eq!(loaded.renderer, RendererPref::Auto);
+        assert_eq!(loaded.storage_limit, StorageLimit::Gib1);
         let _ = std::fs::remove_dir_all(dir);
     }
 

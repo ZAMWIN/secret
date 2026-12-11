@@ -77,6 +77,8 @@ pub struct App {
     typing_since: Option<Instant>,
     /// Local settings panel visibility.
     settings_open: bool,
+    /// Measured TDLib files-directory size (bytes), refreshed on open.
+    storage_bytes: Option<u64>,
     /// Oldest message id already requested for the open chat.
     older_request: Option<(i64, i64)>,
     /// Newest message id already requested for the open chat.
@@ -139,6 +141,7 @@ impl Default for App {
         state.settings.show_views = preferences.show_views;
         state.settings.show_sender_avatars = preferences.show_sender_avatars;
         state.settings.renderer = preferences.renderer;
+        state.settings.storage_limit = preferences.storage_limit;
         let args: Vec<String> = std::env::args().collect();
         let mode = if args.iter().any(|arg| arg == "--mock") {
             Mode::Mock
@@ -168,6 +171,7 @@ impl Default for App {
             search_open: false,
             forwarding: None,
             settings_open: false,
+            storage_bytes: None,
             photo_viewer: None,
             last_perf_snapshot: None,
             state,
@@ -253,6 +257,10 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             send(
                 app,
                 UserAction::SetAutoDownloadMedia(app.preferences.auto_download_media),
+            );
+            send(
+                app,
+                UserAction::SetStorageLimit(app.preferences.storage_limit),
             );
             let unsent: Vec<_> = app
                 .state
@@ -765,7 +773,32 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
         Message::ToggleSettings => {
             app.settings_open = !app.settings_open;
             app.emoji_close();
+            if app.settings_open {
+                Task::perform(
+                    async {
+                        tokio::task::spawn_blocking(|| {
+                            measure_files_bytes(&tg_app::persist::data_dir().join("tdlib/files"))
+                        })
+                        .await
+                        .unwrap_or_default()
+                    },
+                    Message::StorageSize,
+                )
+            } else {
+                Task::none()
+            }
+        }
+        Message::StorageSize(bytes) => {
+            app.storage_bytes = Some(bytes);
             Task::none()
+        }
+        Message::CycleStorageLimit => {
+            let next = app.preferences.storage_limit.next();
+            app.preferences.storage_limit = next;
+            app.state.settings.storage_limit = next;
+            app.dirty_preferences = true;
+            send(app, UserAction::SetStorageLimit(next));
+            write_preferences(app)
         }
         Message::SetFontPercent(percent) => {
             let percent = percent.clamp(80, 150);
@@ -1599,6 +1632,19 @@ fn settings_panel<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message
         tg_app::persist::RendererPref::TinySkia => "Renderer: tiny-skia (restart)",
     };
     let renderer = action_button(renderer_label, Message::CycleRenderer, tokens);
+    let storage_label = match app.preferences.storage_limit {
+        tg_app::persist::StorageLimit::MiB500 => "Files cache: 500 MiB",
+        tg_app::persist::StorageLimit::Gib1 => "Files cache: 1 GiB",
+        tg_app::persist::StorageLimit::Gib2 => "Files cache: 2 GiB",
+        tg_app::persist::StorageLimit::Gib5 => "Files cache: 5 GiB",
+    };
+    let storage = action_button(storage_label, Message::CycleStorageLimit, tokens);
+    let storage_size = text(match app.storage_bytes {
+        Some(bytes) => format!("Files: {}", format_bytes(bytes)),
+        None => "Files: …".to_owned(),
+    })
+    .size(11)
+    .color(tokens.muted);
     let maintenance = row![
         action_button(
             "Clear cache",
@@ -1615,6 +1661,7 @@ fn settings_panel<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message
             row![enter, counters].spacing(6),
             row![auto_download, views, avatars].spacing(6),
             row![renderer].spacing(6),
+            row![storage, storage_size].spacing(6),
             maintenance
         ]
         .spacing(6)
@@ -2026,6 +2073,42 @@ fn apply_renderer_choice(choice: &RendererChoice) {
         if std::env::var_os("WGPU_BACKEND").is_none() {
             std::env::set_var("WGPU_BACKEND", backend);
         }
+    }
+}
+
+/// Total size of a directory tree in bytes (0 when missing).
+/// Sizes only — file names are never inspected beyond traversal.
+fn measure_files_bytes(root: &std::path::Path) -> u64 {
+    let mut total = 0u64;
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if let Ok(metadata) = entry.metadata() {
+                total = total.saturating_add(metadata.len());
+            }
+        }
+    }
+    total
+}
+
+fn format_bytes(bytes: u64) -> String {
+    const UNITS: [&str; 4] = ["B", "KiB", "MiB", "GiB"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit < UNITS.len() - 1 {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{bytes} B")
+    } else {
+        format!("{value:.1} {}", UNITS[unit])
     }
 }
 
@@ -2510,6 +2593,16 @@ mod tests {
         let _ = update(&mut app, Message::ToggleSenderAvatars);
         assert_eq!(app.preferences.show_sender_avatars, !avatars);
         assert_eq!(app.state.settings.show_sender_avatars, !avatars);
+
+        let storage = app.preferences.storage_limit;
+        let _ = update(&mut app, Message::CycleStorageLimit);
+        assert_eq!(app.preferences.storage_limit, storage.next());
+        assert_eq!(app.state.settings.storage_limit, storage.next());
+
+        let renderer = app.preferences.renderer;
+        let _ = update(&mut app, Message::CycleRenderer);
+        assert_ne!(app.preferences.renderer, renderer);
+        assert_eq!(app.state.settings.renderer, app.preferences.renderer);
     }
 
     #[test]

@@ -35,12 +35,45 @@ separate checklist. Automated gates remain
 | S11 | Performance | Bounded caches, 10k/1k stress, RSS report, before/after table |
 | S12 | Delivery | Remove legacy Slint and flag, final scan, `MANUAL_TESTS.md`, `FINAL_REPORT.md`, clean tree |
 
+## v0.1 finish list (owner-approved 2026-12-11)
+
+The end line for v0.1 "daily driver" (see [MVP.md](MVP.md)). Work proceeds
+top to bottom; [BACKLOG.md](BACKLOG.md) carries the same order.
+Interface parity with the original Telegram Desktop screenshots supplied
+by the owner (folder rail, main menu, emoji/sticker/GIF panel, dialog
+rows) is part of the goal, not decoration.
+
+0. Crash + square-avatar fix — done (`f250e2a`): media renders only from
+   decoded rasters (tiny-skia panics on bad image handles), avatars get a
+   software circular mask.
+1. STOR-2 — cap the TDLib files directory (default 1 GiB, TTL 14 days,
+   periodic `optimizeStorage`; see [STORAGE.md](STORAGE.md)).
+2. PACK-1 — release packaging script (exe + DLLs beside it, FIRST_RUN,
+   SHA256SUMS, clean-dir smoke).
+3. UI parity pass — main-menu drawer, exact folder badge counts,
+   emoji/sticker/GIF panel tabs, dialog-row details from owner screenshots.
+4. Reaction picker via `getMessageAvailableReactions` (RX-4).
+5. Read-only text selection overlay (iced `text_editor`).
+6. JumpTo anchoring by measured row heights.
+7. About/diagnostics screen (versions, renderer, proxy route, directory
+   sizes only).
+8. System notifications + tray + start minimized — ADR first if new
+   dependencies/unsafe are needed; do not implement blindly.
+9. Keyboard navigation audit against docs; implement listed shortcuts only.
+10. Audit hygiene: remaining open findings (A10, A13–A17, A19–A22 in
+    [STATUS.md](STATUS.md)).
+
+Live smoke (owner, mutating checks only in Saved Messages) gates the
+ADR 0010 grammers retirement; it is tracked as debt in BACKLOG.md, not
+as a slice.
+
 ## Phase B — broader media
 
 - Animated stickers, video messages and voice notes with their own caches and
-  player surfaces.
-- Lightbox zoom, multi-forward, mute and partial text selection graduate from
-  stretch to must when phase B starts.
+  player surfaces. Voice/video/audio already render as labeled tiles
+  opening the system player; in-app playback remains Phase B.
+- Lightbox zoom, multi-forward and mute landed 2026-12-11; partial text
+  selection is v0.1 finish item 5 above.
 
 ## Phase C — platform and accounts
 

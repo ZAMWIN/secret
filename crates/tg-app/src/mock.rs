@@ -51,6 +51,10 @@ struct MockData {
     send_started: Option<mpsc::UnboundedSender<()>>,
     #[cfg(test)]
     media_requests: Vec<(ChatId, Vec<MsgId>)>,
+    #[cfg(test)]
+    optimize_calls: Vec<crate::persist::StorageLimit>,
+    #[cfg(test)]
+    fail_optimize: bool,
 }
 
 /// Deterministic Telegram stand-in used by every app-layer test.
@@ -98,6 +102,10 @@ impl MockTg {
                 send_started: None,
                 #[cfg(test)]
                 media_requests: Vec::new(),
+                #[cfg(test)]
+                optimize_calls: Vec::new(),
+                #[cfg(test)]
+                fail_optimize: false,
             })),
             live,
         }
@@ -182,6 +190,16 @@ impl MockTg {
     #[cfg(test)]
     pub(crate) fn media_requests(&self) -> Vec<(ChatId, Vec<MsgId>)> {
         self.lock().media_requests.clone()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fail_optimize(&self) {
+        self.lock().fail_optimize = true;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn optimize_calls(&self) -> Vec<crate::persist::StorageLimit> {
+        self.lock().optimize_calls.clone()
     }
 
     /// Simulate an incoming message from another user.
@@ -952,6 +970,18 @@ impl TgClient for MockTg {
     }
 
     async fn clear_cache(&self) -> anyhow::Result<usize> {
+        Ok(0)
+    }
+
+    async fn optimize_storage(&self, limit: crate::persist::StorageLimit) -> anyhow::Result<i64> {
+        #[cfg(not(test))]
+        let _ = limit;
+        #[cfg(test)]
+        {
+            let mut data = self.lock();
+            data.optimize_calls.push(limit);
+            anyhow::ensure!(!data.fail_optimize, "fixture optimize failed");
+        }
         Ok(0)
     }
 }

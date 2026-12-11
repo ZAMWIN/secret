@@ -532,7 +532,7 @@ impl LiveBridge {
 /// Coarse error class for logs from detached fetch tasks: the TDLib
 /// code when available, never the free-form message (which can carry
 /// paths or peer data).
-fn error_class(error: &anyhow::Error) -> String {
+pub(crate) fn error_class(error: &anyhow::Error) -> String {
     error
         .chain()
         .find_map(|cause| cause.downcast_ref::<td_core::TdError>())
