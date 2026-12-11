@@ -45,6 +45,10 @@ pub enum Message {
     PreferencesSaved(Option<String>),
     /// Open or close the local settings panel.
     ToggleSettings,
+    /// Rail Edit pressed; folder management is not implemented yet.
+    EditFolders,
+    /// Switch the composer emoji panel tab (Emoji / Stickers / GIFs).
+    SelectEmojiTab(crate::composer::EmojiTab),
     /// Apply a font scale and persist it.
     SetFontPercent(u16),
     /// Flip whether Enter sends or only the button does.

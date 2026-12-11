@@ -3,7 +3,7 @@
 //! Icon plus caption, a small unread badge, an active highlight and an `Edit`
 //! button at the bottom. The rail side comes from `LayoutConfig`.
 
-use iced::widget::{button, column, container, svg, text, Column};
+use iced::widget::{button, column, container, svg, text, Column, Space};
 use iced::{Element, Fill};
 use tg_app::layout_config::LayoutConfig;
 use tg_app::state::State;
@@ -43,13 +43,9 @@ pub fn view<'a>(state: &'a State, config: &'a LayoutConfig) -> Element<'a, Messa
             .wrapping(iced::widget::text::Wrapping::None);
         let mut cell = column![icon, caption].spacing(2);
         if folder.unread > 0 {
-            let badge = text(if folder.unread > 9 {
-                "9+".into()
-            } else {
-                folder.unread.to_string()
-            })
-            .size(9)
-            .color(tokens.text);
+            let badge = text(folder_badge_text(folder.unread))
+                .size(9)
+                .color(tokens.text);
             cell = cell.push(
                 container(badge)
                     .style(ThemeTokens::panel(tokens.unread_badge))
@@ -70,11 +66,33 @@ pub fn view<'a>(state: &'a State, config: &'a LayoutConfig) -> Element<'a, Messa
         );
     }
 
+    // Edit sits at the bottom of the rail (tdesktop parity); folder
+    // management itself is not implemented yet, so it reports honestly.
+    let edit_icon = svg(icons::stateful("pencil", false)).width(22).height(22);
+    let edit_caption_width = u32::from(config.rail_width).saturating_sub(10);
+    let edit_caption = text("Edit")
+        .size(10)
+        .color(tokens.muted)
+        .width(iced::Length::Fixed(edit_caption_width as f32))
+        .wrapping(iced::widget::text::Wrapping::None);
+    rail = rail.push(Space::new().height(Fill)).push(
+        button(column![edit_icon, edit_caption].spacing(2))
+            .width(Fill)
+            .style(ThemeTokens::flat_button(tokens.rail_bg, tokens.text))
+            .on_press(Message::EditFolders),
+    );
+
     container(rail)
         .width(u32::from(config.rail_width))
         .height(Fill)
         .style(ThemeTokens::panel(tokens.rail_bg))
         .into()
+}
+
+/// Rail badge text: the exact unread count (tdesktop shows e.g. 12/17/99;
+/// only the Windows taskbar overlay keeps its `9+` cap).
+fn folder_badge_text(unread: u32) -> String {
+    unread.to_string()
 }
 
 #[cfg(test)]
@@ -86,5 +104,29 @@ mod tests {
         for name in ["archive", "message-circle", "folder", "pencil"] {
             assert!(icons::path(name).exists());
         }
+    }
+
+    #[test]
+    fn rail_badge_shows_exact_counts_not_a_cap() {
+        assert_eq!(folder_badge_text(1), "1");
+        assert_eq!(folder_badge_text(9), "9");
+        assert_eq!(folder_badge_text(10), "10");
+        assert_eq!(folder_badge_text(12), "12");
+        assert_eq!(folder_badge_text(17), "17");
+        assert_eq!(folder_badge_text(1234), "1234");
+    }
+
+    #[test]
+    fn rail_builds_with_exact_badge_and_edit() {
+        let mut state = State::new();
+        state.folders = vec![tg_app::model::Folder {
+            id: 0,
+            title: "All chats".into(),
+            unread: 12,
+            archived: false,
+            ..tg_app::model::Folder::default()
+        }];
+        let config = LayoutConfig::default();
+        let _ = view(&state, &config);
     }
 }

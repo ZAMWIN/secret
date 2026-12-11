@@ -15,8 +15,34 @@ use crate::icons;
 use crate::message::Message;
 use crate::theme::ThemeTokens;
 
+/// Which section of the anchored panel is showing (tdesktop tabs).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum EmojiTab {
+    /// Built-in emoji categories.
+    #[default]
+    Emoji,
+    /// Sendable stickers from the catalogue.
+    Stickers,
+    /// GIF search (not backed by a client call yet).
+    Gifs,
+}
+
+impl EmojiTab {
+    /// Tab caption in panel order.
+    pub const ALL: [EmojiTab; 3] = [EmojiTab::Emoji, EmojiTab::Stickers, EmojiTab::Gifs];
+
+    /// Short tab label.
+    pub fn label(self) -> &'static str {
+        match self {
+            EmojiTab::Emoji => "Emoji",
+            EmojiTab::Stickers => "Stickers",
+            EmojiTab::Gifs => "GIFs",
+        }
+    }
+}
+
 /// Render the composer from local draft state.
-pub fn view<'a>(state: &'a State, min_height: u16) -> Element<'a, Message> {
+pub fn view<'a>(state: &'a State, min_height: u16, tab: EmojiTab) -> Element<'a, Message> {
     let tokens = ThemeTokens::default();
     let height = composer_height(&state.draft, min_height);
     let submit = send_action(state).map(Message::Action);
@@ -57,7 +83,7 @@ pub fn view<'a>(state: &'a State, min_height: u16) -> Element<'a, Message> {
         ));
     }
     if state.emoji_open {
-        top = top.push(emoji_panel(state, &tokens));
+        top = top.push(emoji_panel(state, &tokens, tab));
     }
 
     let controls = row![
@@ -131,31 +157,65 @@ fn banner<'a>(
     .into()
 }
 
-fn emoji_panel<'a>(state: &'a State, tokens: &ThemeTokens) -> Element<'a, Message> {
+fn emoji_panel<'a>(state: &'a State, tokens: &ThemeTokens, tab: EmojiTab) -> Element<'a, Message> {
     let mut panel = Column::new().spacing(4);
-    for category in [
-        Category::Smileys,
-        Category::Gestures,
-        Category::Hearts,
-        Category::Objects,
-    ] {
-        let mut line = row![text(category.label()).size(11).color(tokens.muted)];
-        for emoji in emoji::search("")
-            .into_iter()
-            .filter(|emoji| emoji.category == category)
-        {
-            line = line.push(
-                button(text(emoji.glyph).size(18))
-                    .on_press(Message::Action(UserAction::InsertEmoji(
-                        emoji.glyph.to_owned(),
-                    )))
-                    .style(ThemeTokens::flat_button(tokens.header_bg, tokens.text)),
+    let mut tabs = row![].spacing(4);
+    for candidate in EmojiTab::ALL {
+        let active = candidate == tab;
+        tabs = tabs.push(
+            button(text(candidate.label()).size(12).color(if active {
+                tokens.text
+            } else {
+                tokens.muted
+            }))
+            .on_press(Message::SelectEmojiTab(candidate))
+            .style(ThemeTokens::flat_button(
+                if active {
+                    tokens.accent
+                } else {
+                    tokens.header_bg
+                },
+                tokens.text,
+            )),
+        );
+    }
+    panel = panel.push(tabs);
+    match tab {
+        EmojiTab::Emoji => {
+            for category in [
+                Category::Smileys,
+                Category::Gestures,
+                Category::Hearts,
+                Category::Objects,
+            ] {
+                let mut line = row![text(category.label()).size(11).color(tokens.muted)];
+                for emoji in emoji::search("")
+                    .into_iter()
+                    .filter(|emoji| emoji.category == category)
+                {
+                    line = line.push(
+                        button(text(emoji.glyph).size(18))
+                            .on_press(Message::Action(UserAction::InsertEmoji(
+                                emoji.glyph.to_owned(),
+                            )))
+                            .style(ThemeTokens::flat_button(tokens.header_bg, tokens.text)),
+                    );
+                }
+                panel = panel.push(line);
+            }
+        }
+        EmojiTab::Gifs => {
+            // No GIF search call is wired in the adapter yet; say so
+            // plainly instead of rendering a dead search box.
+            panel = panel.push(
+                text("GIF search is not available yet")
+                    .size(12)
+                    .color(tokens.muted),
             );
         }
-        panel = panel.push(line);
+        EmojiTab::Stickers => {}
     }
-    if !state.stickers.is_empty() {
-        panel = panel.push(text("Stickers").size(11).color(tokens.muted));
+    if tab == EmojiTab::Stickers && !state.stickers.is_empty() {
         for chunk in state.stickers.chunks(8) {
             let mut line = row![];
             for sticker in chunk {
@@ -173,6 +233,8 @@ fn emoji_panel<'a>(state: &'a State, tokens: &ThemeTokens) -> Element<'a, Messag
             }
             panel = panel.push(line);
         }
+    } else if tab == EmojiTab::Stickers {
+        panel = panel.push(text("No stickers available").size(12).color(tokens.muted));
     }
     container(panel)
         .padding(6)
@@ -238,7 +300,22 @@ mod tests {
             width: 512,
             height: 512,
         }];
-        let _ = view(&state, 52);
+        let _ = view(&state, 52, EmojiTab::Stickers);
+    }
+
+    #[test]
+    fn emoji_panel_builds_for_every_tab() {
+        let mut state = State::new();
+        state.selected = Some(10);
+        state.emoji_open = true;
+        for tab in EmojiTab::ALL {
+            let _ = view(&state, 52, tab);
+        }
+        assert_eq!(EmojiTab::default(), EmojiTab::Emoji);
+        assert_eq!(
+            EmojiTab::ALL.map(|tab| tab.label()),
+            ["Emoji", "Stickers", "GIFs"]
+        );
     }
 
     #[test]

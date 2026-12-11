@@ -79,6 +79,8 @@ pub struct App {
     settings_open: bool,
     /// Measured TDLib files-directory size (bytes), refreshed on open.
     storage_bytes: Option<u64>,
+    /// Active composer panel tab; reset to Emoji when the panel closes.
+    emoji_tab: composer::EmojiTab,
     /// Oldest message id already requested for the open chat.
     older_request: Option<(i64, i64)>,
     /// Newest message id already requested for the open chat.
@@ -172,6 +174,7 @@ impl Default for App {
             forwarding: None,
             settings_open: false,
             storage_bytes: None,
+            emoji_tab: composer::EmojiTab::Emoji,
             photo_viewer: None,
             last_perf_snapshot: None,
             state,
@@ -203,6 +206,7 @@ pub fn new() -> App {
 impl App {
     fn emoji_close(&mut self) {
         self.state.emoji_open = false;
+        self.emoji_tab = composer::EmojiTab::Emoji;
     }
 }
 
@@ -792,6 +796,15 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             app.storage_bytes = Some(bytes);
             Task::none()
         }
+        Message::SelectEmojiTab(tab) => {
+            app.emoji_tab = tab;
+            Task::none()
+        }
+        Message::EditFolders => {
+            app.notice = "Folder editing is not available yet".into();
+            app.notice_since = Some(Instant::now());
+            Task::none()
+        }
         Message::CycleStorageLimit => {
             let next = app.preferences.storage_limit.next();
             app.preferences.storage_limit = next;
@@ -1302,7 +1315,11 @@ pub fn view(app: &App) -> Element<'_, Message> {
     }
     chat = chat
         .push(container(center).width(Fill).height(Fill))
-        .push(composer::view(&app.state, app.config.composer_min_height));
+        .push(composer::view(
+            &app.state,
+            app.config.composer_min_height,
+            app.emoji_tab,
+        ));
     let rail_panel = rail::view(&app.state, &app.config);
     let sidebar_panel = sidebar::view(
         &app.state,
@@ -2603,6 +2620,24 @@ mod tests {
         let _ = update(&mut app, Message::CycleRenderer);
         assert_ne!(app.preferences.renderer, renderer);
         assert_eq!(app.state.settings.renderer, app.preferences.renderer);
+    }
+
+    #[test]
+    fn emoji_tab_selection_and_edit_notice() {
+        let mut app = App::default();
+        assert_eq!(app.emoji_tab, composer::EmojiTab::Emoji);
+        let _ = update(
+            &mut app,
+            Message::SelectEmojiTab(composer::EmojiTab::Stickers),
+        );
+        assert_eq!(app.emoji_tab, composer::EmojiTab::Stickers);
+        app.emoji_close();
+        assert_eq!(app.emoji_tab, composer::EmojiTab::Emoji);
+
+        app.notice.clear();
+        let _ = update(&mut app, Message::EditFolders);
+        assert_eq!(app.notice, "Folder editing is not available yet");
+        assert!(app.notice_since.is_some());
     }
 
     #[test]
