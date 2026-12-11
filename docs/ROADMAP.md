@@ -73,7 +73,9 @@ rows) is part of the goal, not decoration.
    anchoring mirroring `build_rows`; replaces the row-index fraction).
    Next open item is 7 (About/diagnostics screen).
 7. About/diagnostics screen (versions, renderer, proxy route, directory
-   sizes only).
+   sizes only) — **done** (drawer → About; git hash injected by the
+   packaging script, `unknown` for plain `cargo run`). Next open item is
+   8 (notifications/tray ADR).
 8. System notifications + tray + start minimized — ADR first if new
    dependencies/unsafe are needed; do not implement blindly.
 9. Keyboard navigation audit against docs; implement listed shortcuts only.

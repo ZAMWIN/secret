@@ -81,6 +81,10 @@ pub enum Message {
     CycleStorageLimit,
     /// Measured size of the TDLib files directory (bytes).
     StorageSize(u64),
+    /// Toggle the About/diagnostics panel.
+    ToggleAbout,
+    /// Measured TDLib db/files directory sizes for About (bytes each).
+    AboutSizes { db: u64, files: u64 },
     /// Open a search hit: select its chat and jump to the message.
     OpenSearchHit { chat: i64, id: Option<i64> },
     /// Open the system file picker for an attachment.

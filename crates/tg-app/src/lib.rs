@@ -29,3 +29,7 @@ pub use delta::Delta;
 pub use model::{AvatarTarget, Chat, ChatId, Folder, Message, MsgId};
 pub use state::State;
 pub use worker::Worker;
+
+/// Pinned tdjson version the vendored tdlib-rs schema targets (ADR 0010
+/// runtime gate in td-core). Re-exported for the About/diagnostics panel.
+pub use td_core::PINNED_TDLIB_VERSION;

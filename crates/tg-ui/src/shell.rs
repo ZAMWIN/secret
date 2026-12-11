@@ -88,6 +88,17 @@ pub struct App {
     reaction_picker: Option<(i64, i64)>,
     /// Read-only text-selection overlay: (chat, message, editor content).
     text_selection: Option<(i64, i64, TextContent)>,
+    /// About/diagnostics panel visibility.
+    about_open: bool,
+    /// Measured tdlib db/files sizes shown in About (bytes).
+    about_db_bytes: Option<u64>,
+    about_files_bytes: Option<u64>,
+    /// Protocol backend captured at startup (About display only).
+    backend: Backend,
+    /// Test-DC opt-in captured at startup (About display + db sizing).
+    use_test_dc: bool,
+    /// Renderer name resolved at startup (About display).
+    renderer_active: String,
     /// Oldest message id already requested for the open chat.
     older_request: Option<(i64, i64)>,
     /// Newest message id already requested for the open chat.
@@ -138,6 +149,12 @@ fn zoom_percent(zoom: f32) -> u32 {
     (zoom * 100.0).round().max(1.0) as u32
 }
 
+/// Git short hash injected at build time by the packaging script
+/// (`TG_RS_GIT_HASH`); plain `cargo run` builds report `unknown`.
+fn git_hash() -> &'static str {
+    option_env!("TG_RS_GIT_HASH").unwrap_or("unknown")
+}
+
 impl Default for App {
     fn default() -> Self {
         let config_path = persist::data_dir().join("config.toml");
@@ -185,6 +202,22 @@ impl Default for App {
             drawer_open: false,
             reaction_picker: None,
             text_selection: None,
+            about_open: false,
+            about_db_bytes: None,
+            about_files_bytes: None,
+            backend: if mode == Mode::Mock {
+                Backend::Grammers
+            } else {
+                startup::backend_from(std::env::var("TG_BACKEND").ok().as_deref())
+            },
+            use_test_dc: mode != Mode::Mock
+                && startup::test_dc_from(std::env::var("TG_TD_USE_TEST_DC").ok().as_deref()),
+            renderer_active: resolve_renderer(
+                std::env::var("ICED_BACKEND").ok().as_deref(),
+                preferences.renderer,
+                cfg!(windows),
+            )
+            .active,
             photo_viewer: None,
             last_perf_snapshot: None,
             state,
@@ -838,8 +871,39 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             app.text_selection = None;
             Task::none()
         }
+        Message::ToggleAbout => {
+            app.drawer_open = false;
+            app.about_open = !app.about_open;
+            if app.about_open {
+                app.settings_open = false;
+                let base = startup::tdlib_dir(&persist::data_dir(), app.use_test_dc);
+                let db_dir = base.join("db");
+                let files_dir = base.join("files");
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            (
+                                measure_files_bytes(&db_dir),
+                                measure_files_bytes(&files_dir),
+                            )
+                        })
+                        .await
+                        .unwrap_or_default()
+                    },
+                    |(db, files)| Message::AboutSizes { db, files },
+                )
+            } else {
+                Task::none()
+            }
+        }
+        Message::AboutSizes { db, files } => {
+            app.about_db_bytes = Some(db);
+            app.about_files_bytes = Some(files);
+            Task::none()
+        }
         Message::ToggleSettings => {
             app.drawer_open = false;
+            app.about_open = false;
             app.settings_open = !app.settings_open;
             app.emoji_close();
             if app.settings_open {
@@ -1373,6 +1437,9 @@ pub fn view(app: &App) -> Element<'_, Message> {
     if app.settings_open {
         chat = chat.push(settings_panel(app, &tokens));
     }
+    if app.about_open {
+        chat = chat.push(about_panel(app, &tokens));
+    }
     if app.drawer_open {
         chat = chat.push(drawer_panel(app, &tokens));
     }
@@ -1661,6 +1728,67 @@ fn search_hit_row<'a>(
     .into()
 }
 
+/// About/diagnostics panel (FINISH-1 item 7): versions, renderer,
+/// backend/route/DC and directory *sizes* only — no paths' contents,
+/// ids or credentials are shown.
+fn about_panel<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message> {
+    fn line<'a>(label: &'static str, value: String, tokens: &ThemeTokens) -> Element<'a, Message> {
+        row![
+            text(label).size(12).color(tokens.muted).width(120),
+            text(value).size(12).color(tokens.text),
+        ]
+        .spacing(8)
+        .into()
+    }
+    fn size(bytes: Option<u64>) -> String {
+        match bytes {
+            Some(bytes) => format_bytes(bytes),
+            None => "…".into(),
+        }
+    }
+    let backend = match app.mode {
+        Mode::Mock => "mock",
+        Mode::Real => match app.backend {
+            Backend::Grammers => "grammers (frozen escape hatch)",
+            Backend::Tdlib => "tdlib",
+        },
+    };
+    let dc = match app.mode {
+        Mode::Mock => "mock",
+        Mode::Real if app.use_test_dc => "test",
+        Mode::Real => "prod",
+    };
+    let panel = column![
+        row![
+            text("About tg-rs").size(13).color(tokens.text),
+            Space::new().width(Fill),
+            button(text("✕").size(12).color(tokens.muted))
+                .on_press(Message::ToggleAbout)
+                .style(Tokens::flat_button(tokens.header_bg, tokens.muted)),
+        ]
+        .width(Fill),
+        line("Version", env!("CARGO_PKG_VERSION").to_owned(), tokens),
+        line("Git", git_hash().to_owned(), tokens),
+        line(
+            "TDLib (pinned)",
+            tg_app::PINNED_TDLIB_VERSION.to_owned(),
+            tokens,
+        ),
+        line("Backend", backend.to_owned(), tokens),
+        line("Data center", dc.to_owned(), tokens),
+        line("Proxy route", app.proxy_route.label().to_owned(), tokens,),
+        line("Renderer", app.renderer_active.clone(), tokens),
+        line("tdlib db size", size(app.about_db_bytes), tokens),
+        line("tdlib files size", size(app.about_files_bytes), tokens),
+    ]
+    .spacing(4)
+    .padding(8);
+    container(panel)
+        .width(Fill)
+        .style(Tokens::panel(tokens.header_bg))
+        .into()
+}
+
 fn settings_panel<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message> {
     let percent = app.preferences.font_percent;
     let font = row![
@@ -1919,6 +2047,7 @@ fn drawer_panel<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message> 
             Message::ToggleSettings,
             tokens,
         ))
+        .push(item("info", "About", Message::ToggleAbout, tokens))
         .push(item(
             "log-out",
             "Log Out",
@@ -2943,6 +3072,30 @@ mod tests {
         let _ = update(&mut app, Message::OpenReactionPicker { chat: 10, id: 7 });
         let _ = update(&mut app, Message::CloseReactionPicker);
         assert!(app.reaction_picker.is_none());
+    }
+
+    #[test]
+    fn about_panel_toggles_and_stores_sizes() {
+        let mut app = App::default();
+        assert!(!app.about_open);
+        let _ = update(&mut app, Message::ToggleAbout);
+        assert!(app.about_open);
+        assert!(!app.settings_open);
+        let tokens = ThemeTokens::default();
+        let _ = about_panel(&app, &tokens);
+        let _ = update(
+            &mut app,
+            Message::AboutSizes {
+                db: 1024,
+                files: 2048,
+            },
+        );
+        assert_eq!(app.about_db_bytes, Some(1024));
+        assert_eq!(app.about_files_bytes, Some(2048));
+        let _ = about_panel(&app, &tokens);
+        // Opening Settings closes About (mutually exclusive panels).
+        let _ = update(&mut app, Message::ToggleSettings);
+        assert!(!app.about_open);
     }
 
     #[test]

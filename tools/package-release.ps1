@@ -12,6 +12,10 @@ $versionLine = Get-Content (Join-Path $root "Cargo.toml") | Where-Object { $_ -m
 if ($versionLine -notmatch '"([^"]+)"') { throw "cannot parse version from Cargo.toml" }
 $version = $Matches[1]
 
+# Stamp the About panel with the source commit (build-time only).
+$gitHash = git rev-parse --short HEAD 2>$null
+if ($gitHash) { $env:TG_RS_GIT_HASH = $gitHash.Trim() }
+
 Write-Host "==> cargo build --release"
 cargo build --release
 if ($LASTEXITCODE -ne 0) { throw "cargo build --release failed" }
