@@ -39,12 +39,13 @@ screenshots were reviewed — the owner's night screenshots prove the
 target background is flat `#0e1621`, so the doodle slice is
 **cancelled unless the owner re-confirms it** (flat already matches).
 
-Missing reference: no **night** open-chat screenshot yet (header,
-bubbles, composer, date pill in 7.5.3 night — `preview.png` /
-`image (1).png` give the geometry in light theme, and both show a
-flat composer bar, which conflicts with the earlier pill pick).
-Owner to drop one night open-chat shot (Saved Messages opened is
-enough) into `reference/` before the feed/composer slices.
+| `owner-6.png` (`reference/…231518.png`, added by owner minutes later) | Night, Saved Messages open | Header bar `windowBg`, semibold title left, muted magnifier/panel/⋮ right (no avatar for Saved); chat bg flat `#0e1621`; date = centred pill («December 12», `#1b2734` bg, muted 12–13 px text); outgoing bubbles `msgOutBg` with a real tail notch on the group's last bubble bottom-right, footer inside: time `msgOutDateFg #7da8d3` + blue double tick; **composer = flat bar** `windowBg` with top divider: ghost paperclip left inside the bar, muted «Write a message…», ghost smiley + ghost mic right — no pill field, no boxed buttons. Selected sidebar row `dialogsBgActive` with lightened preview; bot row shows glyph + `✓✓` + blue «Open» pill |
+
+All feed/composer references are now present (night owner shot +
+light geometry refs). Composer decision resolved by evidence:
+**flat bar**, ghost icons; the round accent send button replaces
+the mic only when text is present (tdesktop behaviour; not visible
+in the empty-composer shot — verify live in slice 3).
 
 Our current app for comparison (`ours-compare-2118.png`, 21:18):
 square grey search field touching edges, 60 px rail with loud solid
@@ -156,13 +157,13 @@ Ordered by visual weight. Each row: tdesktop → tg-rs today → file.
 2. **Bubble shadow/tail + footer colours** — Iced shadow on bubble
    containers, footer colours split in/out
    (`msgInDateFg #6d7f8f` / `msgOutDateFg #7da8d3`, 13 px), date pill
-   as a centred pill (`#1b2734`, radius full). Needs the missing
-   open-chat owner screenshot first. Files: `feed.rs`, `theme.rs`.
-3. **Composer pill** — rounded input surface raised on chat bg,
-   emoji inside-left (outline smiley SVG asset instead of the ☺︎
-   glyph), attach inside-right, round accent send button only with
-   text, mic otherwise (honest placeholder, no recording in v0.1).
-   Files: `composer.rs`. Owner-confirmed.
+   as a centred pill (`#1b2734`, radius full), blue double tick in
+   the outgoing footer (owner-6). Files: `feed.rs`, `theme.rs`.
+3. **Composer flat bar** (owner-6 exact) — bar `windowBg` with top
+   divider on the chat bg, ghost paperclip left, transparent input,
+   ghost smiley + mic right; mic becomes the round accent send
+   button only with text. Files: `composer.rs`. (Earlier pill pick
+   superseded by owner screenshots.)
 4. **Drawer + Settings/Proxy modal cards** (owner-1/2/4 exact) —
    drawer 274 px restyle (account rows, icon rows, toggle, footer
    version/About); Settings and Proxy as centred radius-12 shadow
@@ -172,7 +173,6 @@ Ordered by visual weight. Each row: tdesktop → tg-rs today → file.
 5. **Header block + right profile panel** — avatar + semibold name +
    coloured status, click opens right-docked profile column.
    Files: `shell.rs`, `feed.rs` width interplay (chat shrinks).
-   Needs the open-chat owner screenshot first.
 
 Explicitly **not** in this rework (owner said skip phases): tray/ADR
 0012 phase 2, animated stickers, voice/video surfaces, stories/topics
@@ -182,11 +182,11 @@ bars, light theme, theme editor. Those return after parity.
 
 - Folders: **keep left rail** (owner, 2026-12-12) — also the 7.5.3
   default in the owner's screenshots.
-- Composer: pill + round accent send was picked 2026-12-12, but both
-  light references in `reference/` show a flat composer bar;
-  provisional until the night open-chat screenshot decides.
+- Composer: **flat bar + round accent send when text present**
+  (owner-6 night screenshot; earlier pill pick superseded).
 - Wallpaper: **flat `#0e1621`** per owner's night screenshots
   (doodle pick superseded; revisit only for a future light theme).
 
-Open: owner to supply one open-chat screenshot (header + bubbles +
-composer) before slices 2/3/5 are finalised «точь-в-точь».
+Open: none for design facts — owner night open-chat shot is in
+`reference/` (owner-6). Slice order in «Proposed slices» is ready
+to execute on owner «погнали».
