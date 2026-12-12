@@ -133,6 +133,8 @@ pub enum Message {
     ConfirmDelete { chat: i64, id: i64 },
     /// Dismiss any open menu or overlay.
     CloseMenu,
+    /// Hide the right-docked profile panel.
+    CloseProfile,
     /// Toggle the in-chat search panel.
     ToggleSearch,
     /// Scroll the feed to the newest message.

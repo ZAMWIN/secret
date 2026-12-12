@@ -90,6 +90,8 @@ pub struct App {
     text_selection: Option<(i64, i64, TextContent)>,
     /// About/diagnostics panel visibility.
     about_open: bool,
+    /// Right-docked profile panel visibility (data in State.profile).
+    profile_open: bool,
     /// Measured tdlib db/files sizes shown in About (bytes).
     about_db_bytes: Option<u64>,
     about_files_bytes: Option<u64>,
@@ -211,6 +213,7 @@ impl Default for App {
             reaction_picker: None,
             text_selection: None,
             about_open: false,
+            profile_open: false,
             about_db_bytes: None,
             about_files_bytes: None,
             backend: if mode == Mode::Mock {
@@ -521,6 +524,14 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
                 app.reaction_picker = None;
                 app.text_selection = None;
             }
+            if matches!(&action, UserAction::OpenProfile(_)) {
+                app.profile_open = true;
+            }
+            if matches!(&action, UserAction::SelectChat(_)) {
+                // Profile data is per-chat; switching chats closes the
+                // dock instead of showing the previous peer.
+                app.profile_open = false;
+            }
             if let UserAction::Send { chat, text, .. } = &action {
                 if app.state.selected != Some(*chat)
                     || app.state.editing.is_some()
@@ -814,6 +825,10 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             app.photo_viewer = None;
             app.emoji_close();
             app.search_open = false;
+            Task::none()
+        }
+        Message::CloseProfile => {
+            app.profile_open = false;
             Task::none()
         }
         Message::OpenPhoto { chat, id } => {
@@ -1389,6 +1404,7 @@ fn key_event(app: &mut App, event: keyboard::Event) -> Task<Message> {
         app.settings_open = false;
         app.about_open = false;
         app.drawer_open = false;
+        app.profile_open = false;
         app.forwarding = None;
         if app.state.editing.is_some() {
             send(app, UserAction::CancelEdit);
@@ -1456,12 +1472,14 @@ pub fn view(app: &App) -> Element<'_, Message> {
     }
     let tokens = ThemeTokens::default();
     let header = header(app, &tokens);
+    let profile_visible = app.profile_open && app.state.selected.is_some();
     let chat_width = app
         .window_width
         .saturating_sub(u32::from(app.config.rail_width))
         .saturating_sub(u32::from(
             app.config.clamp_sidebar(app.config.sidebar_width),
-        ));
+        ))
+        .saturating_sub(if profile_visible { 320 } else { 0 });
     let center = match app.state.selected {
         Some(_) => feed::view(
             &app.state,
@@ -1561,10 +1579,20 @@ pub fn view(app: &App) -> Element<'_, Message> {
         app.sidebar_offset,
         app.sidebar_height,
     );
-    let chat_panel = container(chat)
+    let chat_inner = container(chat)
         .width(Fill)
         .height(Fill)
         .style(Tokens::panel(tokens.chat_bg));
+    let chat_panel: Element<'_, Message> = if profile_visible {
+        // Profile docks right of the chat and shrinks it (tdesktop
+        // third column), instead of covering the feed.
+        row![chat_inner, profile_panel(app, &tokens)]
+            .width(Fill)
+            .height(Fill)
+            .into()
+    } else {
+        chat_inner.into()
+    };
     let panels = match panel_order(&app.config).as_slice() {
         ["rail", "sidebar", "chat"] => row![rail_panel, sidebar_panel, chat_panel],
         ["rail", "chat", "sidebar"] => row![rail_panel, chat_panel, sidebar_panel],
@@ -2202,6 +2230,96 @@ fn drawer_panel<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message> 
         .into()
 }
 
+/// Right-docked profile column (tdesktop third column): peer data
+/// from `State.profile` when it matches the open chat, a loading
+/// line while the fetch is in flight.
+fn profile_panel<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message> {
+    fn info_row<'a>(
+        label: &'static str,
+        value: String,
+        tokens: &ThemeTokens,
+    ) -> Element<'a, Message> {
+        column![
+            text(label).size(12).color(tokens.muted),
+            text(value).size(14).color(tokens.text),
+        ]
+        .spacing(1)
+        .into()
+    }
+    let header_row = row![
+        Space::new().width(Fill),
+        button(text("✕").size(14).color(tokens.muted))
+            .on_press(Message::CloseProfile)
+            .style(Tokens::flat_button(tokens.window_bg, tokens.muted)),
+    ]
+    .width(Fill);
+    let matching = app
+        .state
+        .profile
+        .as_ref()
+        .filter(|profile| Some(profile.chat_id) == app.state.selected);
+    let mut body = column![header_row].spacing(10).padding([8, 16]).width(Fill);
+    match matching {
+        Some(profile) => {
+            let avatar = container(text(profile.initials.clone()).size(36).color(tokens.text))
+                .center(112)
+                .style(Tokens::avatar(crate::theme::rgb(profile.color)));
+            body = body
+                .push(container(avatar).center_x(Fill))
+                .push(
+                    container(
+                        text(profile.name.clone())
+                            .font(iced::Font {
+                                weight: iced::font::Weight::Semibold,
+                                ..iced::Font::default()
+                            })
+                            .size(16)
+                            .color(tokens.text),
+                    )
+                    .center_x(Fill),
+                )
+                .push(
+                    container(
+                        text(if profile.online { "online" } else { "" })
+                            .size(12)
+                            .color(if profile.online {
+                                tokens.link
+                            } else {
+                                tokens.muted
+                            }),
+                    )
+                    .center_x(Fill),
+                );
+            if !profile.username.is_empty() {
+                body = body.push(info_row("Username", profile.username.clone(), tokens));
+            }
+            if !profile.phone.is_empty() {
+                body = body.push(info_row("Phone", profile.phone.clone(), tokens));
+            }
+            if !profile.bio.is_empty() {
+                body = body.push(info_row("Bio", profile.bio.clone(), tokens));
+            }
+        }
+        None => {
+            body = body.push(text("Loading profile…").size(13).color(tokens.muted));
+        }
+    }
+    let (bg, edge) = (tokens.window_bg, tokens.divider);
+    container(body)
+        .width(320)
+        .height(Fill)
+        .style(move |_theme| container::Style {
+            background: Some(bg.into()),
+            border: iced::Border {
+                width: 1.0,
+                color: edge,
+                ..iced::Border::default()
+            },
+            ..container::Style::default()
+        })
+        .into()
+}
+
 fn header<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message> {
     let selected = app.state.selected;
     let title = selected
@@ -2211,18 +2329,58 @@ fn header<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message> {
     let presence = header_presence(app);
     // The unread count lives in the window title and taskbar overlay, never in
     // the chat header (tdesktop shows the peer name only).
-    let title_widget: Element<'a, Message> = match selected {
-        Some(id) => button(text(title).size(15).color(tokens.text))
-            .on_press(Message::Action(UserAction::OpenProfile(id)))
-            .style(Tokens::flat_button(tokens.header_bg, tokens.text))
-            .into(),
-        None => text(title).size(15).color(tokens.text).into(),
+    // Peer block (tdesktop header): 42 px avatar, semibold name,
+    // status line below in blue while online/typing. The whole block
+    // opens the right-docked profile panel. Saved Messages carries
+    // no header avatar in tdesktop (owner screenshot).
+    let semibold = iced::Font {
+        weight: iced::font::Weight::Semibold,
+        ..iced::Font::default()
     };
-    // No empty presence line: a lone title centers in the header bar.
-    let mut identity = column![title_widget].spacing(0);
-    if !presence.is_empty() {
-        identity = identity.push(text(presence).size(11).color(tokens.muted));
+    let no_presence = presence.is_empty();
+    let presence_color = if presence.starts_with("online") || presence.starts_with("typing") {
+        tokens.link
+    } else {
+        tokens.muted
+    };
+    let name_widget = text(title).font(semibold).size(16).color(tokens.text);
+    let mut identity_col = column![name_widget].spacing(0);
+    if !no_presence {
+        identity_col = identity_col.push(text(presence).size(12).color(presence_color));
     }
+    let identity: Element<'a, Message> = match selected {
+        Some(id) => {
+            let row = app.state.chats.iter().find(|chat| chat.id == id);
+            let avatar: Option<Element<'a, Message>> = row.and_then(|chat| {
+                if chat.kind == tg_app::model::ChatKind::Saved {
+                    return None;
+                }
+                let pic: Element<'a, Message> = match &chat.avatar {
+                    Some(avatar) => image(crate::avatar::handle(avatar))
+                        .width(42)
+                        .height(42)
+                        .content_fit(ContentFit::Cover)
+                        .border_radius(21.0)
+                        .into(),
+                    None => container(text(chat.initials.clone()).size(16).color(tokens.text))
+                        .center(42)
+                        .style(Tokens::avatar(crate::theme::rgb(chat.color)))
+                        .into(),
+                };
+                Some(pic)
+            });
+            let block: Element<'a, Message> = match avatar {
+                Some(pic) => row![pic, identity_col].spacing(10).into(),
+                None => identity_col.into(),
+            };
+            button(block)
+                .padding([4, 8])
+                .on_press(Message::Action(UserAction::OpenProfile(id)))
+                .style(Tokens::flat_button(tokens.header_bg, tokens.text))
+                .into()
+        }
+        None => identity_col.into(),
+    };
     let mut actions = row![button(crate::icons::icon("search", 20))
         .on_press(Message::ToggleSearch)
         .style(Tokens::flat_button(tokens.header_bg, tokens.muted))];
@@ -2240,9 +2398,9 @@ fn header<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message> {
     );
     if let Some(id) = app.state.selected {
         actions = actions.push(
-            button(text("⋮").size(16).color(tokens.text))
+            button(text("⋮").size(16).color(tokens.muted))
                 .on_press(Message::OpenMenu(ContextTarget::Chat(id)))
-                .style(Tokens::flat_button(tokens.header_bg, tokens.text)),
+                .style(Tokens::flat_button(tokens.header_bg, tokens.muted)),
         );
     }
     let bar = row![identity, Space::new().width(Fill), actions]
@@ -3307,6 +3465,38 @@ mod tests {
         assert!(app.about_open);
         assert!(app.menu.is_none(), "about opening closes the chat menu");
         assert!(!app.settings_open);
+    }
+
+    #[test]
+    fn profile_panel_builds_and_open_close_toggles_the_dock() {
+        // Slice 5: OpenProfile data used to land in State with no UI;
+        // the dock renders it and CloseProfile/Esc hide it again.
+        let tokens = ThemeTokens::default();
+        let mut state = State::new();
+        state.selected = Some(10);
+        let mut app = App {
+            profile_open: true,
+            state,
+            ..App::default()
+        };
+        let _ = profile_panel(&app, &tokens);
+        app.state.profile = Some(tg_app::delta::Profile {
+            chat_id: 10,
+            name: "Peer Ten".into(),
+            username: "@peer10".into(),
+            phone: String::new(),
+            bio: "hello".into(),
+            initials: "PT".into(),
+            color: 0,
+            online: true,
+        });
+        let _ = profile_panel(&app, &tokens);
+        let _ = update(&mut app, Message::CloseProfile);
+        assert!(!app.profile_open, "CloseProfile hides the dock");
+        let _ = update(&mut app, Message::Action(UserAction::OpenProfile(10)));
+        assert!(app.profile_open, "OpenProfile shows the dock");
+        let _ = update(&mut app, Message::Action(UserAction::SelectChat(11)));
+        assert!(!app.profile_open, "switching chats closes the dock");
     }
 
     #[test]
