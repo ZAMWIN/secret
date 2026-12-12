@@ -1492,35 +1492,55 @@ pub fn view(app: &App) -> Element<'_, Message> {
     if let Some(forwarding) = &app.forwarding {
         chat = chat.push(forward_banner(forwarding, &tokens));
     }
+    // Drawer/settings/about/menus overlay the feed instead of pushing it
+    // down the column (owner test-DC screenshots: stacked panels left a
+    // dark void and shifted messages). They are mutually exclusive, so
+    // at most one is meaningful at a time; stacking keeps the invariant
+    // even if a future opener forgets to close its siblings.
+    fn overlay<'a>(panel: Element<'a, Message>) -> Element<'a, Message> {
+        container(panel)
+            .width(Fill)
+            .height(Fill)
+            .align_x(iced::alignment::Horizontal::Left)
+            .align_y(iced::alignment::Vertical::Top)
+            .into()
+    }
+    let mut center_stack = stack![container(center).width(Fill).height(Fill)];
     if app.settings_open {
-        chat = chat.push(settings_panel(app, &tokens));
+        center_stack = center_stack.push(overlay(settings_panel(app, &tokens)));
     }
     if app.about_open {
-        chat = chat.push(about_panel(app, &tokens));
+        center_stack = center_stack.push(overlay(about_panel(app, &tokens)));
     }
     if app.drawer_open {
-        chat = chat.push(drawer_panel(app, &tokens));
+        center_stack = center_stack.push(overlay(drawer_panel(app, &tokens)));
     }
     if app
         .reaction_picker
         .is_some_and(|(chat_id, _)| app.state.selected == Some(chat_id))
     {
-        chat = chat.push(reaction_picker_panel(app, &tokens));
+        center_stack = center_stack.push(overlay(reaction_picker_panel(app, &tokens)));
     }
     if app
         .text_selection
         .as_ref()
         .is_some_and(|(chat_id, _, _)| app.state.selected == Some(*chat_id))
     {
-        chat = chat.push(text_selection_panel(app, &tokens));
+        center_stack = center_stack.push(overlay(text_selection_panel(app, &tokens)));
     }
     if let Some(ContextTarget::Chat(id)) = app.menu {
         if let Some(row) = app.state.chats.iter().find(|row| row.id == id) {
-            chat = chat.push(chat_menu(id, row.pinned, row.archived, row.muted, &tokens));
+            center_stack = center_stack.push(overlay(chat_menu(
+                id,
+                row.pinned,
+                row.archived,
+                row.muted,
+                &tokens,
+            )));
         }
     }
     chat = chat
-        .push(container(center).width(Fill).height(Fill))
+        .push(center_stack.width(Fill).height(Fill))
         .push(composer::view(
             &app.state,
             app.config.composer_min_height,
