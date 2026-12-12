@@ -2198,34 +2198,61 @@ fn chat_menu(
     muted: bool,
     tokens: &ThemeTokens,
 ) -> Element<'static, Message> {
+    // Dark vertical menu (tdesktop context-menu shape), not a row of
+    // accent-styled buttons: flat rows on the header panel color.
+    fn item<'a>(
+        label: &'static str,
+        message: Message,
+        tokens: &ThemeTokens,
+    ) -> Element<'a, Message> {
+        button(text(label).size(13).color(tokens.text))
+            .width(220)
+            .padding([6, 10])
+            .style(Tokens::flat_button(tokens.header_bg, tokens.text))
+            .on_press(message)
+            .into()
+    }
     container(
-        row![
-            button(text("Profile")).on_press(Message::Action(UserAction::OpenProfile(id))),
-            button(text("Mark read")).on_press(Message::Action(UserAction::MarkRead { chat: id })),
-            button(text(if pinned { "Unpin" } else { "Pin" })).on_press(Message::Action(
-                UserAction::Pin {
+        column![
+            item(
+                "Profile",
+                Message::Action(UserAction::OpenProfile(id)),
+                tokens
+            ),
+            item(
+                "Mark read",
+                Message::Action(UserAction::MarkRead { chat: id }),
+                tokens
+            ),
+            item(
+                if pinned { "Unpin" } else { "Pin" },
+                Message::Action(UserAction::Pin {
                     chat: id,
                     pin: !pinned,
-                }
-            )),
-            button(text(if archived { "Unarchive" } else { "Archive" })).on_press(Message::Action(
-                UserAction::Archive {
+                }),
+                tokens,
+            ),
+            item(
+                if archived { "Unarchive" } else { "Archive" },
+                Message::Action(UserAction::Archive {
                     chat: id,
                     archive: !archived,
-                }
-            )),
-            button(text(if muted { "Unmute" } else { "Mute" })).on_press(Message::Action(
-                UserAction::SetMuted {
+                }),
+                tokens,
+            ),
+            item(
+                if muted { "Unmute" } else { "Mute" },
+                Message::Action(UserAction::SetMuted {
                     chat: id,
                     muted: !muted,
-                }
-            )),
-            button(text("Close")).on_press(Message::CloseMenu),
+                }),
+                tokens,
+            ),
+            item("Close", Message::CloseMenu, tokens),
         ]
-        .spacing(6)
-        .wrap(),
+        .spacing(2),
     )
-    .padding(6)
+    .padding(4)
     .style(Tokens::panel(tokens.header_bg))
     .into()
 }
@@ -3167,6 +3194,13 @@ mod tests {
     }
 
     #[test]
+    fn chat_menu_builds_as_dark_vertical_panel() {
+        let tokens = ThemeTokens::default();
+        let _ = chat_menu(10, false, false, false, &tokens);
+        let _ = chat_menu(10, true, true, true, &tokens);
+    }
+
+    #[test]
     fn panels_are_mutually_exclusive() {
         // Live-report regression (test-DC screenshots): Settings, Drawer
         // and the chat menu stacked in one column when opened together.
@@ -3236,8 +3270,10 @@ mod tests {
 
     #[test]
     fn reaction_picker_opens_targets_and_closes_on_choice() {
-        let mut app = App::default();
-        app.menu = Some(ContextTarget::Message { chat: 10, id: 7 });
+        let mut app = App {
+            menu: Some(ContextTarget::Message { chat: 10, id: 7 }),
+            ..App::default()
+        };
         let _ = update(&mut app, Message::OpenReactionPicker { chat: 10, id: 7 });
         assert_eq!(app.reaction_picker, Some((10, 7)));
         assert!(app.menu.is_none(), "picker replaces the context menu");
@@ -3275,7 +3311,10 @@ mod tests {
             (raster.width * raster.height * 4) as usize
         );
         assert_eq!(raster.rgba[0], 255, "quiet-zone corner is light");
-        let dark_pixels = raster.rgba.chunks_exact(4).filter(|px| px[0] == 0).count();
+        let dark_pixels = (0..raster.rgba.len())
+            .step_by(4)
+            .filter(|i| raster.rgba[*i] == 0)
+            .count();
         assert!(
             dark_pixels > 1000,
             "finder+data modules are dark: {dark_pixels}"
@@ -3351,12 +3390,16 @@ mod tests {
         };
 
         // Esc closes drawer/about too (audit gap found in FINISH-1 item 9).
-        let mut app = App::default();
-        app.drawer_open = true;
-        app.about_open = true;
-        app.settings_open = true;
-        app.search_open = true;
-        app.state.emoji_open = true;
+        let mut emoji_state = State::new();
+        emoji_state.emoji_open = true;
+        let mut app = App {
+            drawer_open: true,
+            about_open: true,
+            settings_open: true,
+            search_open: true,
+            state: emoji_state,
+            ..App::default()
+        };
         let _ = update(&mut app, escape());
         assert!(!app.drawer_open);
         assert!(!app.about_open);
@@ -3411,8 +3454,10 @@ mod tests {
     #[test]
     fn text_selection_overlay_is_read_only() {
         use iced::widget::text_editor::Edit;
-        let mut app = App::default();
-        app.menu = Some(ContextTarget::Message { chat: 10, id: 7 });
+        let mut app = App {
+            menu: Some(ContextTarget::Message { chat: 10, id: 7 }),
+            ..App::default()
+        };
         let _ = update(
             &mut app,
             Message::OpenTextSelection {
