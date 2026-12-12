@@ -268,3 +268,58 @@ after each; only backed functionality gets rows (honesty rule):
 
 Explicitly not in M1–M5: tray/notifications surfaces (ADR 0012
 phase 2 still owner-gated), stories, polls, calls, light theme.
+
+## Porting tdesktop code module-by-module — feasibility (2026-12-13)
+
+Owner question: take the original code and rewrite/port it under
+our architecture? Verdict: **yes — that is the only way, and it is
+what the existing slices already do.** A line-by-line translation
+does not exist: tdesktop widgets are Qt objects with
+`paintEvent`/`resizeEvent` lifecycles, a custom painter/renderer
+and an animation framework; Iced widgets are retained-mode
+declarative views with tiny-skia/wgpu underneath. What transfers
+faithfully is everything *except* the widget code itself:
+
+**Measured scale** (read-only tree, 2026-12-13):
+tdesktop UI areas total ~470k lines (`history/` 169k, `boxes/`
+123k, `ui/` 93k, `info/` 65k, `settings/` 45k, `window/` 36k,
+`dialogs/` 34k, `chat_helpers/` 27k, `media/` 58k, `calls/` 38k —
+the last two largely out of v0.1 scope) plus `lib_ui` 81k lines of
+base widgets, and 76 `.style` files (19k lines) that code-generate
+every metric. Our entire `tg-ui` is 14 files / 7.8k lines. A
+full-surface port is therefore a person-months rewrite of the
+needed subset, done slice-by-slice with screenshot diffs — not a
+one-shot conversion. The daily-driver core already built is the
+small centre; the long tail is settings/info/boxes depth (M-slices
+above).
+
+| tdesktop layer | Transfers to tg-rs as | Status |
+| --- | --- | --- |
+| `lib_ui/ui/colors.palette` + shipped `.tdesktop-theme` files | `theme.rs` tokens (colours already equal to night values) | Hand-copied; candidate P2 generator below |
+| `*.style` structs (margins/pixels/fonts/icons) | Layout constants (`layout-core`, `layout_config`, feed/sidebar metrics) | Hand-transcribed per slice, cited in PORTING.md |
+| Pure algorithms (`ui/text/format_values`, wrap/bubble geometry in `ui/chat`) | `layout-core` functions with tests | Already ported with citations (PORTING.md rows) |
+| `lib_ui` widgets (`checkbox`, `buttons`, `dropdown_menu`, sliders) | Behaviour/state specs reimplemented as Iced widgets | M1 |
+| `dialogs/`, `history/`, `window/` screens | Iced views (`sidebar`, `feed`, `composer`, `shell`) | Slices 1–5 done; details continue per screenshot diff |
+| `Resources/icons` (2,807 tinted PNGs, 3 scales) | Tinted raster subsets generated per need (e.g. `bubble_tail` — see `chat_style.style` `historyBubbleTail*` icons tinted by bubble colour) | Candidate P3; Runeicons set in use today |
+| `Resources/emoji` webp sprite sets + emoji data | Data port (sprite slicing by their index tables) | Phase C candidate; system-font emoji today |
+| Qt platform/paint/animation (incl. rlottie `.tgs`) | Nothing — Iced/tiny-skia own this layer | Animated stickers stay Phase B with our own decoder |
+
+Ranked first port candidates (small, visible, low risk):
+
+- **P1 — real bubble tail**: tint `bubble_tail.png` (and its
+  horizontal flip) per bubble colour and draw it at the group-last
+  corner, replacing the radius-corner fake from slice 2. Asset
+  provenance goes in PORTING.md/NOTICE (GPLv3 ported asset).
+- **P2 — palette generator**: a `tools/` script that parses
+  `lib_ui/ui/colors.palette` + `night.tdesktop-theme` and emits/
+  checks `theme.rs` defaults, killing hand-copy drift. Test asserts
+  generated == handwritten tokens.
+- **P3 — tinted icon subsets**: a script generating tinted PNG
+  variants (muted/accent/white) from `Resources/icons` alpha masks
+  for the glyphs the M-slices need (menu/settings/folder icons),
+  committed under `assets/` with NOTICE entries. Runeicons
+  (Apache-2.0) stays where its glyphs already match.
+
+License: ported code/assets remain GPLv3 + OpenSSL exception,
+cited per-file in PORTING.md (owner-confirmed 2026-12-12); this
+project's declared GPL-3.0-or-later text is unchanged.
