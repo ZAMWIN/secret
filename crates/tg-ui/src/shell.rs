@@ -2130,20 +2130,22 @@ fn reaction_picker_panel<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, 
 /// omitted rather than rendered dead.
 fn drawer_panel<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message> {
     fn item<'a>(
-        icon: &'static str,
+        td_name: &'static str,
+        fallback_icon: &'static str,
         label: &'static str,
         message: Message,
         tokens: &ThemeTokens,
     ) -> Element<'a, Message> {
-        // tdesktop main-menu rows (owner drawer screenshot): 22 px
-        // icon, 15 px label, ~44 px row height, inset 16 px.
+        // tdesktop main-menu rows (owner drawer screenshot): tinted
+        // original glyph at 24 px when generated (port 0.3), 15 px
+        // label, ~44 px row height, inset 16 px.
+        let glyph: Element<'a, Message> = crate::icons::td_icon(td_name, 24)
+            .map(|img| img.into())
+            .unwrap_or_else(|| crate::icons::icon(fallback_icon, 22).into());
         button(
-            row![
-                crate::icons::icon(icon, 22),
-                text(label).size(15).color(tokens.text)
-            ]
-            .spacing(14)
-            .align_y(iced::alignment::Vertical::Center),
+            row![glyph, text(label).size(15).color(tokens.text)]
+                .spacing(14)
+                .align_y(iced::alignment::Vertical::Center),
         )
         .width(Fill)
         .height(44)
@@ -2162,28 +2164,51 @@ fn drawer_panel<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message> 
         } else {
             format!("@{}", me.username)
         };
-        panel = panel.push(
-            row![
-                container(text(me.initials.clone()).size(18).color(tokens.text))
-                    .center(44)
-                    .style(Tokens::avatar(tokens.accent)),
-                column![
-                    text(me.name.clone())
-                        .font(iced::Font {
-                            weight: iced::font::Weight::Semibold,
-                            ..iced::Font::default()
-                        })
-                        .size(15)
-                        .color(tokens.text),
-                    text(subtitle).size(12).color(tokens.muted),
+        panel = panel
+            .push(
+                row![
+                    container(text(me.initials.clone()).size(20).color(tokens.text))
+                        .center(52)
+                        .style(Tokens::avatar(tokens.accent)),
+                    column![
+                        text(me.name.clone())
+                            .font(iced::Font {
+                                weight: iced::font::Weight::Semibold,
+                                ..iced::Font::default()
+                            })
+                            .size(16)
+                            .color(tokens.text),
+                        text(subtitle).size(13).color(tokens.muted),
+                    ]
+                    .spacing(1),
                 ]
-                .spacing(1),
-            ]
-            .spacing(12)
-            .padding([6, 16])
-            .align_y(iced::alignment::Vertical::Center),
-        );
+                .spacing(12)
+                .padding([10, 16])
+                .align_y(iced::alignment::Vertical::Center),
+            )
+            .push(
+                container(Space::new().height(1).width(Fill))
+                    .style(Tokens::panel(tokens.divider))
+                    .padding([6, 16]),
+            );
     }
+    // Original main-menu order for the backed subset: folders first,
+    // Saved Messages above Settings (owner drawer screenshot).
+    panel = panel
+        .push(item(
+            "menu_chats__light",
+            "message-circle",
+            "All Chats",
+            Message::DrawerAction(UserAction::SelectFolder(0)),
+            tokens,
+        ))
+        .push(item(
+            "menu_archive__light",
+            "archive",
+            "Archived",
+            Message::DrawerAction(UserAction::SelectFolder(1)),
+            tokens,
+        ));
     if let Some(saved) = app
         .state
         .chats
@@ -2191,6 +2216,7 @@ fn drawer_panel<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message> 
         .find(|chat| chat.kind == tg_app::model::ChatKind::Saved)
     {
         panel = panel.push(item(
+            "menu_saved_messages__light",
             "book-bookmark",
             "Saved Messages",
             Message::DrawerAction(UserAction::SelectChat(saved.id)),
@@ -2199,25 +2225,21 @@ fn drawer_panel<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message> 
     }
     panel = panel
         .push(item(
-            "message-circle",
-            "All Chats",
-            Message::DrawerAction(UserAction::SelectFolder(0)),
-            tokens,
-        ))
-        .push(item(
-            "archive",
-            "Archived",
-            Message::DrawerAction(UserAction::SelectFolder(1)),
-            tokens,
-        ))
-        .push(item(
+            "menu_settings__light",
             "settings",
             "Settings",
             Message::ToggleSettings,
             tokens,
         ))
-        .push(item("info", "About", Message::ToggleAbout, tokens))
         .push(item(
+            "menu_info__light",
+            "info",
+            "About",
+            Message::ToggleAbout,
+            tokens,
+        ))
+        .push(item(
+            "",
             "log-out",
             "Log Out",
             Message::DrawerAction(UserAction::Logout),
@@ -2462,18 +2484,19 @@ fn chat_menu(
     // shadowed rounded card, anchored under the header's ⋮ button
     // by the caller (see the overlay stack in `view`).
     fn item<'a>(
+        td_name: &'static str,
         icon: &'static str,
         label: &'static str,
         message: Message,
         tokens: &ThemeTokens,
     ) -> Element<'a, Message> {
+        let glyph: Element<'a, Message> = crate::icons::td_icon(td_name, 18)
+            .map(|img| img.into())
+            .unwrap_or_else(|| crate::icons::icon(icon, 18).into());
         button(
-            row![
-                crate::icons::icon(icon, 18),
-                text(label).size(14).color(tokens.text)
-            ]
-            .spacing(10)
-            .align_y(iced::alignment::Vertical::Center),
+            row![glyph, text(label).size(14).color(tokens.text)]
+                .spacing(10)
+                .align_y(iced::alignment::Vertical::Center),
         )
         .width(248)
         .height(36)
@@ -2485,18 +2508,25 @@ fn chat_menu(
     container(
         column![
             item(
+                "menu_profile__light",
                 "circle-user",
                 "Profile",
                 Message::Action(UserAction::OpenProfile(id)),
                 tokens
             ),
             item(
+                "menu_read__light",
                 "check",
                 "Mark read",
                 Message::Action(UserAction::MarkRead { chat: id }),
                 tokens
             ),
             item(
+                if pinned {
+                    "menu_unpin__light"
+                } else {
+                    "menu_pin__light"
+                },
                 "map-pin",
                 if pinned { "Unpin" } else { "Pin" },
                 Message::Action(UserAction::Pin {
@@ -2506,6 +2536,7 @@ fn chat_menu(
                 tokens,
             ),
             item(
+                "menu_archive__light",
                 "archive",
                 if archived { "Unarchive" } else { "Archive" },
                 Message::Action(UserAction::Archive {
@@ -2515,6 +2546,11 @@ fn chat_menu(
                 tokens,
             ),
             item(
+                if muted {
+                    "menu_unmute__light"
+                } else {
+                    "menu_mute__light"
+                },
                 "bell-off",
                 if muted { "Unmute" } else { "Mute" },
                 Message::Action(UserAction::SetMuted {
@@ -2523,7 +2559,7 @@ fn chat_menu(
                 }),
                 tokens,
             ),
-            item("x", "Close", Message::CloseMenu, tokens),
+            item("", "x", "Close", Message::CloseMenu, tokens),
         ]
         .spacing(2),
     )
@@ -3551,6 +3587,9 @@ mod tests {
             avatar: None,
             has_photo: false,
             preview: tg_app::model::Preview::Text(String::new()),
+            preview_outgoing: false,
+            preview_read: false,
+            verified: false,
             date: 0,
             unread: 0,
             pinned: false,

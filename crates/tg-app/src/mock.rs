@@ -377,6 +377,9 @@ fn chat(
         color: 0x5288c1,
         avatar: None,
         preview,
+        preview_outgoing: false,
+        preview_read: false,
+        verified: false,
         date,
         unread,
         pinned,
@@ -605,15 +608,24 @@ impl TgClient for MockTg {
     }
 
     async fn stickers(&self) -> anyhow::Result<Vec<crate::model::StickerRef>> {
-        Ok(["🐱", "🐶", "🦊", "🐼", "🦁", "🐸", "🦄", "🐙"]
-            .into_iter()
-            .map(|emoji| crate::model::StickerRef {
-                emoji: emoji.into(),
-                remote_id: format!("mock-sticker-{emoji}"),
-                width: 512,
-                height: 512,
-            })
-            .collect())
+        Ok([
+            "рџђ±",
+            "рџђ¶",
+            "рџ¦Љ",
+            "рџђј",
+            "рџ¦Ѓ",
+            "рџђё",
+            "рџ¦„",
+            "рџђ™",
+        ]
+        .into_iter()
+        .map(|emoji| crate::model::StickerRef {
+            emoji: emoji.into(),
+            remote_id: format!("mock-sticker-{emoji}"),
+            width: 512,
+            height: 512,
+        })
+        .collect())
     }
 
     async fn send_sticker(
@@ -841,10 +853,19 @@ impl TgClient for MockTg {
         _chat_id: ChatId,
         _id: MsgId,
     ) -> anyhow::Result<Vec<String>> {
-        Ok(["👍", "❤️", "🔥", "🎉", "😮", "😢", "👏", "😡"]
-            .into_iter()
-            .map(str::to_owned)
-            .collect())
+        Ok([
+            "рџ‘Ќ",
+            "вќ¤пёЏ",
+            "рџ”Ґ",
+            "рџЋ‰",
+            "рџ®",
+            "рџў",
+            "рџ‘Џ",
+            "рџЎ",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect())
     }
 
     async fn pin(&self, chat_id: ChatId, pin: bool) -> anyhow::Result<()> {

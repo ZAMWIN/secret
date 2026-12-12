@@ -1,4 +1,4 @@
-//! The single writer of application state.
+﻿//! The single writer of application state.
 //!
 //! [`Worker::run`] owns a [`State`] and drains queued [`UserAction`]s before
 //! live protocol events (`tokio::select!` is `biased`). It never holds a lock
@@ -1488,6 +1488,9 @@ mod tests {
             color: 0x5288c1,
             avatar: None,
             preview: Preview::Text(String::new()),
+            preview_outgoing: false,
+            preview_read: false,
+            verified: false,
             date: 0,
             unread: 0,
             pinned: false,
@@ -1548,6 +1551,9 @@ mod tests {
             color: 0x5288c1,
             avatar: None,
             preview: Preview::Text(String::new()),
+            preview_outgoing: false,
+            preview_read: false,
+            verified: false,
             date: 0,
             unread: 3,
             pinned: false,
@@ -2083,7 +2089,7 @@ mod tests {
             .handle(UserAction::React {
                 chat: 10,
                 id,
-                emoji: "👍".into(),
+                emoji: "рџ‘Ќ".into(),
             })
             .await;
 
@@ -2126,7 +2132,7 @@ mod tests {
             .clone()
             .expect("picker options stored");
         assert_eq!((chat, message), (10, id));
-        assert!(emojis.contains(&"👍".to_owned()));
+        assert!(emojis.contains(&"рџ‘Ќ".to_owned()));
         assert!(emojis.len() > 1, "picker offers more than the quick action");
     }
 
@@ -2144,7 +2150,7 @@ mod tests {
             .handle(UserAction::React {
                 chat: 10,
                 id,
-                emoji: "👍".into(),
+                emoji: "рџ‘Ќ".into(),
             })
             .await;
         loop {
@@ -2164,7 +2170,7 @@ mod tests {
             .expect("reacted message")
             .reactions;
         assert_eq!(reactions.len(), 1);
-        assert_eq!(reactions[0].emoji, "👍");
+        assert_eq!(reactions[0].emoji, "рџ‘Ќ");
         assert_eq!(reactions[0].count, 1);
         assert!(reactions[0].chosen);
     }
@@ -2394,7 +2400,7 @@ mod tests {
             .handle(UserAction::SendSticker {
                 chat: 10,
                 sticker: crate::model::StickerRef {
-                    emoji: "🐱".into(),
+                    emoji: "рџђ±".into(),
                     remote_id: "remote-cat".into(),
                     width: 512,
                     height: 512,
@@ -2499,6 +2505,9 @@ mod tests {
             color: 0x5288c1,
             avatar: None,
             preview: Preview::Text(String::new()),
+            preview_outgoing: false,
+            preview_read: false,
+            verified: false,
             date: 0,
             unread: 0,
             pinned: false,

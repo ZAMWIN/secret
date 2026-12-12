@@ -443,11 +443,23 @@ async fn fetch_dialog(
             td_core::call(tdlib_rs::functions::get_user(private.user_id, client.id())).await
         {
             mapped.is_contact = user.is_contact;
+            mapped.verified = user.verification_status.is_some();
             mapped.is_bot = matches!(user.r#type, tdlib_rs::enums::UserType::Bot(_));
             mapped.online = matches!(user.status, tdlib_rs::enums::UserStatus::Online(_));
         }
     }
     Some(mapped)
+}
+
+/// Map a TDLib folder icon name ("Groups", "Bots", …) to the
+/// generated tinted-icon base name in `assets/icons-td/` (port 2.2;
+/// the rail falls back to the generic folder glyph when absent).
+fn folder_icon_name(icon_name: &str) -> String {
+    match icon_name.to_lowercase().as_str() {
+        "groups" | "group" => "folders_folders_group".into(),
+        "channels" | "channel" => "folders_folders_channels".into(),
+        other => format!("folders_folders_{other}"),
+    }
 }
 
 /// Fetch one folder definition behind the concurrency semaphore.
@@ -472,7 +484,7 @@ async fn fetch_one_folder(
     Some(Folder {
         id: FOLDER_OFFSET + i64::from(info.id),
         title: info.name.text.text,
-        icon: "folder".into(),
+        icon: folder_icon_name(&info.icon.name),
         include_peers: folder.included_chat_ids,
         exclude_peers: folder.excluded_chat_ids,
         contacts: folder.include_contacts,
@@ -1393,6 +1405,14 @@ pub fn map_chat(chat: &TdChat) -> Chat {
     if folders.is_empty() {
         folders.push(if archived { 1 } else { 0 });
     }
+    // Sidebar preview ticks: last message ours + outbox read cursor.
+    let preview_outgoing = chat
+        .last_message
+        .as_ref()
+        .is_some_and(|message| message.is_outgoing);
+    let preview_read = chat.last_message.as_ref().is_some_and(|message| {
+        message.is_outgoing && chat.last_read_outbox_message_id >= message.id
+    });
     Chat {
         id: chat.id,
         initials: initials(&title),
@@ -1407,6 +1427,11 @@ pub fn map_chat(chat: &TdChat) -> Chat {
             .as_ref()
             .map(|message| preview_of(&message.content))
             .unwrap_or(Preview::Empty),
+        preview_outgoing,
+        preview_read,
+        // Private chats get this from get_user in fetch_dialog;
+        // groups/channels need full-info calls (deferred).
+        verified: false,
         date: chat.last_message.as_ref().map_or(0, |m| i64::from(m.date)),
         unread: u32::try_from(chat.unread_count.max(0)).unwrap_or(u32::MAX),
         pinned: chat.positions.iter().any(|position| position.is_pinned),
@@ -1891,7 +1916,18 @@ mod tests {
         ChatTypeBasicGroup, ChatTypePrivate, ChatTypeSecret, ChatTypeSupergroup,
     };
 
-    use super::{chat_kind, content_text, extend_unique, map_me_fields, preview_of};
+    use super::{
+        chat_kind, content_text, extend_unique, folder_icon_name, map_me_fields, preview_of,
+    };
+
+    #[test]
+    fn folder_icon_names_map_to_generated_bases() {
+        assert_eq!(folder_icon_name("Groups"), "folders_folders_group");
+        assert_eq!(folder_icon_name("Channels"), "folders_folders_channels");
+        assert_eq!(folder_icon_name("Bots"), "folders_folders_bots");
+        assert_eq!(folder_icon_name("Cat"), "folders_folders_cat");
+        assert_eq!(folder_icon_name(""), "folders_folders_");
+    }
 
     #[test]
     fn me_fields_map_to_own_profile_snapshot() {

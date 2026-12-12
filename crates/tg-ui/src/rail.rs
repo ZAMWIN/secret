@@ -35,14 +35,32 @@ pub fn view<'a>(state: &'a State, config: &'a LayoutConfig) -> Element<'a, Messa
             continue;
         }
         let active = state.active_folder == folder.id;
-        let glyph = if folder.archived {
-            "archive"
+        // Tinted original folder glyphs first (port 0.3/2.2):
+        // `folder.icon` carries the generated td base name for
+        // server folders; built-ins map to their menu glyphs.
+        let td_name = if folder.archived {
+            "menu_archive__light".to_owned()
         } else if folder.id == 0 {
-            "message-circle"
+            "menu_chats__light".to_owned()
         } else {
-            "folder"
+            format!("{}__light", folder.icon)
         };
-        let icon = svg(icons::stateful(glyph, active)).width(22).height(22);
+        let icon: Element<'_, Message> = match icons::td_icon(&td_name, 22) {
+            Some(img) => img.into(),
+            None => {
+                let glyph = if folder.archived {
+                    "archive"
+                } else if folder.id == 0 {
+                    "message-circle"
+                } else {
+                    "folder"
+                };
+                svg(icons::stateful(glyph, active))
+                    .width(22)
+                    .height(22)
+                    .into()
+            }
+        };
         let caption_width = u32::from(config.rail_width).saturating_sub(10);
         let caption_text =
             layout_core::truncate_with_ellipsis(&folder.title, caption_width, |value| {

@@ -1,4 +1,4 @@
-//! Real Telegram adapter implementing the app-level [`TgClient`] contract.
+﻿//! Real Telegram adapter implementing the app-level [`TgClient`] contract.
 //!
 //! Every grammers interaction is confined to this module. It keeps the
 //! `AuthSession` (and therefore the SQLite session and sender-pool runner)
@@ -409,6 +409,9 @@ fn map_chat(info: DialogInfo) -> Chat {
         is_contact: info.kind == DialogKind::Contact,
         is_bot: info.kind == DialogKind::Bot,
         preview,
+        preview_outgoing: false,
+        preview_read: false,
+        verified: false,
         date: i64::from(info.date_ts),
         unread: u32::try_from(info.unread_count.max(0)).unwrap_or(u32::MAX),
         pinned: info.is_pinned,

@@ -144,6 +144,18 @@ pub(crate) fn visible_avatar_requests(
         .collect()
 }
 
+/// Sidebar preview tick for an outgoing last message (double when
+/// the peer has read it, single when only delivered).
+fn preview_tick(outgoing: bool, read: bool) -> Option<&'static str> {
+    if !outgoing {
+        None
+    } else if read {
+        Some("✓✓")
+    } else {
+        Some("✓")
+    }
+}
+
 fn semibold() -> iced::Font {
     iced::Font {
         weight: iced::font::Weight::Semibold,
@@ -211,7 +223,20 @@ fn dialog_row(
     let has_unread = show_unread && (chat.unread > 0 || chat.unread_mark);
     let body_width = row_body_width(sidebar_width, has_unread);
     let date_width = measure_text(&date, 13);
-    let name_width = body_width.saturating_sub(date_width);
+    // Right-side decorations in the head line (tdesktop dialogs):
+    // verified badge after the name, preview ticks before the date,
+    // bot glyph before the name.
+    let ticks = preview_tick(chat.preview_outgoing, chat.preview_read);
+    let ticks_width = ticks.map_or(0, |mark| measure_text(mark, 13));
+    let verified_width = if chat.verified { 18 } else { 0 };
+    let bot_width = if chat.is_bot { 18 } else { 0 };
+    let gaps = 4 * (u32::from(chat.verified) + u32::from(chat.is_bot) + u32::from(ticks.is_some()));
+    let name_width = body_width
+        .saturating_sub(date_width)
+        .saturating_sub(ticks_width)
+        .saturating_sub(verified_width)
+        .saturating_sub(bot_width)
+        .saturating_sub(gaps);
     let badge = if chat.muted {
         tokens.muted
     } else {
@@ -233,15 +258,44 @@ fn dialog_row(
         .color(tokens.text)
         .width(iced::Length::Fixed(name_width as f32))
         .wrapping(Wrapping::None);
-    let head = row![
-        name,
+    let mut head = row![]
+        .spacing(4)
+        .width(iced::Length::Fixed(body_width as f32));
+    if chat.is_bot {
+        if let Some(icon) = crate::icons::td_icon("dialogs_dialogs_bot__muted", 14) {
+            head = head.push(icon);
+        }
+    }
+    head = head.push(name);
+    if chat.verified {
+        head = head.push(
+            container(text("✓").size(9).color(tokens.text))
+                .center(14)
+                .style(ThemeTokens::avatar(tokens.link)),
+        );
+    }
+    if let Some(mark) = ticks {
+        head = head.push(
+            text(mark)
+                .size(13)
+                .color(if selected {
+                    subdued
+                } else if chat.preview_read {
+                    tokens.link
+                } else {
+                    tokens.muted
+                })
+                .width(iced::Length::Fixed(ticks_width as f32))
+                .wrapping(Wrapping::None),
+        );
+    }
+    let head = head.push(
         text(date)
             .size(13)
             .color(subdued)
             .width(iced::Length::Fixed(date_width as f32))
-            .wrapping(Wrapping::None)
-    ]
-    .width(iced::Length::Fixed(body_width as f32));
+            .wrapping(Wrapping::None),
+    );
     // tdesktop paints the pin at the end of the preview line, not by the name.
     let preview_width = body_width.saturating_sub(if chat.pinned { PIN_WIDTH } else { 0 });
     let preview = if chat.draft.is_empty() {
@@ -471,6 +525,9 @@ mod tests {
             color: 0,
             avatar: None,
             preview: Preview::Empty,
+            preview_outgoing: false,
+            preview_read: false,
+            verified: false,
             date: id,
             unread: 0,
             pinned: false,
@@ -541,6 +598,13 @@ mod tests {
         );
         assert!(!label.contains("01.01.70"), "got {label}");
         assert!(label.contains(':'));
+    }
+
+    #[test]
+    fn preview_ticks_follow_outgoing_and_read_state() {
+        assert_eq!(preview_tick(false, true), None);
+        assert_eq!(preview_tick(true, false), Some("✓"));
+        assert_eq!(preview_tick(true, true), Some("✓✓"));
     }
 
     #[test]

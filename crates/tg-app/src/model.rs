@@ -205,6 +205,12 @@ pub struct Chat {
     /// "photo removed" (clear the shown avatar) from "not decoded yet".
     pub has_photo: bool,
     pub preview: Preview,
+    /// Last message is ours (sidebar preview tick, tdesktop dialogs).
+    pub preview_outgoing: bool,
+    /// Last outgoing message read by the peer (double tick).
+    pub preview_read: bool,
+    /// Verified account/channel badge after the name.
+    pub verified: bool,
     pub date: i64,
     pub unread: u32,
     pub pinned: bool,

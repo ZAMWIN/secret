@@ -1,4 +1,4 @@
-//! The immutable view kept by the UI and by worker tests.
+﻿//! The immutable view kept by the UI and by worker tests.
 //!
 //! [`State::apply`] is the single place where a [`Delta`] changes data, which
 //! makes deltas easy to unit-test without rendering a single pixel.
@@ -705,6 +705,9 @@ mod tests {
             color: 0,
             avatar: None,
             preview: Preview::Empty,
+            preview_outgoing: false,
+            preview_read: false,
+            verified: false,
             date,
             unread: 0,
             pinned,
@@ -1100,7 +1103,7 @@ mod tests {
     fn a_stickers_delta_replaces_the_picker_contents() {
         let mut state = State::new();
         let sticker = crate::model::StickerRef {
-            emoji: "🐱".into(),
+            emoji: "рџђ±".into(),
             remote_id: "remote-cat".into(),
             width: 512,
             height: 512,
@@ -1499,7 +1502,7 @@ mod tests {
             prepend: false,
         });
         let reactions = vec![Reaction {
-            emoji: "👍".into(),
+            emoji: "рџ‘Ќ".into(),
             count: 2,
             chosen: false,
         }];
@@ -1534,17 +1537,17 @@ mod tests {
         });
         let reactions = vec![
             Reaction {
-                emoji: "❤️".into(),
+                emoji: "вќ¤пёЏ".into(),
                 count: 3,
                 chosen: false,
             },
             Reaction {
-                emoji: "🔥".into(),
+                emoji: "рџ”Ґ".into(),
                 count: 1,
                 chosen: true,
             },
             Reaction {
-                emoji: "👍".into(),
+                emoji: "рџ‘Ќ".into(),
                 count: 2,
                 chosen: false,
             },
@@ -1577,7 +1580,7 @@ mod tests {
             chat_id: 99,
             message_id: 7,
             reactions: vec![Reaction {
-                emoji: "👍".into(),
+                emoji: "рџ‘Ќ".into(),
                 count: 1,
                 chosen: false,
             }],
@@ -1586,7 +1589,7 @@ mod tests {
             chat_id: 1,
             message_id: 999,
             reactions: vec![Reaction {
-                emoji: "👍".into(),
+                emoji: "рџ‘Ќ".into(),
                 count: 1,
                 chosen: false,
             }],
