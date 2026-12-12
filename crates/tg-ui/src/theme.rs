@@ -22,6 +22,11 @@ pub struct ThemeTokens {
     pub header_bg: Color,
     pub in_bubble: Color,
     pub out_bubble: Color,
+    /// tdesktop `msgInDateFg` / `msgOutDateFg`: footer clock colours.
+    pub msg_in_date: Color,
+    pub msg_out_date: Color,
+    /// Day-separator pill fill (tdesktop `historyPinnedBg` family).
+    pub date_pill_bg: Color,
     pub accent: Color,
     pub link: Color,
     pub text: Color,
@@ -45,6 +50,9 @@ impl Default for ThemeTokens {
             header_bg: color!(0x17, 0x21, 0x2b),
             in_bubble: color!(0x18, 0x25, 0x33),
             out_bubble: color!(0x2b, 0x52, 0x78),
+            msg_in_date: color!(0x6d, 0x7f, 0x8f),
+            msg_out_date: color!(0x7d, 0xa8, 0xd3),
+            date_pill_bg: color!(0x1b, 0x27, 0x34),
             accent: color!(0x52, 0x88, 0xc1),
             link: color!(0x6a, 0xb3, 0xf3),
             text: color!(0xf5, 0xf5, 0xf5),
@@ -124,22 +132,43 @@ impl ThemeTokens {
         }
     }
 
-    /// Bubble style with rounded corners and a 4 px tail on the last in a group.
-    pub fn bubble(background: Color, tail: bool) -> impl Fn(&Theme) -> container::Style {
+    /// Bubble style: 16 px corners, a 4 px tail corner on the group's
+    /// last bubble (bottom-right outgoing, bottom-left incoming —
+    /// owner night screenshot), and a soft drop shadow.
+    pub fn bubble(
+        background: Color,
+        outgoing: bool,
+        group_last: bool,
+    ) -> impl Fn(&Theme) -> container::Style {
         move |_theme| container::Style {
             background: Some(background.into()),
             border: iced::Border {
-                radius: if tail {
+                radius: if group_last && outgoing {
                     iced::border::Radius {
                         top_left: 16.0,
                         top_right: 16.0,
                         bottom_right: 4.0,
                         bottom_left: 16.0,
                     }
+                } else if group_last {
+                    iced::border::Radius {
+                        top_left: 16.0,
+                        top_right: 16.0,
+                        bottom_right: 16.0,
+                        bottom_left: 4.0,
+                    }
                 } else {
                     iced::border::Radius::from(16.0)
                 },
                 ..iced::Border::default()
+            },
+            shadow: iced::Shadow {
+                color: iced::Color {
+                    a: 0.28,
+                    ..iced::Color::BLACK
+                },
+                offset: iced::Vector::new(0.0, 1.0),
+                blur_radius: 3.0,
             },
             ..container::Style::default()
         }
@@ -224,5 +253,12 @@ mod tests {
         assert_eq!(tokens.search_bg, color!(0x20, 0x2b, 0x36));
         assert_eq!(tokens.dialog_active, color!(0x2b, 0x52, 0x78));
         assert_eq!(tokens.dialog_active, tokens.out_bubble);
+        assert_eq!(tokens.msg_in_date, color!(0x6d, 0x7f, 0x8f));
+        assert_eq!(tokens.msg_out_date, color!(0x7d, 0xa8, 0xd3));
+        assert_eq!(tokens.date_pill_bg, color!(0x1b, 0x27, 0x34));
+        // Bubble style builds for both tail sides.
+        let _ = ThemeTokens::bubble(tokens.out_bubble, true, true);
+        let _ = ThemeTokens::bubble(tokens.in_bubble, false, true);
+        let _ = ThemeTokens::bubble(tokens.in_bubble, false, false);
     }
 }

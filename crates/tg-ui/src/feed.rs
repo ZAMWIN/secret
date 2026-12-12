@@ -113,9 +113,9 @@ fn height_relative_offset(heights: &[f32], index: usize) -> f32 {
 // Height estimates mirroring `build_rows`/`bubble` at the current font
 // scale. Absolute sizes (11–12 px labels) stay unscaled in the renderer;
 // only the body text size scales with the user's font percentage.
-const ROW_DAY_PILL: f32 = 20.0;
+const ROW_DAY_PILL: f32 = 24.0;
 const ROW_BUBBLE_V_PADDING: f32 = 16.0;
-const ROW_SENDER_LABEL: f32 = 15.0;
+const ROW_SENDER_LABEL: f32 = 18.0;
 const ROW_REPLY_QUOTE: f32 = 34.0;
 const ROW_MEDIA_TILE: f32 = 46.0;
 const ROW_FOOTER: f32 = 16.0;
@@ -403,18 +403,25 @@ fn footer_items(
     tokens: &ThemeTokens,
     show_views: bool,
 ) -> Row<'static, UiMessage> {
+    // Footer date colours split by direction (tdesktop msgInDateFg /
+    // msgOutDateFg; owner night screenshot).
+    let date_color = if message.outgoing {
+        tokens.msg_out_date
+    } else {
+        tokens.msg_in_date
+    };
     let mut footer = Row::new().spacing(4);
     if message.edited {
-        footer = footer.push(text("edited").size(10).color(tokens.muted));
+        footer = footer.push(text("edited").size(10).color(date_color));
     }
     if show_views && message.views > 0 {
         footer = footer.push(
             text(format!("👁 {}", compact_count(message.views)))
                 .size(11)
-                .color(tokens.muted),
+                .color(date_color),
         );
     }
-    footer = footer.push(text(clock.to_owned()).size(11).color(tokens.muted));
+    footer = footer.push(text(clock.to_owned()).size(11).color(date_color));
     if message.outgoing {
         footer = footer.push(text(send_mark(message.state)).size(11).color(tokens.link));
     }
@@ -693,11 +700,12 @@ pub fn day_label(timestamp: i64) -> String {
 }
 
 fn day_pill(timestamp: i64, tokens: &ThemeTokens) -> Element<'static, UiMessage> {
-    container(text(day_label(timestamp)).size(11).color(tokens.text))
-        .center_x(Fill)
-        .style(ThemeTokens::panel(tokens.header_bg))
-        .padding(3)
-        .into()
+    // Centred pill hugging the label (owner-6: «December 12»), not a
+    // full-width bar.
+    let pill = container(text(day_label(timestamp)).size(12).color(tokens.muted))
+        .padding([3, 12])
+        .style(ThemeTokens::badge(tokens.date_pill_bg));
+    container(pill).center_x(Fill).into()
 }
 
 /// The markup the bubble should parse: entities when present, plain text otherwise.
@@ -886,7 +894,11 @@ fn bubble(
         let sender = sender_label(&message.sender_name);
         body = body.push(
             text(sender)
-                .size(11)
+                .font(iced::Font {
+                    weight: iced::font::Weight::Semibold,
+                    ..iced::Font::default()
+                })
+                .size(13)
                 .color(rgb(message.sender_color))
                 .width(iced::Length::Fixed(text_width as f32))
                 .wrapping(Wrapping::None),
@@ -1083,9 +1095,11 @@ fn bubble(
         .spacing(4);
         body = body.push(footer);
     }
-    let content = container(body)
-        .padding([8, 11])
-        .style(ThemeTokens::bubble(background, group_last));
+    let content = container(body).padding([8, 11]).style(ThemeTokens::bubble(
+        background,
+        message.outgoing,
+        group_last,
+    ));
     let bubble = container(mouse_area(content).on_press(UiMessage::OpenMenu(
         ContextTarget::Message {
             chat: message.chat_id,
