@@ -215,6 +215,13 @@ pub async fn connect(
     api_id: i32,
     api_hash: &str,
 ) -> Result<TdTg> {
+    // Hard guard (owner report 2026-12-12): a requested test DC must
+    // never silently fall back to the production database/session.
+    if startup.use_test_dc && !crate::startup::tdlib_path_is_test(&startup.tdlib_path) {
+        anyhow::bail!(
+            "TG_TD_USE_TEST_DC is set but the TDLib directory is not tdlib-test; refusing to use the production database"
+        );
+    }
     let socks5 = std::env::var("TG_PROXY_URL")
         .ok()
         .as_deref()

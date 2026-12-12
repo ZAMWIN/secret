@@ -1786,8 +1786,9 @@ fn about_panel<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message> {
     };
     let dc = match app.mode {
         Mode::Mock => "mock",
-        Mode::Real if app.use_test_dc => "test",
-        Mode::Real => "prod",
+        Mode::Real if app.backend == Backend::Tdlib && app.use_test_dc => "test",
+        Mode::Real if app.backend == Backend::Tdlib => "prod",
+        Mode::Real => "grammers",
     };
     let panel = column![
         row![
@@ -2317,6 +2318,17 @@ fn worker_stream(attempt: &u64) -> impl Stream<Item = Message> {
             report_connect_error(&mut output, error).await;
             return;
         };
+        // Test DC exists only on the TDLib backend: never pull the
+        // production grammers session when it was requested.
+        if info.use_test_dc && info.backend != Backend::Tdlib {
+            report_connect_error(
+                &mut output,
+                "TG_TD_USE_TEST_DC requires the TDLib backend (remove TG_BACKEND=grammers)"
+                    .to_owned(),
+            )
+            .await;
+            return;
+        }
         match info.backend {
             Backend::Grammers => match RealTg::connect(id, &hash, &info.session_path).await {
                 Ok(client) => {

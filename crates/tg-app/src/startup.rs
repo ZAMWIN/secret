@@ -66,6 +66,13 @@ pub fn tdlib_dir(data_dir: &Path, use_test_dc: bool) -> PathBuf {
     data_dir.join("tg-rs").join(leaf)
 }
 
+/// Whether a TDLib directory is the isolated test tree (last component).
+/// The connect path checks this when a test DC is requested so a wiring
+/// mistake can never fall back to the production database/session.
+pub fn tdlib_path_is_test(path: &Path) -> bool {
+    path.file_name().is_some_and(|name| name == "tdlib-test")
+}
+
 /// Resolve credentials from the runtime environment and build a [`Startup`].
 ///
 /// The `.env` file is read here, at the application boundary; neither the
@@ -169,8 +176,11 @@ pub fn banner(startup: &Startup) -> String {
         },
         match startup.mode {
             Mode::Mock => "mock",
-            Mode::Real if startup.use_test_dc => "test",
-            Mode::Real => "prod",
+            // Only the TDLib backend can be on the test DC; claiming
+            // `test` for grammers would hide that its prod session ran.
+            Mode::Real if startup.backend == Backend::Tdlib && startup.use_test_dc => "test",
+            Mode::Real if startup.backend == Backend::Tdlib => "prod",
+            Mode::Real => "grammers",
         },
         session,
         proxy,
@@ -218,10 +228,23 @@ mod tests {
             tdlib_dir(&base, true),
             PathBuf::from("C:/tmp/data/tg-rs/tdlib-test")
         );
+        // Only the TDLib backend can be on the test DC: the banner must
+        // not claim dc=test for grammers (whose prod session would run).
         let mut info = startup(Mode::Real);
+        info.backend = Backend::Tdlib;
         info.use_test_dc = true;
+        info.tdlib_path = tdlib_dir(&base, true);
+        assert!(tdlib_path_is_test(&info.tdlib_path));
+        assert!(!tdlib_path_is_test(&tdlib_dir(&base, false)));
         assert!(banner(&info).contains("dc=test"));
-        assert!(banner(&startup(Mode::Real)).contains("dc=prod"));
+        info.use_test_dc = false;
+        assert!(banner(&info).contains("dc=prod"));
+        let grammers = startup(Mode::Real);
+        assert_eq!(grammers.backend, Backend::Grammers);
+        let mut grammers_test = grammers;
+        grammers_test.use_test_dc = true;
+        assert!(banner(&grammers_test).contains("dc=grammers"));
+        assert!(!banner(&grammers_test).contains("dc=test"));
     }
 
     #[test]
