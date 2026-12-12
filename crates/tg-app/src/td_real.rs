@@ -392,6 +392,7 @@ fn login_step(step: td_core::AuthStep) -> LoginStep {
             hint: "code".into(),
         },
         td_core::AuthStep::Password => LoginStep::Password { hint: "2FA".into() },
+        td_core::AuthStep::QrCode(link) => LoginStep::QrCode(link),
         td_core::AuthStep::Ready => LoginStep::LoggedIn,
         td_core::AuthStep::Closed => LoginStep::Failed("TDLib closed the session".into()),
         td_core::AuthStep::Other(state) => {
@@ -936,6 +937,40 @@ impl TgClient for TdTg {
         let mut session = self.session.lock().await;
         session.submit_password(&password).await?;
         Ok(login_step(next_step(&mut session).await?))
+    }
+
+    async fn login_qr(&self) -> Result<LoginStep> {
+        let mut session = self.session.lock().await;
+        session.request_qr_code().await?;
+        Ok(login_step(next_step(&mut session).await?))
+    }
+
+    async fn login_qr_wait(&self) -> Result<LoginStep> {
+        // Poll the authorization state until it leaves the QR step (the
+        // user scanned and confirmed, or 2FA is next). A fresh QR link
+        // (or a timeout with the QR still pending) returns the current
+        // QrCode step so the shell re-renders and waits again; the link
+        // rotates server-side, it is never logged here.
+        let mut session = self.session.lock().await;
+        let mut last_link = String::new();
+        for _ in 0..10 {
+            match tokio::time::timeout(std::time::Duration::from_secs(30), session.next_step())
+                .await
+            {
+                Ok(step) => match step? {
+                    td_core::AuthStep::QrCode(link) => last_link = link,
+                    other => return Ok(login_step(other)),
+                },
+                Err(_) => {
+                    let current = session.step().clone();
+                    return Ok(match current {
+                        td_core::AuthStep::QrCode(link) => LoginStep::QrCode(link),
+                        other => login_step(other),
+                    });
+                }
+            }
+        }
+        Ok(LoginStep::QrCode(last_link))
     }
 
     async fn sign_out(&self) -> Result<()> {

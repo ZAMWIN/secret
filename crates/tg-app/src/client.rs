@@ -205,6 +205,10 @@ pub trait TgClient: Send + Sync + 'static {
         &self,
         password: String,
     ) -> impl Future<Output = anyhow::Result<LoginStep>> + Send;
+    /// Request QR authentication; returns the step carrying the login link.
+    fn login_qr(&self) -> impl Future<Output = anyhow::Result<LoginStep>> + Send;
+    /// Wait for a pending QR login to advance (confirm/2FA/fresh link).
+    fn login_qr_wait(&self) -> impl Future<Output = anyhow::Result<LoginStep>> + Send;
     fn sign_out(&self) -> impl Future<Output = anyhow::Result<()>> + Send;
 }
 

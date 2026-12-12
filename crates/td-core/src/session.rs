@@ -309,6 +309,23 @@ impl TdSession {
         Ok(())
     }
 
+    /// Request QR-code authentication. The login link itself arrives as
+    /// the next authorization state (`WaitOtherDeviceConfirmation`),
+    /// never in this call's response; the pending race in `next_step`
+    /// surfaces request errors exactly like the other submits.
+    pub async fn request_qr_code(&mut self) -> anyhow::Result<()> {
+        let id = self.client.id();
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            let result = tdlib_rs::functions::request_qr_code_authentication(Vec::new(), id)
+                .await
+                .map_err(crate::td_error);
+            let _ = sender.send(result);
+        });
+        self.pending = Some(receiver);
+        Ok(())
+    }
+
     /// Submit the 2FA password.
     pub async fn submit_password(&mut self, password: &str) -> anyhow::Result<()> {
         let id = self.client.id();

@@ -122,6 +122,10 @@ pub enum UserAction {
     LoginPhone(String),
     LoginCode(String),
     LoginPassword(String),
+    /// Request a QR login link from the phone-number step.
+    LoginQrCode,
+    /// Wait for the pending QR login to advance (scanned/confirmed).
+    LoginQrWait,
     /// Give a reconnected worker the previous worker's unresolved sends.
     RestoreUnsent(Vec<Message>),
     Retry {

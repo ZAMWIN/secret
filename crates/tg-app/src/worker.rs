@@ -487,6 +487,8 @@ impl<C: TgClient> Worker<C> {
                 self.login_step(self.client.login_password(password).await)
                     .await
             }
+            UserAction::LoginQrCode => self.login_step(self.client.login_qr().await).await,
+            UserAction::LoginQrWait => self.login_step(self.client.login_qr_wait().await).await,
             UserAction::RestoreUnsent(messages) => {
                 if self.state.login == LoginStep::LoggedIn {
                     for mut message in messages {

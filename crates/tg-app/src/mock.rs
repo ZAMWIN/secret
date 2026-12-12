@@ -976,6 +976,14 @@ impl TgClient for MockTg {
         Ok(LoginStep::LoggedIn)
     }
 
+    async fn login_qr(&self) -> anyhow::Result<LoginStep> {
+        Ok(LoginStep::QrCode("tg://login?token=mock".into()))
+    }
+
+    async fn login_qr_wait(&self) -> anyhow::Result<LoginStep> {
+        Ok(LoginStep::LoggedIn)
+    }
+
     async fn sign_out(&self) -> anyhow::Result<()> {
         Ok(())
     }

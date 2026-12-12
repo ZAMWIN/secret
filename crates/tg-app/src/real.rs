@@ -1128,6 +1128,15 @@ impl TgClient for RealTg {
         Ok(map_step(step))
     }
 
+    async fn login_qr(&self) -> Result<LoginStep> {
+        // Frozen grammers path has no QR sign-in (ADR 0010).
+        anyhow::bail!("QR sign-in requires the TDLib backend")
+    }
+
+    async fn login_qr_wait(&self) -> Result<LoginStep> {
+        anyhow::bail!("QR sign-in requires the TDLib backend")
+    }
+
     async fn sign_out(&self) -> Result<()> {
         self.guard_write()?;
         self.client

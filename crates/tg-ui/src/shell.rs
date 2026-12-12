@@ -459,9 +459,15 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             } else {
                 Task::none()
             };
+            let qr_poll = matches!(&delta, Delta::Login(LoginStep::QrCode(_)));
             let restore_draft = matches!(&delta, Delta::Selected(_))
                 || matches!(&delta, Delta::Editing(None) if app.state.editing.is_some());
             app.state.apply(delta);
+            if qr_poll {
+                // QR login advances only when the phone confirms; keep
+                // polling the sign-in state until it leaves the QR step.
+                send(app, UserAction::LoginQrWait);
+            }
             if restore_draft {
                 let draft = app
                     .state
@@ -2202,12 +2208,60 @@ fn chat_menu(
     .into()
 }
 
+/// Render a login link as a scannable QR raster (module grid + quiet
+/// zone). Returns `None` if the link cannot be encoded (oversized).
+fn qr_handle(link: &str) -> Option<image::Handle> {
+    let raster = qr_raster(link)?;
+    Some(crate::avatar::handle_plain(&raster))
+}
+
+/// QR module grid + quiet zone as an RGBA raster (black on white).
+fn qr_raster(link: &str) -> Option<Arc<tg_app::model::RasterImage>> {
+    let qr = qrcode::QrCode::new(link.as_bytes()).ok()?;
+    let modules = u32::try_from(qr.width()).ok()?;
+    let dark: Vec<bool> = qr
+        .to_colors()
+        .iter()
+        .map(|color| *color != qrcode::Color::Light)
+        .collect();
+    const SCALE: u32 = 8;
+    const QUIET: u32 = 4;
+    let size = (modules + QUIET * 2) * SCALE;
+    let mut rgba = vec![255u8; (size * size * 4) as usize];
+    for y in 0..modules {
+        for x in 0..modules {
+            if dark
+                .get((y * modules + x) as usize)
+                .copied()
+                .unwrap_or(false)
+            {
+                let px = (x + QUIET) * SCALE;
+                let py = (y + QUIET) * SCALE;
+                for dy in 0..SCALE {
+                    for dx in 0..SCALE {
+                        let i = (((py + dy) * size + (px + dx)) * 4) as usize;
+                        rgba[i] = 0;
+                        rgba[i + 1] = 0;
+                        rgba[i + 2] = 0;
+                    }
+                }
+            }
+        }
+    }
+    Some(Arc::new(tg_app::model::RasterImage {
+        width: size,
+        height: size,
+        rgba: Arc::from(rgba),
+    }))
+}
+
 fn login_view(app: &App) -> Element<'_, Message> {
     let tokens = ThemeTokens::default();
     let (title, placeholder) = match app.state.login {
         LoginStep::Phone => ("Sign in", "Phone number"),
         LoginStep::Code { .. } => ("Enter code", "Code"),
         LoginStep::Password { .. } => ("Two-factor authentication", "Password"),
+        LoginStep::QrCode(_) => ("QR sign-in", ""),
         LoginStep::Failed(_) => ("Connection failed", ""),
         LoginStep::LoggedIn => ("Sign in", "Phone number"),
     };
@@ -2220,6 +2274,33 @@ fn login_view(app: &App) -> Element<'_, Message> {
         _ if app.state.loading => login = login.push(text("Loading dialogs…")),
         _ if app.actions.is_none() || app.state.status == Status::Connecting => {
             login = login.push(text("Connecting…"));
+        }
+        LoginStep::QrCode(link) => {
+            // The link is token-bearing: render it only as a QR image,
+            // never as text (and never log it).
+            match qr_handle(link) {
+                Some(handle) => {
+                    login = login.push(image(handle).width(232).height(232));
+                }
+                None => {
+                    login = login.push(text("QR code unavailable").color(tokens.danger));
+                }
+            }
+            login = login
+                .push(
+                    text("Scan with Telegram on your phone and confirm there.")
+                        .size(13)
+                        .color(tokens.muted)
+                        .width(420),
+                )
+                .push(
+                    button("I confirmed — continue")
+                        .on_press(Message::Action(UserAction::LoginQrWait))
+                        .style(Tokens::flat_button(tokens.accent, tokens.text)),
+                );
+            if let Some(error) = &app.login_error {
+                login = login.push(text(error).color(tokens.danger).width(420));
+            }
         }
         _ => {
             let field = text_input(placeholder, &app.login_value)
@@ -2239,6 +2320,16 @@ fn login_view(app: &App) -> Element<'_, Message> {
             );
             if let Some(error) = &app.login_error {
                 login = login.push(text(error).color(tokens.danger).width(420));
+            }
+            if matches!(app.state.login, LoginStep::Phone) {
+                login = login.push(
+                    button("Log in with QR code")
+                        .on_press_maybe(
+                            (!app.login_pending)
+                                .then_some(Message::Action(UserAction::LoginQrCode)),
+                        )
+                        .style(Tokens::flat_button(tokens.header_bg, tokens.text)),
+                );
             }
             if matches!(
                 app.state.login,
@@ -3115,6 +3206,41 @@ mod tests {
         let _ = update(&mut app, Message::OpenReactionPicker { chat: 10, id: 7 });
         let _ = update(&mut app, Message::CloseReactionPicker);
         assert!(app.reaction_picker.is_none());
+    }
+
+    #[test]
+    fn qr_login_renders_and_polls_for_confirmation() {
+        // QR raster encodes: dark finder modules on a light quiet zone.
+        let raster = qr_raster("tg://login?token=mock-token").expect("qr encodes");
+        assert!(raster.width >= 200 && raster.height >= 200);
+        assert_eq!(
+            raster.rgba.len(),
+            (raster.width * raster.height * 4) as usize
+        );
+        assert_eq!(raster.rgba[0], 255, "quiet-zone corner is light");
+        let dark_pixels = raster.rgba.chunks_exact(4).filter(|px| px[0] == 0).count();
+        assert!(
+            dark_pixels > 1000,
+            "finder+data modules are dark: {dark_pixels}"
+        );
+
+        let mut app = App::default();
+        let (actions, mut rx) = mpsc::unbounded_channel();
+        app.actions = Some(Arc::new(actions));
+        app.state.login = LoginStep::QrCode("tg://login?token=mock-token".into());
+        let _ = login_view(&app);
+
+        // The QrCode delta arms the confirmation poll exactly once.
+        let _ = update(
+            &mut app,
+            Message::Delta(Delta::Login(LoginStep::QrCode(
+                "tg://login?token=mock-token".into(),
+            ))),
+        );
+        assert_eq!(
+            rx.try_recv().expect("qr wait sent"),
+            UserAction::LoginQrWait
+        );
     }
 
     #[test]

@@ -13,6 +13,9 @@ pub enum AuthStep {
     Code,
     /// Ask for the 2FA password.
     Password,
+    /// QR-code authentication pending: carries the login link to render
+    /// as a QR code. The link is token-bearing — never log it.
+    QrCode(String),
     /// The account is signed in.
     Ready,
     /// The client is logging out or closing.
@@ -36,11 +39,11 @@ impl AuthStep {
             AuthorizationState::WaitRegistration(_) => Self::Other("WaitRegistration".into()),
             AuthorizationState::WaitEmailAddress(_) => Self::Other("WaitEmailAddress".into()),
             AuthorizationState::WaitEmailCode(_) => Self::Other("WaitEmailCode".into()),
-            AuthorizationState::WaitOtherDeviceConfirmation(_) => {
-                Self::Other("WaitOtherDeviceConfirmation".into())
+            AuthorizationState::WaitOtherDeviceConfirmation(state) => {
+                Self::QrCode(state.link.clone())
             }
             // Never Debug-format the payload: some states carry secrets
-            // (the QR login link embeds a token) that `Other` surfaces in UI.
+            // that `Other` surfaces in UI.
             _ => Self::Other("Other".into()),
         }
     }
@@ -67,18 +70,25 @@ mod tests {
     }
 
     #[test]
-    fn an_unhandled_state_is_kept_for_diagnostics() {
+    fn a_qr_state_carries_the_link_for_rendering() {
         let qr = AuthorizationState::WaitOtherDeviceConfirmation(
             types::AuthorizationStateWaitOtherDeviceConfirmation {
                 link: "tg://login?token=abc".into(),
             },
         );
-        let step = AuthStep::from_state(&qr);
-        assert_eq!(step, AuthStep::Other("WaitOtherDeviceConfirmation".into()));
-        let AuthStep::Other(text) = &step else {
-            panic!("expected Other");
-        };
-        assert!(!text.contains("token"));
-        assert!(!text.contains("abc"));
+        assert_eq!(
+            AuthStep::from_state(&qr),
+            AuthStep::QrCode("tg://login?token=abc".into())
+        );
+    }
+
+    #[test]
+    fn an_unhandled_state_is_kept_for_diagnostics_without_payload() {
+        let registration =
+            AuthorizationState::WaitRegistration(types::AuthorizationStateWaitRegistration {
+                terms_of_service: Default::default(),
+            });
+        let step = AuthStep::from_state(&registration);
+        assert_eq!(step, AuthStep::Other("WaitRegistration".into()));
     }
 }

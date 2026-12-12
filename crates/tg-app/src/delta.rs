@@ -15,8 +15,15 @@ use crate::model::{
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LoginStep {
     Phone,
-    Code { hint: String },
-    Password { hint: String },
+    Code {
+        hint: String,
+    },
+    Password {
+        hint: String,
+    },
+    /// QR authentication pending; payload is the login link to render.
+    /// Token-bearing: never log it.
+    QrCode(String),
     LoggedIn,
     Failed(String),
 }
