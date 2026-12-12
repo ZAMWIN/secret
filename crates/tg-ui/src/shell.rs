@@ -1507,7 +1507,15 @@ pub fn view(app: &App) -> Element<'_, Message> {
     }
     let mut center_stack = stack![container(center).width(Fill).height(Fill)];
     if app.settings_open {
-        center_stack = center_stack.push(overlay(settings_panel(app, &tokens)));
+        // Settings is a centred modal card (owner screenshot), unlike
+        // the top-left drawer/menu overlays.
+        center_stack = center_stack.push(
+            container(settings_panel(app, &tokens))
+                .width(Fill)
+                .height(Fill)
+                .align_x(iced::alignment::Horizontal::Center)
+                .align_y(iced::alignment::Vertical::Center),
+        );
     }
     if app.about_open {
         center_stack = center_stack.push(overlay(about_panel(app, &tokens)));
@@ -1886,51 +1894,6 @@ fn settings_panel<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message
     ]
     .spacing(6)
     .align_y(iced::alignment::Vertical::Center);
-    let enter = action_button(
-        if app.preferences.send_by_enter {
-            "Send with Enter: on"
-        } else {
-            "Send with Enter: off"
-        },
-        Message::ToggleSendByEnter,
-        tokens,
-    );
-    let counters = action_button(
-        if app.preferences.show_unread_count {
-            "Unread counters: on"
-        } else {
-            "Unread counters: off"
-        },
-        Message::ToggleUnreadCount,
-        tokens,
-    );
-    let auto_download = action_button(
-        if app.preferences.auto_download_media {
-            "Auto-download media: on"
-        } else {
-            "Auto-download media: off"
-        },
-        Message::ToggleAutoDownloadMedia,
-        tokens,
-    );
-    let views = action_button(
-        if app.preferences.show_views {
-            "View counts: on"
-        } else {
-            "View counts: off"
-        },
-        Message::ToggleShowViews,
-        tokens,
-    );
-    let avatars = action_button(
-        if app.preferences.show_sender_avatars {
-            "Sender avatars: on"
-        } else {
-            "Sender avatars: off"
-        },
-        Message::ToggleSenderAvatars,
-        tokens,
-    );
     let renderer_label = match app.preferences.renderer {
         tg_app::persist::RendererPref::Auto => "Renderer: Auto (restart)",
         tg_app::persist::RendererPref::Wgpu => "Renderer: wgpu (restart)",
@@ -1950,32 +1913,108 @@ fn settings_panel<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message
     })
     .size(11)
     .color(tokens.muted);
-    let maintenance = row![
-        action_button(
-            "Clear cache",
-            Message::Action(UserAction::ClearCache),
-            tokens
-        ),
-        action_button("Log out", Message::Action(UserAction::Logout), tokens),
-        action_button("Close", Message::ToggleSettings, tokens),
+    let clear_cache = setting_button(
+        "Clear cache",
+        Message::Action(UserAction::ClearCache),
+        tokens,
+    );
+    let logout = setting_button("Log out", Message::Action(UserAction::Logout), tokens);
+    // Centred modal card (owner Settings screenshot): header with a
+    // close cross, divider rules, one setting per full-width row.
+    let header = row![
+        text("Settings")
+            .font(iced::Font {
+                weight: iced::font::Weight::Semibold,
+                ..iced::Font::default()
+            })
+            .size(17)
+            .color(tokens.text),
+        Space::new().width(Fill),
+        button(text("✕").size(14).color(tokens.muted))
+            .on_press(Message::ToggleSettings)
+            .style(Tokens::flat_button(tokens.window_bg, tokens.muted)),
     ]
-    .spacing(6);
+    .align_y(iced::alignment::Vertical::Center);
+    let divider =
+        || container(Space::new().height(1).width(Fill)).style(Tokens::panel(tokens.divider));
     container(
         column![
+            header,
+            divider(),
             font,
-            row![enter, counters].spacing(6),
-            row![auto_download, views, avatars].spacing(6),
-            row![renderer].spacing(6),
-            row![storage, storage_size].spacing(6),
-            maintenance
+            divider(),
+            setting_button(
+                if app.preferences.send_by_enter {
+                    "Send with Enter: on"
+                } else {
+                    "Send with Enter: off"
+                },
+                Message::ToggleSendByEnter,
+                tokens,
+            ),
+            setting_button(
+                if app.preferences.show_unread_count {
+                    "Unread counters: on"
+                } else {
+                    "Unread counters: off"
+                },
+                Message::ToggleUnreadCount,
+                tokens,
+            ),
+            setting_button(
+                if app.preferences.auto_download_media {
+                    "Auto-download media: on"
+                } else {
+                    "Auto-download media: off"
+                },
+                Message::ToggleAutoDownloadMedia,
+                tokens,
+            ),
+            setting_button(
+                if app.preferences.show_views {
+                    "View counts: on"
+                } else {
+                    "View counts: off"
+                },
+                Message::ToggleShowViews,
+                tokens,
+            ),
+            setting_button(
+                if app.preferences.show_sender_avatars {
+                    "Sender avatars: on"
+                } else {
+                    "Sender avatars: off"
+                },
+                Message::ToggleSenderAvatars,
+                tokens,
+            ),
+            divider(),
+            row![renderer, storage_size].spacing(6),
+            storage,
+            divider(),
+            clear_cache,
+            logout,
         ]
-        .spacing(6)
-        .padding(4),
+        .spacing(4)
+        .padding(16),
     )
-    .width(Fill)
-    .padding([4, 10])
-    .style(Tokens::panel(tokens.header_bg))
+    .width(440)
+    .style(Tokens::card(tokens.window_bg, tokens.divider))
     .into()
+}
+
+/// Full-width settings row button (label at the card's left inset).
+fn setting_button(
+    label: &'static str,
+    message: Message,
+    tokens: &ThemeTokens,
+) -> Element<'static, Message> {
+    button(text(label).size(14).color(tokens.text))
+        .width(Fill)
+        .padding([9, 10])
+        .on_press(message)
+        .style(Tokens::flat_button(tokens.window_bg, tokens.text))
+        .into()
 }
 
 fn action_button(
@@ -2080,20 +2119,24 @@ fn drawer_panel<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message> 
         message: Message,
         tokens: &ThemeTokens,
     ) -> Element<'a, Message> {
+        // tdesktop main-menu rows (owner drawer screenshot): 22 px
+        // icon, 15 px label, ~44 px row height, inset 16 px.
         button(
             row![
-                crate::icons::icon(icon, 18),
-                text(label).size(13).color(tokens.text)
+                crate::icons::icon(icon, 22),
+                text(label).size(15).color(tokens.text)
             ]
-            .spacing(10)
+            .spacing(14)
             .align_y(iced::alignment::Vertical::Center),
         )
-        .width(260)
-        .style(Tokens::flat_button(tokens.header_bg, tokens.text))
+        .width(Fill)
+        .height(44)
+        .padding([0, 16])
+        .style(Tokens::flat_button(tokens.window_bg, tokens.text))
         .on_press(message)
         .into()
     }
-    let mut panel = column![].spacing(2).padding(6);
+    let mut panel = column![].spacing(2).padding([10, 0]).width(274);
     if let Some(saved) = app
         .state
         .chats
@@ -2133,9 +2176,29 @@ fn drawer_panel<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message> 
             Message::DrawerAction(UserAction::Logout),
             tokens,
         ));
-    container(panel)
-        .width(272)
-        .style(Tokens::panel(tokens.header_bg))
+    // Muted footer pinned to the drawer bottom (owner screenshot:
+    // app name + version/About lines).
+    let footer = column![
+        text("tg-rs").size(12).color(tokens.muted),
+        text(format!("Version {} – About", env!("CARGO_PKG_VERSION")))
+            .size(12)
+            .color(tokens.muted),
+    ]
+    .spacing(2)
+    .padding([10, 16]);
+    let (drawer_bg, drawer_border) = (tokens.window_bg, tokens.divider);
+    container(panel.push(Space::new().height(Fill)).push(footer))
+        .width(274)
+        .height(Fill)
+        .style(move |_theme| container::Style {
+            background: Some(drawer_bg.into()),
+            border: iced::Border {
+                width: 1.0,
+                color: drawer_border,
+                ..iced::Border::default()
+            },
+            ..container::Style::default()
+        })
         .into()
 }
 

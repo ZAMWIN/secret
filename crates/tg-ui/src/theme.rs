@@ -91,6 +91,28 @@ impl ThemeTokens {
         }
     }
 
+    /// Modal card (owner Settings/Proxy screenshots): 12 px corners,
+    /// thin divider border, soft shadow on the window background.
+    pub fn card(background: Color, border: Color) -> impl Fn(&Theme) -> container::Style {
+        move |_theme| container::Style {
+            background: Some(background.into()),
+            border: iced::Border {
+                radius: 12.0.into(),
+                width: 1.0,
+                color: border,
+            },
+            shadow: iced::Shadow {
+                color: iced::Color {
+                    a: 0.35,
+                    ..iced::Color::BLACK
+                },
+                offset: iced::Vector::new(0.0, 4.0),
+                blur_radius: 12.0,
+            },
+            ..container::Style::default()
+        }
+    }
+
     /// Unread counter pill (tdesktop `dialogsUnreadHeight` 19 px):
     /// fully rounded ends, unlike the square panel used before.
     pub fn badge(background: Color) -> impl Fn(&Theme) -> container::Style {
@@ -293,5 +315,6 @@ mod tests {
         let _ = ThemeTokens::bubble(tokens.out_bubble, true, true);
         let _ = ThemeTokens::bubble(tokens.in_bubble, false, true);
         let _ = ThemeTokens::bubble(tokens.in_bubble, false, false);
+        let _ = ThemeTokens::card(tokens.window_bg, tokens.divider);
     }
 }
