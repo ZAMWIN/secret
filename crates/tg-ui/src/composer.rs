@@ -91,7 +91,9 @@ pub fn view<'a>(state: &'a State, min_height: u16, tab: EmojiTab) -> Element<'a,
             .on_press(Message::PickFile)
             .style(ThemeTokens::flat_button(tokens.header_bg, tokens.muted)),
         input,
-        button(text("☺").size(20).color(tokens.text))
+        // U+FE0E forces text presentation: Windows would otherwise
+        // render the color emoji glyph via the color-font fallback.
+        button(text("☺\u{FE0E}").size(20).color(tokens.text))
             .on_press(Message::Action(UserAction::ToggleEmoji))
             .style(ThemeTokens::flat_button(tokens.header_bg, tokens.text)),
         button(svg(icons::handle("send")).width(20).height(20))

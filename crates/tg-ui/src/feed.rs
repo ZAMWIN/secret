@@ -23,6 +23,10 @@ const SCROLL_ID: &str = "chat-history";
 const FEED_AVATAR_SIZE: u32 = 34;
 const FEED_AVATAR_GUTTER: f32 = 40.0;
 const MEDIA_ROW_HEIGHT: f32 = 80.0;
+/// Horizontal padding around each row; the right edge keeps own bubbles
+/// off the window edge (owner test-DC screenshot pass, FINISH-1 item 3).
+const ROW_SIDE_PADDING: f32 = 12.0;
+const ROW_RIGHT_PADDING: f32 = 20.0;
 const MEDIA_OVERSCAN_ROWS: usize = 8;
 const MAX_MEDIA_HEIGHT: u32 = 420;
 const SENDER_LABEL_CHARS: usize = 16;
@@ -651,8 +655,8 @@ fn build_rows(messages: &[Message], options: FeedOptions) -> Element<'static, Ui
                 item
             };
         feed = feed.push(container(item).width(Fill).padding(iced::Padding {
-            left: 12.0,
-            right: 12.0,
+            left: ROW_SIDE_PADDING,
+            right: ROW_RIGHT_PADDING,
             bottom: if grouped { 2.0 } else { 8.0 },
             ..iced::Padding::ZERO
         }));
@@ -671,7 +675,7 @@ fn build_rows(messages: &[Message], options: FeedOptions) -> Element<'static, Ui
                     .width(Fill)
                     .padding(iced::Padding {
                         left,
-                        right: 12.0,
+                        right: ROW_RIGHT_PADDING,
                         bottom: if grouped { 2.0 } else { 8.0 },
                         ..iced::Padding::ZERO
                     }),
