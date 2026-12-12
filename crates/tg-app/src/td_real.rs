@@ -532,8 +532,18 @@ impl TgClient for TdTg {
         let mut ids = self.chat_ids(None).await?;
         // Archived chats live in their own list; the sidebar shows both.
         if let Ok(archived) = self.chat_ids(Some(ChatList::Archive)).await {
-            let mut seen: std::collections::HashSet<i64> = ids.iter().copied().collect();
-            ids.extend(archived.into_iter().filter(|id| seen.insert(*id)));
+            extend_unique(&mut ids, archived);
+        }
+        // Chats filed only into a custom folder may have no Main list
+        // position (and their folder pin rides the folder position),
+        // so pull every announced folder list too and dedupe.
+        for info in self.bridge.folder_infos_snapshot().await {
+            let list = ChatList::Folder(tdlib_rs::types::ChatListFolder {
+                chat_folder_id: info.id,
+            });
+            if let Ok(folder_ids) = self.chat_ids(Some(list)).await {
+                extend_unique(&mut ids, folder_ids);
+            }
         }
         // Fetch dialogs concurrently, bounded by a semaphore: each spawned
         // task maps one id behind a permit, so at most
@@ -567,7 +577,7 @@ impl TgClient for TdTg {
     async fn folders(&self) -> Result<Vec<Folder>> {
         let infos = self
             .bridge
-            .folder_infos(std::time::Duration::from_secs(2))
+            .folder_infos(std::time::Duration::from_secs(5))
             .await;
         Ok(fetch_folders(infos, &self.client).await)
     }
@@ -1313,6 +1323,12 @@ fn outgoing_text(markup: String) -> tdlib_rs::types::FormattedText {
     tdlib_rs::types::FormattedText { text, entities }
 }
 
+/// Append ids not already present, preserving first-seen order.
+fn extend_unique(ids: &mut Vec<i64>, more: Vec<i64>) {
+    let mut seen: std::collections::HashSet<i64> = ids.iter().copied().collect();
+    ids.extend(more.into_iter().filter(|id| seen.insert(*id)));
+}
+
 /// Map one TDLib chat into the sidebar model.
 pub fn map_chat(chat: &TdChat) -> Chat {
     let title = chat.title.clone();
@@ -1847,8 +1863,15 @@ mod tests {
         ChatTypeBasicGroup, ChatTypePrivate, ChatTypeSecret, ChatTypeSupergroup,
     };
 
-    use super::{chat_kind, content_text, preview_of};
+    use super::{chat_kind, content_text, extend_unique, preview_of};
     use crate::model::{ChatKind, MediaKind, Preview};
+
+    #[test]
+    fn extend_unique_keeps_first_seen_order_without_duplicates() {
+        let mut ids = vec![1, 2, 3];
+        extend_unique(&mut ids, vec![3, 4, 2, 5]);
+        assert_eq!(ids, vec![1, 2, 3, 4, 5]);
+    }
 
     #[test]
     fn unknown_reaction_kinds_are_skipped() {

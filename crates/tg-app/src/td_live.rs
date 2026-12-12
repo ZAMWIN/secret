@@ -202,12 +202,25 @@ impl LiveBridge {
         self.folders.lock().await.clone()
     }
 
+    /// Instant snapshot of the known folder infos (no waiting), for
+    /// callers that only need the lists already announced.
+    pub async fn folder_infos_snapshot(&self) -> Vec<tdlib_rs::types::ChatFolderInfo> {
+        self.folders.lock().await.clone()
+    }
+
     /// Forward updates from `client` into live events until the stream closes.
+    ///
+    /// The subscription is taken synchronously, before the forwarding
+    /// task is spawned: the td-core broadcast has no replay, so a
+    /// subscribe deferred into the task could miss the
+    /// `updateChatFolders` burst sent right after authorization on a
+    /// fast session restore — custom folders then never appeared in
+    /// the rail until the next folder change (owner report).
     pub fn spawn(self: &Arc<Self>, client: &TdClient) {
         let bridge = Arc::clone(self);
         let client = client.clone();
+        let mut updates = client.subscribe();
         tokio::spawn(async move {
-            let mut updates = client.subscribe();
             while let Ok(update) = updates.recv().await {
                 bridge.handle(update, &client).await;
             }
