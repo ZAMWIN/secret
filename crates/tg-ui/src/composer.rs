@@ -104,7 +104,7 @@ pub fn view<'a>(state: &'a State, min_height: u16, tab: EmojiTab) -> Element<'a,
             .style(ThemeTokens::round_button(tokens.accent, tokens.text))
             .into()
     } else {
-        button(svg(icons::handle("mic")).width(22).height(22))
+        button(svg(icons::handle("mic")).width(20).height(20))
             .width(38)
             .height(38)
             .padding(0)
@@ -112,16 +112,17 @@ pub fn view<'a>(state: &'a State, min_height: u16, tab: EmojiTab) -> Element<'a,
             .into()
     };
     let controls = row![
-        button(svg(icons::handle("paperclip")).width(22).height(22))
+        button(svg(icons::handle("paperclip")).width(20).height(20))
             .width(38)
             .height(38)
             .padding(0)
             .on_press(Message::PickFile)
             .style(ThemeTokens::flat_button(tokens.header_bg, tokens.muted)),
         input,
-        // U+FE0E forces text presentation: Windows would otherwise
-        // render the color emoji glyph via the color-font fallback.
-        button(text("☺\u{FE0E}").size(22).color(tokens.muted))
+        // Hand-drawn outline smiley SVG: the ☺ glyph rendered as a
+        // colour emoji through the Windows color-font fallback even
+        // with U+FE0E (owner screenshot check).
+        button(svg(icons::handle("smile")).width(22).height(22))
             .width(38)
             .height(38)
             .padding(0)
@@ -376,6 +377,7 @@ mod tests {
         for name in [
             "send",
             "mic",
+            "smile",
             "paperclip",
             "search",
             "map-pin",

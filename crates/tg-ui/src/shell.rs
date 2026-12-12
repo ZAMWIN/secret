@@ -1556,13 +1556,16 @@ pub fn view(app: &App) -> Element<'_, Message> {
     }
     if let Some(ContextTarget::Chat(id)) = app.menu {
         if let Some(row) = app.state.chats.iter().find(|row| row.id == id) {
-            center_stack = center_stack.push(overlay(chat_menu(
-                id,
-                row.pinned,
-                row.archived,
-                row.muted,
-                &tokens,
-            )));
+            // The ⋮ menu drops from the header's right edge, not the
+            // feed's top-left (owner screenshot check).
+            center_stack = center_stack.push(
+                container(chat_menu(id, row.pinned, row.archived, row.muted, &tokens))
+                    .width(Fill)
+                    .height(Fill)
+                    .align_x(iced::alignment::Horizontal::Right)
+                    .align_y(iced::alignment::Vertical::Top)
+                    .padding([8, 8]),
+            );
         }
     }
     chat = chat
@@ -1927,14 +1930,14 @@ fn settings_panel<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message
         tg_app::persist::RendererPref::Wgpu => "Renderer: wgpu (restart)",
         tg_app::persist::RendererPref::TinySkia => "Renderer: tiny-skia (restart)",
     };
-    let renderer = action_button(renderer_label, Message::CycleRenderer, tokens);
+    let renderer = setting_button(renderer_label, Message::CycleRenderer, tokens);
     let storage_label = match app.preferences.storage_limit {
         tg_app::persist::StorageLimit::MiB500 => "Files cache: 500 MiB",
         tg_app::persist::StorageLimit::Gib1 => "Files cache: 1 GiB",
         tg_app::persist::StorageLimit::Gib2 => "Files cache: 2 GiB",
         tg_app::persist::StorageLimit::Gib5 => "Files cache: 5 GiB",
     };
-    let storage = action_button(storage_label, Message::CycleStorageLimit, tokens);
+    let storage = setting_button(storage_label, Message::CycleStorageLimit, tokens);
     let storage_size = text(match app.storage_bytes {
         Some(bytes) => format!("Files: {}", format_bytes(bytes)),
         None => "Files: …".to_owned(),
@@ -2017,8 +2020,9 @@ fn settings_panel<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message
                 tokens,
             ),
             divider(),
-            row![renderer, storage_size].spacing(6),
+            renderer,
             storage,
+            storage_size,
             divider(),
             clear_cache,
             logout,
@@ -2050,10 +2054,12 @@ fn action_button(
     message: Message,
     tokens: &ThemeTokens,
 ) -> Element<'static, Message> {
+    // Font-size steppers: search-pill fill so they read as controls
+    // on the card instead of black boxes.
     button(text(label).size(12).color(tokens.text))
         .padding([4, 8])
         .on_press(message)
-        .style(Tokens::flat_button(tokens.chat_bg, tokens.text))
+        .style(Tokens::flat_button(tokens.search_bg, tokens.text))
         .into()
 }
 
@@ -2439,33 +2445,46 @@ fn chat_menu(
     muted: bool,
     tokens: &ThemeTokens,
 ) -> Element<'static, Message> {
-    // Dark vertical menu (tdesktop context-menu shape), not a row of
-    // accent-styled buttons: flat rows on the header panel color.
+    // Context-menu card (tdesktop ⋮ menu): icon + label rows on a
+    // shadowed rounded card, anchored under the header's ⋮ button
+    // by the caller (see the overlay stack in `view`).
     fn item<'a>(
+        icon: &'static str,
         label: &'static str,
         message: Message,
         tokens: &ThemeTokens,
     ) -> Element<'a, Message> {
-        button(text(label).size(13).color(tokens.text))
-            .width(220)
-            .padding([6, 10])
-            .style(Tokens::flat_button(tokens.header_bg, tokens.text))
-            .on_press(message)
-            .into()
+        button(
+            row![
+                crate::icons::icon(icon, 18),
+                text(label).size(14).color(tokens.text)
+            ]
+            .spacing(10)
+            .align_y(iced::alignment::Vertical::Center),
+        )
+        .width(248)
+        .height(36)
+        .padding([0, 12])
+        .style(Tokens::flat_button(tokens.window_bg, tokens.text))
+        .on_press(message)
+        .into()
     }
     container(
         column![
             item(
+                "circle-user",
                 "Profile",
                 Message::Action(UserAction::OpenProfile(id)),
                 tokens
             ),
             item(
+                "check",
                 "Mark read",
                 Message::Action(UserAction::MarkRead { chat: id }),
                 tokens
             ),
             item(
+                "map-pin",
                 if pinned { "Unpin" } else { "Pin" },
                 Message::Action(UserAction::Pin {
                     chat: id,
@@ -2474,6 +2493,7 @@ fn chat_menu(
                 tokens,
             ),
             item(
+                "archive",
                 if archived { "Unarchive" } else { "Archive" },
                 Message::Action(UserAction::Archive {
                     chat: id,
@@ -2482,6 +2502,7 @@ fn chat_menu(
                 tokens,
             ),
             item(
+                "bell-off",
                 if muted { "Unmute" } else { "Mute" },
                 Message::Action(UserAction::SetMuted {
                     chat: id,
@@ -2489,12 +2510,12 @@ fn chat_menu(
                 }),
                 tokens,
             ),
-            item("Close", Message::CloseMenu, tokens),
+            item("x", "Close", Message::CloseMenu, tokens),
         ]
         .spacing(2),
     )
-    .padding(4)
-    .style(Tokens::panel(tokens.header_bg))
+    .padding(6)
+    .style(Tokens::card(tokens.window_bg, tokens.divider))
     .into()
 }
 

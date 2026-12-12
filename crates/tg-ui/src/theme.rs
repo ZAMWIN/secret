@@ -175,12 +175,14 @@ impl ThemeTokens {
         }
     }
 
-    /// Circular avatar background for fixed-size containers.
+    /// Circular avatar background for fixed-size containers. The
+    /// radius is effectively infinite so any container size (46 px
+    /// rows, 112 px profile) clips to a true circle, not a squircle.
     pub fn avatar(background: Color) -> impl Fn(&Theme) -> container::Style {
         move |_theme| container::Style {
             background: Some(background.into()),
             border: iced::Border {
-                radius: 50.0.into(),
+                radius: 999.0.into(),
                 ..iced::Border::default()
             },
             ..container::Style::default()
