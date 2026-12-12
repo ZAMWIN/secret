@@ -2297,6 +2297,15 @@ fn login_view(app: &App) -> Element<'_, Message> {
                     button("I confirmed — continue")
                         .on_press(Message::Action(UserAction::LoginQrWait))
                         .style(Tokens::flat_button(tokens.accent, tokens.text)),
+                )
+                .push(
+                    // Back: TDLib cannot switch from the QR state to phone
+                    // entry directly; logout destroys the pending local
+                    // auth session, and the SignedOut path reconnects to
+                    // a fresh phone form. Nothing was logged in yet.
+                    button("Back to phone login")
+                        .on_press(Message::Action(UserAction::Logout))
+                        .style(Tokens::flat_button(tokens.header_bg, tokens.text)),
                 );
             if let Some(error) = &app.login_error {
                 login = login.push(text(error).color(tokens.danger).width(420));
@@ -3241,6 +3250,10 @@ mod tests {
             rx.try_recv().expect("qr wait sent"),
             UserAction::LoginQrWait
         );
+
+        // Back to phone login goes through Logout (pending-session reset).
+        let _ = update(&mut app, Message::Action(UserAction::Logout));
+        assert_eq!(rx.try_recv().expect("logout sent"), UserAction::Logout);
     }
 
     #[test]

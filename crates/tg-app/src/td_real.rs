@@ -954,7 +954,7 @@ impl TgClient for TdTg {
         let mut session = self.session.lock().await;
         let mut last_link = String::new();
         for _ in 0..10 {
-            match tokio::time::timeout(std::time::Duration::from_secs(30), session.next_step())
+            match tokio::time::timeout(std::time::Duration::from_secs(10), session.next_step())
                 .await
             {
                 Ok(step) => match step? {
