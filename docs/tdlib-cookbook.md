@@ -54,8 +54,8 @@ call.
 
 | Call | Purpose |
 | --- | --- |
-| `load_chats` | Prime a chat list (main/archive); its "not all loaded" error is ignored by design. |
-| `get_chats` | Chat ids of a list after loading. |
+| `load_chats` | Prime a chat list (main/archive/each custom folder); its "not all loaded" error is ignored by design. |
+| `get_chats` | Chat ids of a list after loading. `chats()` pulls Main, Archive **and every announced custom folder list** (`ChatList::Folder`) and dedupes — folder-only chats (pin rides the folder `ChatPosition`) otherwise never enter the sidebar. |
 | `get_chat` | Chat snapshot (title, type, photo, unread); also sender-name resolution in `td_live`. |
 | `get_user` / `get_user_full_info` | User row + profile bio for private chats. |
 | `get_chat_folder` | One custom folder's title/rules. |
@@ -94,3 +94,48 @@ deletions, read receipts, reactions, typing (chat title via
 `get_chat`), presence, connection state (disconnect only), and file
 download completion via the pending-download map. Entity offsets in
 `FormattedText` are UTF-16 code units — `td_markup` converts both ways.
+
+Folder announcements arrive only as `updateChatFolders` pushes (there
+is no `getChatFolders` pull function in the pinned 1.8.61 schema).
+`LiveBridge::spawn` therefore subscribes to the td-core broadcast
+**synchronously before** spawning its forwarding task — the broadcast
+has no replay, and a subscribe deferred into the task could miss the
+post-authorization burst on fast session restore, leaving the rail
+with All/Archived only until the next folder change. `folder_infos`
+waits up to 5 s for the first announcement at bootstrap;
+`folder_infos_snapshot` is the instant, no-wait variant.
+`updateChatFolders` also republishes the full folder list live via
+`fetch_folders` + `LiveEvent::Folders`.
+
+## Upstream status (checked 2026-12-13)
+
+crates.io `tdlib-rs` latest stable is **1.4.0 — the version vendored
+here** (registry checksum matches `vendor/README.md`). There is no
+newer crate release to update to, and tdlib-rs publishes no newer
+tdjson assets than 1.8.61. A tdjson upgrade means self-building
+newer TDLib (option C in [TDLIB_RS_REVIEW.md](TDLIB_RS_REVIEW.md)) —
+an owner decision, not a routine bump. The vendored copy carries the
+local patches listed in [vendor/README.md](../vendor/README.md)
+(SHA-256-pinned tdjson zip, unwrap-free generated getters, TL fix);
+keep them on any rebase.
+
+## In the pin but not yet used (candidates, verified 2026-12-13)
+
+Present in the pinned 1.8.61 schema/generated types, currently
+unused — candidates for the modal-window slices in
+[DESIGN.md](DESIGN.md). Line refs are into
+`vendor/tdlib-rs/tl/api.tl`; verify the generated name compiles
+before use (the pinned-version rule above).
+
+| Call (snake_case) | TL line | Planned use |
+| --- | --- | --- |
+| `create_chat_folder` / `edit_chat_folder` / `delete_chat_folder` / `reorder_chat_folders` | 12054 / 12057 / 12060 / 12069 | Folders management window (rail Edit) |
+| `get_chat_folder_chat_count` | 12066 | Folder row counts in the rail/manager |
+| `get_chat_pinned_message` | generated fns | Pinned-message bar under the chat header |
+| `pin_chat_message` / `unpin_chat_message` | 12248 / 12251 | Pin actions in the message menu |
+| `delete_chat_history` | 10822 | Header ⋮ "Clear history" (confirm modal; destructive — owner-live only) |
+| `delete_chat` | 10827 | Header ⋮ "Delete chat" (confirm modal; destructive) |
+| `get_proxies` / `edit_proxy` / `remove_proxy` | 14848 / 14836 / 14845 | Proxy settings modal (Advanced page); `add_proxy`/`disable_proxy` already used |
+| `set_option` | 14307 | Future option-driven settings (`get_option` already used for the version gate) |
+| `get_message_thread` / `get_message_thread_history` | 10565 / 10816 | Thread view (Phase C) |
+| `get_installed_backgrounds` | 14201 | Wallpaper picker (only if a light/custom background ever lands) |

@@ -195,3 +195,76 @@ bars, light theme, theme editor. Those return after parity.
 Open: none for design facts — owner night open-chat shot is in
 `reference/` (owner-6). Slice order in «Proposed slices» is ready
 to execute on owner «погнали».
+
+## Can the tdesktop design be imported wholesale?
+
+No direct import exists: Telegram Desktop is Qt/C++ with custom
+widgets and its own renderer; tg-rs is Iced/Rust with a different
+widget tree, text stack and retained-mode model. Nothing from
+tdesktop links or embeds into this client. What *can* be ported —
+and is the executed route since slice 1 — is systematic and
+verifiable against the read-only `reference/tdesktop` tree:
+
+- **Tokens**: colours from the shipped `.tdesktop-theme` palettes
+  (`night.tdesktop-theme` is already the source of
+  `theme.rs` defaults; a generator script could pin them instead of
+  hand copies).
+- **Metrics**: sizes/spacing from the `.style` files (62 px rows,
+  72 px filters, 274 px menu, 19 px badges, …).
+- **Structure**: three-column layout, modal cards with back-arrow
+  page stacks, menus anchored to their buttons — reimplemented as
+  Iced views, checked screenshot-by-screenshot against the owner's
+  7.5.3 captures.
+- **Icons**: a subset of glyphs ported with provenance recorded in
+  [PORTING.md](../PORTING.md) (GPLv3 + OpenSSL-exception terms);
+  today the set is Runeicons (Apache-2.0) plus one hand-drawn
+  smiley, which already diverges from tdesktop's icon art.
+
+«Полный дизайн» therefore means finishing this port surface by
+surface (the modal slices below), not importing the Qt UI.
+
+## Modal windows like the original (owner direction 2026-12-13)
+
+Owner screenshots of 7.5.3: header ⋮ menu (icon rows, anchored
+top-right), Settings → Advanced and Settings → Notifications and
+Sounds as centred modal cards with a back arrow, section headers in
+accent blue, icon+label rows with a value/toggle/slider/checkbox at
+the right edge. Our panels today are flatter (text rows, one page).
+Plan, tests first, one commit per slice, owner screenshot check
+after each; only backed functionality gets rows (honesty rule):
+
+- **M1 — common controls**: pill toggle switch, slider and checkbox
+  widgets matching the owner screenshots (blue when on), plus a
+  `modal_card` scaffold (back arrow + title + ×). Files:
+  `theme.rs`/`shell.rs` helpers. No behaviour change.
+- **M2 — multi-page Settings modal**: root page (profile-less
+  header, rows into pages) → Notifications and Sounds (only our
+  real notification-adjacent prefs, honestly labelled), Chat
+  Settings (font scale slider, send-by-enter, sender avatars, view
+  counters — existing prefs), Advanced (connection type → proxy
+  modal via `get_proxies`/`edit_proxy`/`remove_proxy` from the
+  pinned schema, storage cap + measured sizes, auto-download
+  toggles). Files: `shell.rs` settings rework, `td_real` proxy
+  calls + cookbook rows in the same change.
+- **M3 — Folders window**: rail Edit opens a manager over
+  `State.folders` (create/edit/delete/reorder via
+  `create_chat_folder`/`edit_chat_folder`/`delete_chat_folder`/
+  `reorder_chat_folders`, counts via `get_chat_folder_chat_count`),
+  replacing the current «not available yet» notice. Folder CRUD is
+  account-mutating: implement behind the modal with confirmations,
+  live-verify Manual-pending (owner operates on test DC first).
+- **M4 — header ⋮ menu parity + pinned-message bar**: add backed
+  original items (Clear history via `delete_chat_history`, Delete
+  chat via `delete_chat`, both behind confirm modals, danger-red
+  row) and the pinned-message strip under the header
+  (`get_chat_pinned_message`; pin/unpin from the message menu via
+  `pin_chat_message`/`unpin_chat_message`). Post Story / polls /
+  wallpaper / export stay out until backed.
+- **M5 — About/Search as modal cards**: About becomes a centred
+  card (investigate the 0 B sizes in the owner screenshot —
+  `measure_files_bytes` on the test-DC dirs; possibly stale task
+  result), in-chat search panel restyled from the plain grey box
+  to a card row.
+
+Explicitly not in M1–M5: tray/notifications surfaces (ADR 0012
+phase 2 still owner-gated), stories, polls, calls, light theme.

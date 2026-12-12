@@ -274,6 +274,43 @@ ratio alone.
 - OWNER DECISION: run `cargo build --release --timings` (§5) and share the timings report before committing to C or D on compile-cost grounds.
 - OWNER DECISION: rule whether a hand-written typed binding (option D) satisfies or supersedes the AGENTS.md rule "TDLib calls are typed `tdlib_rs` functions only".
 
+## Addendum 2026-12-13 (supersedes stale claims above)
+
+Owner-requested re-check of the vendored pin and upstream state.
+
+- **Upstream is not ahead of us.** crates.io `tdlib-rs` latest stable
+  (checked 2026-12-13) is **1.4.0**, checksum
+  `22b81aaf…da7` — identical to the vendored copy in
+  `vendor/README.md`. No crate update exists to apply. Newer tdjson
+  builds are not published by tdlib-rs; the only upgrade path is
+  self-building tdjson (option C above) — an owner decision.
+- **§3 checksum claim is fixed.** The vendored build now SHA-256-pins
+  the windows-x86_64 tdjson 1.8.61 zip in
+  `vendor/tdlib-rs/tdjson.sha256` and verifies it before every use
+  (cache under `%LOCALAPPDATA%\tg-rs\td-cache`); see
+  `vendor/README.md` patch 5. Other platforms remain unpinned and
+  fail loudly until their hashes are supplied.
+- **§4 runtime gate now exists.** `td-core` reads the `version`
+  option via `get_option` and compares it against
+  `PINNED_TDLIB_VERSION = "1.8.61"`; mismatch hard-fails unless
+  `TG_RS_ALLOW_TD_VERSION_MISMATCH=1` (see
+  [tdlib-cookbook.md](tdlib-cookbook.md)).
+- **Generated unwraps are neutralised in our vendor copy.** The
+  vendored `build.rs` post-process replaces every generated
+  `serde_json::from_value(...).unwrap()` with a typed decode error
+  and fails the build if the pattern count drops to zero
+  (`vendor/README.md` patch 3) — option B's generator half, done
+  without vendoring `tdlib-rs-gen`.
+- **Usage grew since §1:** 38 distinct `tdlib_rs::functions::*` calls
+  in `crates/` (grep 2026-12-13), up from 35 — additions include
+  `get_message_available_reactions`, `request_qr_code_authentication`
+  and `get_option`. Folder-list pulls reuse `load_chats`/`get_chats`
+  with `ChatList::Folder` arguments (no new function names).
+- **Still open from §6:** the B/C/D decision itself (the tree has
+  since implemented most of B's build/runtime items ad hoc),
+  `cargo build --release --timings` for compile-cost attribution,
+  and hashes for non-Windows tdjson artifacts.
+
 ## Unverified claims
 
 - Per-crate compile-time attribution of the 26m08s release build, and whether tdlib-rs codegen dominates it (§5).
