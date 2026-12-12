@@ -323,3 +323,90 @@ Ranked first port candidates (small, visible, low risk):
 License: ported code/assets remain GPLv3 + OpenSSL exception,
 cited per-file in PORTING.md (owner-confirmed 2026-12-12); this
 project's declared GPL-3.0-or-later text is unchanged.
+
+## Corrected port plan (owner 2026-12-13: scale irrelevant — port by module)
+
+Supersedes the M1–M5 ordering above. Principle: every slice names
+the tdesktop source paths it ports, lands a PORTING.md row in the
+same commit, asserts generated/transcribed values by test, and
+passes an owner screenshot diff against the 7.5.3 night captures
+in `reference/` (new captures requested when a screen is not yet
+covered). Only backed functionality gets rows.
+
+### Track 0 — foundation ports
+
+- **0.1 Palette generator (P2)** — `tools/` script parses
+  `lib_ui/ui/colors.palette` + shipped `night.tdesktop-theme` and
+  emits/checks `theme.rs` token defaults; test pins generated ==
+  handwritten. Kills hand-copy drift for every later slice.
+- **0.2 Own-profile data** — `getMe` (api.tl:10505, generated
+  `get_me`) at bootstrap → `Delta::Me` + `State.me` (name, username,
+  phone, photo). Prerequisite for exact drawer cover and Settings
+  root profile block; today State has no own-profile fields.
+- **0.3 Icon tint pipeline (P3)** — script generates tinted PNG
+  variants (muted/accent/white) from `Resources/icons` alpha masks
+  into `assets/icons-td/` with NOTICE + PORTING rows; first batch:
+  menu/settings/folder/chat glyphs the tracks below consume.
+- **0.4 Bubble tail (P1)** — tinted `bubble_tail` (+flip) from
+  `ui/chat/chat_style.style` `historyBubbleTail*` icons drawn at
+  group-last corners in `feed.rs`; radius-corner fake removed.
+
+### Track 1 — lib_ui widget ports (behaviour + metrics, reimplemented in Iced)
+
+- **1.1 Buttons** (`lib_ui/ui/widgets/buttons.*`, `basic.styl`
+  button styles) → shared icon/round button styles in `theme.rs`.
+- **1.2 Checkbox + toggle** (`lib_ui/ui/widgets/checkbox.*` +
+  tdesktop settings toggles) → Iced controls for all settings rows.
+- **1.3 Sliders** (`lib_ui` sliders, `ui/widgets/continuous_sliders.*`)
+  → font-scale and future volume sliders.
+- **1.4 Dropdown menu** (`lib_ui/ui/widgets/dropdown_menu.*`) →
+  anchored card menus (chat ⋮ done in slice 4-fix; message menu next).
+
+### Track 2 — screens, ported by tdesktop module
+
+- **2.1 `window/window_main_menu.*`** — drawer completion: cover
+  with own avatar/name (0.2), ported icons (0.3), footer
+  version/About. Multi-account rows stay out (Phase C); Night Mode
+  row omitted (dark-only client — a dead row would lie).
+- **2.2 `dialogs/*`** — row completion (verified badge, preview
+  ticks, draft/mute states), search behaviour, folder icons from
+  `ChatFolderInfo.icon` via 0.3, rail Edit → Track 3.
+- **2.3 `history/*` + `chat_helpers/*`** — pinned-message bar
+  (`getChatPinnedMessage`), service pills, reactions placement,
+  message-menu backed subset, composer completion (emoji panel
+  structure; sprite data is Track 4).
+- **2.4 `settings/sections/*`** — multi-page modal ported section
+  by section in 7.5.3 order: main (builder/root from
+  `settings/settings_builder.*` + `settings/sections/`), Chat
+  Settings, Notifications and Sounds (honest subset mapped to real
+  prefs + ADR 0012 state), Advanced (connection/proxy box, storage,
+  downloads). Back-arrow page stack scaffold from
+  `settings/settings_intro.*` patterns.
+- **2.5 `info/profile/*`** — right column port: cover, info rows
+  (username/phone/bio already in `State.profile`), shared-media
+  section honest-empty until Phase B media surfaces exist.
+- **2.6 `boxes/*` used surfaces** — proxy settings box (owner-4
+  shot; `getProxies`/`editProxy`/`removeProxy`), confirm boxes
+  (clear-history/delete-chat from 2.3's menu), About as modal card
+  (incl. fixing the 0 B sizes from the owner About screenshot).
+
+### Track 3 — folders manager
+
+`settings/settings_folders.*` + `ui/widgets/chat_filters_tabs_*`:
+list/create/edit/delete/reorder custom folders
+(`createChatFolder`/`editChatFolder`/`deleteChatFolder`/
+`reorderChatFolders`/`getChatFolderChatCount`, cookbook candidates
+table) in a modal window; rail Edit opens it. Account-mutating —
+confirmations in-box, live verification Manual-pending on test DC.
+
+### Track 4 — after core parity (owner-gated, existing phases)
+
+Emoji sprite data port (`Resources/emoji` sets), media viewer and
+animated stickers (Phase B), light theme via the P2 generator
+(`day-blue` palette becomes nearly free), stories/topics/multi-
+account/widgets from Phase C. Tray/notifications (ADR 0012 phase 2)
+remain owner-gated live Win32 work.
+
+Estimate honesty: Tracks 0–2 are the daily-driver surface and are
+measured in slices, not a big-bang rewrite; each lands with tests
+and a screenshot diff, so parity is always reviewable mid-track.
