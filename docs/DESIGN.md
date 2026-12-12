@@ -12,10 +12,17 @@ plan — no code changes until the owner says «погнали».
 ## Owner screenshots — the exact target (2026-12-12, test/prod account)
 
 Owner's own Telegram Desktop 7.5.3 x64, Night Mode, interface scale
-125%, screenshots taken 23:03–23:06 in `Pictures\Screenshots`
-(no folder literally named «референсы» was found on disk; copies
-renamed `docs/design-refs/owner-1..5.png`, gitignored). These are
-the «точь-в-точь» target, ahead of any web reference below.
+125%, screenshots taken 23:03–23:06, placed by the owner in the
+project `reference/` folder (`reference/Снимок экрана 2026-12-12
+23*.png`; read-only tree, copies renamed
+`docs/design-refs/owner-1..5.png`, gitignored). These are the
+«точь-в-точь» target, ahead of any web reference below. The same
+folder also holds two collected light-theme references:
+
+| File | Screen | Exact facts taken from it |
+| --- | --- | --- |
+| `reference/preview.png` | Official Desktop promo shot (light, nebula wallpaper) | Header: bold name + grey member/online status, magnifier + ⋮ at right; bubbles white with soft shadow + tail notch at the group's last bubble, coloured sender name (semibold) inside, footer time bottom-right inside bubble; group avatar at bottom-left of the sender's bubble group; file bubble with big accent download circle; sticker inline with no bubble; composer = flat bar (attach left, muted placeholder, outline smiley + mic right), **not** a floating pill; selected dialog row full accent-blue, pin glyph bottom-right, group glyph before name, green `✓✓` before date on outgoing-read rows, blue sender/media prefixes in previews |
+| `reference/image (1).png` | Live Desktop, light green doodle wallpaper | Far-left folder rail with icon+caption (confirms rail in current Desktop); selected row accent-blue; date pill centred («18 июля», muted pill); reactions pill attached under a bubble; outgoing bubble pale green; composer flat bar again (attach left, smiley/mic right) |
 
 | File | Screen | Exact facts taken from it |
 | --- | --- | --- |
@@ -32,9 +39,12 @@ screenshots were reviewed — the owner's night screenshots prove the
 target background is flat `#0e1621`, so the doodle slice is
 **cancelled unless the owner re-confirms it** (flat already matches).
 
-Missing reference: no open-chat screenshot yet (header, bubbles,
-composer, date pill in 7.5.3 night). Owner to drop one
-(Saved Messages opened is enough) before the feed/composer slices.
+Missing reference: no **night** open-chat screenshot yet (header,
+bubbles, composer, date pill in 7.5.3 night — `preview.png` /
+`image (1).png` give the geometry in light theme, and both show a
+flat composer bar, which conflicts with the earlier pill pick).
+Owner to drop one night open-chat shot (Saved Messages opened is
+enough) into `reference/` before the feed/composer slices.
 
 Our current app for comparison (`ours-compare-2118.png`, 21:18):
 square grey search field touching edges, 60 px rail with loud solid
@@ -172,7 +182,9 @@ bars, light theme, theme editor. Those return after parity.
 
 - Folders: **keep left rail** (owner, 2026-12-12) — also the 7.5.3
   default in the owner's screenshots.
-- Composer: **pill + round accent send** (owner, 2026-12-12).
+- Composer: pill + round accent send was picked 2026-12-12, but both
+  light references in `reference/` show a flat composer bar;
+  provisional until the night open-chat screenshot decides.
 - Wallpaper: **flat `#0e1621`** per owner's night screenshots
   (doodle pick superseded; revisit only for a future light theme).
 
