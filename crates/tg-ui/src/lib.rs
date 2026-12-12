@@ -5,6 +5,7 @@
 
 mod avatar;
 pub mod composer;
+pub mod controls;
 pub mod feed;
 pub mod icons;
 mod links;

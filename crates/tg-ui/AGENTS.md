@@ -7,6 +7,7 @@ Iced shell and rendering of app snapshots; converts UI input into `UserAction`.
 - `src/lib.rs`
 - `src/avatar.rs`
 - `src/composer.rs`
+- `src/controls.rs`
 - `src/feed.rs`
 - `src/icons.rs`
 - `src/links.rs`
@@ -23,6 +24,7 @@ Iced shell and rendering of app snapshots; converts UI input into `UserAction`.
 - Chat/feed/sidebar rendering: `src/feed.rs` and `src/sidebar.rs`.
 - Input and shell state mapping: `src/composer.rs`, `src/message.rs`, and `src/shell.rs`.
 - Shared visual tokens and assets: `src/theme.rs` and `src/icons.rs`.
+- Shared modal controls (toggle/checkbox/slider): `src/controls.rs`; tinted tdesktop icon table is generated (`src/icons_td_generated.rs`, via `tools/generate-td-icons.ps1`).
 - Windows integration: platform-specific code in the existing UI modules.
 
 ## Invariants

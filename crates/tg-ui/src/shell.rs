@@ -1910,20 +1910,12 @@ fn about_panel<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message> {
 fn settings_panel<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message> {
     let percent = app.preferences.font_percent;
     let font = row![
-        text("Font size").size(12).color(tokens.text),
-        action_button(
-            "−",
-            Message::SetFontPercent(percent.saturating_sub(10)),
-            tokens
-        ),
-        text(format!("{percent}%")).size(12).color(tokens.muted),
-        action_button(
-            "+",
-            Message::SetFontPercent(percent.saturating_add(10)),
-            tokens
-        ),
+        text("Font size").size(14).color(tokens.text),
+        crate::controls::percent_slider(percent, tokens),
+        text(format!("{percent}%")).size(13).color(tokens.link),
     ]
-    .spacing(6)
+    .spacing(12)
+    .padding([6, 10])
     .align_y(iced::alignment::Vertical::Center);
     let renderer_label = match app.preferences.renderer {
         tg_app::persist::RendererPref::Auto => "Renderer: Auto (restart)",
@@ -1974,48 +1966,33 @@ fn settings_panel<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message
             divider(),
             font,
             divider(),
-            setting_button(
-                if app.preferences.send_by_enter {
-                    "Send with Enter: on"
-                } else {
-                    "Send with Enter: off"
-                },
+            toggle_row(
+                "Send with Enter",
+                app.preferences.send_by_enter,
                 Message::ToggleSendByEnter,
                 tokens,
             ),
-            setting_button(
-                if app.preferences.show_unread_count {
-                    "Unread counters: on"
-                } else {
-                    "Unread counters: off"
-                },
+            toggle_row(
+                "Unread counters",
+                app.preferences.show_unread_count,
                 Message::ToggleUnreadCount,
                 tokens,
             ),
-            setting_button(
-                if app.preferences.auto_download_media {
-                    "Auto-download media: on"
-                } else {
-                    "Auto-download media: off"
-                },
+            toggle_row(
+                "Auto-download media",
+                app.preferences.auto_download_media,
                 Message::ToggleAutoDownloadMedia,
                 tokens,
             ),
-            setting_button(
-                if app.preferences.show_views {
-                    "View counts: on"
-                } else {
-                    "View counts: off"
-                },
+            toggle_row(
+                "View counts",
+                app.preferences.show_views,
                 Message::ToggleShowViews,
                 tokens,
             ),
-            setting_button(
-                if app.preferences.show_sender_avatars {
-                    "Sender avatars: on"
-                } else {
-                    "Sender avatars: off"
-                },
+            toggle_row(
+                "Sender avatars",
+                app.preferences.show_sender_avatars,
                 Message::ToggleSenderAvatars,
                 tokens,
             ),
@@ -2035,6 +2012,25 @@ fn settings_panel<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message
     .into()
 }
 
+/// Boolean setting row: label left, pill toggle right (ported
+/// control, Track 1.2).
+fn toggle_row(
+    label: &'static str,
+    on: bool,
+    message: Message,
+    tokens: &ThemeTokens,
+) -> Element<'static, Message> {
+    row![
+        text(label).size(14).color(tokens.text),
+        Space::new().width(Fill),
+        crate::controls::toggle(on, message, tokens),
+    ]
+    .width(Fill)
+    .padding([6, 10])
+    .align_y(iced::alignment::Vertical::Center)
+    .into()
+}
+
 /// Full-width settings row button (label at the card's left inset).
 fn setting_button(
     label: &'static str,
@@ -2046,20 +2042,6 @@ fn setting_button(
         .padding([9, 10])
         .on_press(message)
         .style(Tokens::flat_button(tokens.window_bg, tokens.text))
-        .into()
-}
-
-fn action_button(
-    label: &'static str,
-    message: Message,
-    tokens: &ThemeTokens,
-) -> Element<'static, Message> {
-    // Font-size steppers: search-pill fill so they read as controls
-    // on the card instead of black boxes.
-    button(text(label).size(12).color(tokens.text))
-        .padding([4, 8])
-        .on_press(message)
-        .style(Tokens::flat_button(tokens.search_bg, tokens.text))
         .into()
 }
 
