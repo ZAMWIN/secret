@@ -1,7 +1,7 @@
 //! "Layout as data": panel sides and sizes live in TOML, not in Rust.
 //!
-//! The default preset reproduces Telegram Desktop's dark layout: a 60 px
-//! folder rail on the left, a 320 px dialog list (260–420 px when resized),
+//! The default preset reproduces Telegram Desktop's dark layout: a 72 px
+//! folder rail on the left (`windowFiltersWidth`), a 320 px dialog list (260–420 px when resized),
 //! a flexible chat pane, a 56 px header and a 52 px composer.
 
 use std::path::Path;
@@ -37,7 +37,7 @@ impl Default for LayoutConfig {
     fn default() -> Self {
         Self {
             rail_side: Side::Left,
-            rail_width: 60,
+            rail_width: 72,
             sidebar_width: 320,
             sidebar_min: 260,
             sidebar_max: 420,
@@ -76,7 +76,7 @@ mod tests {
     #[test]
     fn default_is_tdesktop() {
         let config = LayoutConfig::default();
-        assert_eq!(config.rail_width, 60);
+        assert_eq!(config.rail_width, 72);
         assert_eq!(config.sidebar_width, 320);
         assert_eq!(config.header_height, 56);
         assert_eq!(config.rail_side, Side::Left);

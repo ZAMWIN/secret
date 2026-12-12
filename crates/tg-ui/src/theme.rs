@@ -3,7 +3,7 @@
 //! Palette values follow the Telegram Desktop dark theme fallback recorded in
 //! the phase A spec. Only one theme exists; the light theme is out of scope.
 
-use iced::widget::{button, container, scrollable};
+use iced::widget::{button, container, scrollable, text_input};
 use iced::{color, Color, Theme};
 
 /// All colours used by the shell.
@@ -12,6 +12,12 @@ pub struct ThemeTokens {
     pub window_bg: Color,
     pub chat_bg: Color,
     pub rail_bg: Color,
+    /// tdesktop `sideBarBgActive`: the active folder cell in the rail.
+    pub rail_active: Color,
+    /// tdesktop `dialogsBgOver`: the sidebar search pill fill.
+    pub search_bg: Color,
+    /// tdesktop `dialogsBgActive`: the selected dialog row.
+    pub dialog_active: Color,
     pub sidebar_bg: Color,
     pub header_bg: Color,
     pub in_bubble: Color,
@@ -32,6 +38,9 @@ impl Default for ThemeTokens {
             window_bg: color!(0x17, 0x21, 0x2b),
             chat_bg: color!(0x0e, 0x16, 0x21),
             rail_bg: color!(0x17, 0x21, 0x2b),
+            rail_active: color!(0x25, 0x30, 0x3e),
+            search_bg: color!(0x20, 0x2b, 0x36),
+            dialog_active: color!(0x2b, 0x52, 0x78),
             sidebar_bg: color!(0x17, 0x21, 0x2b),
             header_bg: color!(0x17, 0x21, 0x2b),
             in_bubble: color!(0x18, 0x25, 0x33),
@@ -71,6 +80,35 @@ impl ThemeTokens {
         move |_theme| container::Style {
             background: Some(background.into()),
             ..container::Style::default()
+        }
+    }
+
+    /// Unread counter pill (tdesktop `dialogsUnreadHeight` 19 px):
+    /// fully rounded ends, unlike the square panel used before.
+    pub fn badge(background: Color) -> impl Fn(&Theme) -> container::Style {
+        move |_theme| container::Style {
+            background: Some(background.into()),
+            border: iced::Border {
+                radius: 999.0.into(),
+                ..iced::Border::default()
+            },
+            ..container::Style::default()
+        }
+    }
+
+    /// Search field inside the sidebar pill: transparent fill, muted
+    /// placeholder/icon, no border (the pill container paints those).
+    pub fn search_input(
+        foreground: Color,
+        selection: Color,
+    ) -> impl Fn(&Theme, text_input::Status) -> text_input::Style {
+        move |_theme, _status| text_input::Style {
+            background: Color::TRANSPARENT.into(),
+            border: iced::Border::default(),
+            icon: foreground,
+            placeholder: foreground,
+            value: foreground,
+            selection,
         }
     }
 
@@ -181,5 +219,10 @@ mod tests {
         assert_eq!(tokens.window_bg, color!(0x17, 0x21, 0x2b));
         assert_eq!(tokens.out_bubble, color!(0x2b, 0x52, 0x78));
         assert_eq!(tokens.online, color!(0x4d, 0xcd, 0x5e));
+        // Owner 7.5.3 night screenshots (docs/DESIGN.md slice 1).
+        assert_eq!(tokens.rail_active, color!(0x25, 0x30, 0x3e));
+        assert_eq!(tokens.search_bg, color!(0x20, 0x2b, 0x36));
+        assert_eq!(tokens.dialog_active, color!(0x2b, 0x52, 0x78));
+        assert_eq!(tokens.dialog_active, tokens.out_bubble);
     }
 }

@@ -44,15 +44,26 @@ pub fn view<'a>(
     viewport: f32,
 ) -> Element<'a, Message> {
     let tokens = ThemeTokens::default();
-    // Main-menu button lives at the window's top-left, left of search
-    // (tdesktop parity) — not in the chat header.
-    let burger = button(crate::icons::icon("menu", 20))
-        .on_press(Message::ToggleDrawer)
-        .style(ThemeTokens::flat_button(tokens.sidebar_bg, tokens.muted));
-    let search = text_input("Search", &state.query)
-        .on_input(Message::SearchInput)
-        .padding(8)
-        .width(Fill);
+    // Search is an inset pill (owner 7.5.3 night screenshots): muted
+    // fill, fully rounded ends, transparent input inside. The
+    // main-menu button lives at the rail's top, not beside search.
+    let search = container(
+        text_input("Search", &state.query)
+            .on_input(Message::SearchInput)
+            .padding([4, 6])
+            .width(Fill)
+            .style(ThemeTokens::search_input(tokens.muted, tokens.accent)),
+    )
+    .width(Fill)
+    .padding([2, 10])
+    .style(move |_theme| container::Style {
+        background: Some(tokens.search_bg.into()),
+        border: iced::Border {
+            radius: 999.0.into(),
+            ..iced::Border::default()
+        },
+        ..container::Style::default()
+    });
     let archived = usize::from(state.active_folder == 1);
     let visible = state.visible_chat_rows().count();
     let count = archived + visible;
@@ -79,13 +90,14 @@ pub fn view<'a>(
             &tokens,
             sidebar_width,
             state.settings.show_unread_count,
+            state.selected == Some(chat.id),
         ));
     }
     list = list.push(Space::new().height((count - window.end) as f32 * ROW_HEIGHT));
 
     container(
         Column::new()
-            .push(row![burger, search].spacing(6))
+            .push(search)
             .push(
                 scrollable(list)
                     .id(SCROLL_ID)
@@ -194,6 +206,7 @@ fn dialog_row(
     tokens: &ThemeTokens,
     sidebar_width: u32,
     show_unread: bool,
+    selected: bool,
 ) -> Element<'static, Message> {
     let has_unread = show_unread && (chat.unread > 0 || chat.unread_mark);
     let body_width = row_body_width(sidebar_width, has_unread);
@@ -204,9 +217,19 @@ fn dialog_row(
     } else {
         tokens.unread_badge
     };
-    let name = text(ellipsis_width(&chat.title, name_width, 13))
+    // On the selected (accent-blue) row tdesktop lightens date and
+    // preview instead of the usual muted grey (owner-6 screenshot).
+    let subdued = if selected {
+        iced::Color {
+            a: 0.78,
+            ..tokens.text
+        }
+    } else {
+        tokens.muted
+    };
+    let name = text(ellipsis_width(&chat.title, name_width, 15))
         .font(semibold())
-        .size(13)
+        .size(15)
         .color(tokens.text)
         .width(iced::Length::Fixed(name_width as f32))
         .wrapping(Wrapping::None);
@@ -214,7 +237,7 @@ fn dialog_row(
         name,
         text(date)
             .size(13)
-            .color(tokens.muted)
+            .color(subdued)
             .width(iced::Length::Fixed(date_width as f32))
             .wrapping(Wrapping::None)
     ]
@@ -222,9 +245,14 @@ fn dialog_row(
     // tdesktop paints the pin at the end of the preview line, not by the name.
     let preview_width = body_width.saturating_sub(if chat.pinned { PIN_WIDTH } else { 0 });
     let preview = if chat.draft.is_empty() {
-        preview_row(&chat.preview, preview_width, tokens)
+        preview_row(&chat.preview, preview_width, tokens, subdued)
     } else {
-        preview_row(&Preview::Draft(chat.draft.clone()), preview_width, tokens)
+        preview_row(
+            &Preview::Draft(chat.draft.clone()),
+            preview_width,
+            tokens,
+            subdued,
+        )
     };
     let preview: Element<'static, Message> = if chat.pinned {
         row![
@@ -263,10 +291,15 @@ fn dialog_row(
         .align_y(iced::alignment::Vertical::Center);
     if has_unread {
         let badge: Element<'static, Message> = if chat.unread > 0 {
-            container(text(chat.unread.to_string()).size(11).color(tokens.text))
-                .style(ThemeTokens::panel(badge))
-                .padding(4)
-                .into()
+            container(
+                text(chat.unread.to_string())
+                    .font(semibold())
+                    .size(12)
+                    .color(tokens.text),
+            )
+            .style(ThemeTokens::badge(badge))
+            .padding([2, 8])
+            .into()
         } else {
             // A chat marked unread by hand has no counter, only a dot.
             container(Space::new())
@@ -281,31 +314,43 @@ fn dialog_row(
         .height(ROW_HEIGHT)
         .padding(0)
         .clip(true)
-        .style(ThemeTokens::flat_button(tokens.sidebar_bg, tokens.text))
+        .style(ThemeTokens::flat_button(
+            if selected {
+                tokens.dialog_active
+            } else {
+                tokens.sidebar_bg
+            },
+            tokens.text,
+        ))
         .on_press(Message::Action(UserAction::SelectChat(chat.id)))
         .into()
 }
 
-fn preview_row(preview: &Preview, width: u32, tokens: &ThemeTokens) -> Element<'static, Message> {
+fn preview_row(
+    preview: &Preview,
+    width: u32,
+    tokens: &ThemeTokens,
+    body_color: iced::Color,
+) -> Element<'static, Message> {
     match preview {
         Preview::Sender {
             name,
             color,
             text: body,
         } => {
-            let sender_width = measure_text(&format!("{name}:"), 13)
+            let sender_width = measure_text(&format!("{name}:"), 14)
                 .min(SENDER_PREFIX_MAX_WIDTH)
                 .min(width);
             let body_width = width.saturating_sub(sender_width).saturating_sub(2);
             row![
-                text(ellipsis_width(&format!("{name}:"), sender_width, 13))
-                    .size(13)
+                text(ellipsis_width(&format!("{name}:"), sender_width, 14))
+                    .size(14)
                     .color(rgb(*color))
                     .width(iced::Length::Fixed(sender_width as f32))
                     .wrapping(Wrapping::None),
-                text(ellipsis_width(body, body_width, 13))
-                    .size(13)
-                    .color(tokens.muted)
+                text(ellipsis_width(body, body_width, 14))
+                    .size(14)
+                    .color(body_color)
                     .width(iced::Length::Fixed(body_width as f32))
                     .wrapping(Wrapping::None),
             ]
@@ -324,8 +369,8 @@ fn preview_row(preview: &Preview, width: u32, tokens: &ThemeTokens) -> Element<'
                 svg(icons::handle("file-image"))
                     .width(MEDIA_ICON_WIDTH)
                     .height(MEDIA_ICON_WIDTH),
-                text(ellipsis_width(&label, label_width, 13))
-                    .size(13)
+                text(ellipsis_width(&label, label_width, 14))
+                    .size(14)
                     .color(tokens.link)
                     .width(iced::Length::Fixed(label_width as f32))
                     .wrapping(Wrapping::None),
@@ -334,15 +379,15 @@ fn preview_row(preview: &Preview, width: u32, tokens: &ThemeTokens) -> Element<'
         }
         .spacing(4)
         .into(),
-        Preview::Draft(body) => text(ellipsis_width(&format!("Draft: {body}"), width, 13))
-            .size(13)
+        Preview::Draft(body) => text(ellipsis_width(&format!("Draft: {body}"), width, 14))
+            .size(14)
             .color(tokens.danger)
             .width(Fill)
             .wrapping(Wrapping::None)
             .into(),
-        other => text(ellipsis_width(&other.label(), width, 13))
-            .size(13)
-            .color(tokens.muted)
+        other => text(ellipsis_width(&other.label(), width, 14))
+            .size(14)
+            .color(body_color)
             .width(Fill)
             .wrapping(Wrapping::None)
             .into(),
@@ -393,7 +438,14 @@ fn archived_row(
     .height(ROW_HEIGHT)
     .padding(0)
     .clip(true)
-    .style(ThemeTokens::flat_button(tokens.sidebar_bg, tokens.text))
+    .style(ThemeTokens::flat_button(
+        if state.active_folder == 1 {
+            tokens.dialog_active
+        } else {
+            tokens.sidebar_bg
+        },
+        tokens.text,
+    ))
     .on_press(archived_action())
     .into()
 }
@@ -489,6 +541,21 @@ mod tests {
         );
         assert!(!label.contains("01.01.70"), "got {label}");
         assert!(label.contains(':'));
+    }
+
+    #[test]
+    fn dialog_row_builds_selected_unread_and_muted() {
+        // Owner 7.5.3 screenshots: the selected chat paints the accent
+        // row; unread chats paint the pill badge; muted chats grey it.
+        let tokens = ThemeTokens::default();
+        let mut selected_unread = chat(7);
+        selected_unread.unread = 12;
+        let _ = dialog_row(&selected_unread, "21:00".into(), &tokens, 320, true, true);
+        let mut muted = chat(8);
+        muted.muted = true;
+        muted.unread = 3;
+        let _ = dialog_row(&muted, "21:00".into(), &tokens, 320, true, false);
+        let _ = dialog_row(&chat(9), "21:00".into(), &tokens, 320, true, false);
     }
 
     #[test]

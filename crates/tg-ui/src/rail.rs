@@ -1,7 +1,9 @@
-//! Folder navigation rail (60 px by default).
+//! Folder navigation rail (72 px by default, tdesktop
+//! `windowFiltersWidth`).
 //!
-//! Icon plus caption, a small unread badge, an active highlight and an `Edit`
-//! button at the bottom. The rail side comes from `LayoutConfig`.
+//! Main-menu button at the top (owner 7.5.3 screenshots), then icon plus
+//! caption cells with a muted active highlight (`sideBarBgActive`), and an
+//! `Edit` button at the bottom. The rail side comes from `LayoutConfig`.
 
 use iced::widget::{button, column, container, svg, text, Column, Space};
 use iced::{Element, Fill};
@@ -17,6 +19,16 @@ use crate::theme::ThemeTokens;
 pub fn view<'a>(state: &'a State, config: &'a LayoutConfig) -> Element<'a, Message> {
     let tokens = ThemeTokens::default();
     let mut rail = Column::new().width(Fill).height(Fill).spacing(4).padding(4);
+
+    // Main menu toggle sits at the rail's top in tdesktop 7.5.3
+    // (owner night screenshots), not in the sidebar or chat header.
+    rail = rail.push(
+        button(svg(icons::handle("menu")).width(20).height(20))
+            .width(Fill)
+            .height(44)
+            .style(ThemeTokens::flat_button(tokens.rail_bg, tokens.muted))
+            .on_press(Message::ToggleDrawer),
+    );
 
     for folder in &state.folders {
         if folder.archived && !config.archive_in_rail {
@@ -38,7 +50,7 @@ pub fn view<'a>(state: &'a State, config: &'a LayoutConfig) -> Element<'a, Messa
             });
         let caption = text(caption_text)
             .size(10)
-            .color(if active { tokens.text } else { tokens.muted })
+            .color(if active { tokens.link } else { tokens.muted })
             .width(iced::Length::Fixed(caption_width as f32))
             .wrapping(iced::widget::text::Wrapping::None);
         let mut cell = column![icon, caption].spacing(2);
@@ -48,13 +60,13 @@ pub fn view<'a>(state: &'a State, config: &'a LayoutConfig) -> Element<'a, Messa
                 .color(tokens.text);
             cell = cell.push(
                 container(badge)
-                    .style(ThemeTokens::panel(tokens.unread_badge))
-                    .padding(2)
+                    .style(ThemeTokens::badge(tokens.unread_badge))
+                    .padding([1, 7])
                     .center_x(Fill),
             );
         }
         let background = if active {
-            tokens.accent
+            tokens.rail_active
         } else {
             tokens.rail_bg
         };
