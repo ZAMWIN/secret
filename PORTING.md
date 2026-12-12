@@ -55,8 +55,8 @@ work lands on the TDLib stack above, never here.
 | --- | --- | --- | --- |
 | Search | Dialog-list search (`dialogs/dialogs_search_*`) kept separate from in-chat compose search (`history/view/controls/history_view_compose_search.*`) | One merged Ctrl+F surface over TDLib `search_messages` + `search_chat_messages` with query/selection epochs | **Port fidelity unverified** — do not claim an exact port; settling this is open work (see BACKLOG.md §Unverified) |
 | Theme palette | `lib_ui/ui/colors.palette` (fallbacks) overridden by shipped `Telegram/Resources/night.tdesktop-theme` | `crates/tg-ui/src/theme.rs` `ThemeTokens::default()` | Values equal to night theme for mapped keys (pinned by unit tests); generator/check script is port-plan slice 0.1 in [DESIGN.md](docs/DESIGN.md) |
-| Bubble tail | `ui/chat/chat_style.style` `historyBubbleTail*` icons (`Resources/icons/bubble_tail.png`, tinted by bubble colour) | Radius-corner fake in `theme.rs::bubble` | **Pending port** (slice 0.4/P1): tinted asset at group-last corners |
-| Interface icons | `Telegram/Resources/icons/**` (2,807 tinted PNGs, palette-tinted at draw time) | Runeicons subset in `assets/icons/` (Apache-2.0) + hand-drawn `smile.svg` | Interim set; tinted-subset generation is slice 0.3/P3 |
+| Bubble tail | `ui/chat/chat_style.style` `historyBubbleTail*` icons (`Resources/icons/bubble_tail.png`, tinted by bubble colour) | Tinted `bubble_tail__msgin/msgout` (+flip) generated into `assets/icons-td/`, overlaid at group-last corners in `feed.rs` over the 4px radius corner | Ported slice 0.4 (asset tint pipeline slice 0.3); protruding-tip fidelity pending owner screenshot |
+| Interface icons | `Telegram/Resources/icons/**` (2,807 tinted PNGs, palette-tinted at draw time) | Runeicons subset in `assets/icons/` (Apache-2.0) + hand-drawn `smile.svg` in use; tinted tdesktop subsets generated into `assets/icons-td/` (light/muted/accent) by `tools/generate-td-icons.ps1`, loaded via `icons::td_handle` | Pipeline ported slice 0.3; screens adopt glyphs in Track 2 slices |
 
 ## Design port track (owner-directed 2026-12-13)
 

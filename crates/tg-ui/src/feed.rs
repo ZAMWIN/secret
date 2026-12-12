@@ -9,7 +9,7 @@ use chrono::{Local, Offset as _, TimeZone as _};
 use iced::widget::text::Wrapping;
 use iced::widget::{
     button, column, container, image, lazy, mouse_area, operation, rich_text, row, scrollable,
-    span, text, Column, Row, Space,
+    span, stack, text, Column, Row, Space,
 };
 use iced::{ContentFit, Element, Fill, Task};
 use tg_app::model::{AvatarTarget, ChatKind, MediaKind, Message, RasterImage, SendState};
@@ -1095,11 +1095,39 @@ fn bubble(
         .spacing(4);
         body = body.push(footer);
     }
-    let content = container(body).padding([8, 11]).style(ThemeTokens::bubble(
+    let bubble_box = container(body).padding([8, 11]).style(ThemeTokens::bubble(
         background,
         message.outgoing,
         group_last,
     ));
+    // Real tinted bubble tail (port 0.4): tdesktop draws the
+    // palette-tinted `bubble_tail` asset at the group's last corner;
+    // the 4px radius corner underneath keeps the silhouette pointed
+    // where the tail wedge overlaps the cut.
+    let content: Element<'static, UiMessage> = if group_last {
+        let tail_name = if message.outgoing {
+            "bubble_tail__msgout"
+        } else {
+            "bubble_tail_flip__msgin"
+        };
+        match crate::icons::td_handle(tail_name) {
+            Some(handle) => {
+                let tail = container(image(handle).width(6).height(10))
+                    .width(Fill)
+                    .height(Fill)
+                    .align_x(if message.outgoing {
+                        iced::alignment::Horizontal::Right
+                    } else {
+                        iced::alignment::Horizontal::Left
+                    })
+                    .align_y(iced::alignment::Vertical::Bottom);
+                stack![bubble_box, tail].into()
+            }
+            None => bubble_box.into(),
+        }
+    } else {
+        bubble_box.into()
+    };
     let bubble = container(mouse_area(content).on_press(UiMessage::OpenMenu(
         ContextTarget::Message {
             chat: message.chat_id,
