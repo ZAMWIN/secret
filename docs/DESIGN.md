@@ -9,6 +9,40 @@ Owner direction 2026-12-12: Phase B/C and ADR 0012 phase 2 (tray) are
 **skipped for now**; design rework comes next. This file is the written
 plan — no code changes until the owner says «погнали».
 
+## Owner screenshots — the exact target (2026-12-12, test/prod account)
+
+Owner's own Telegram Desktop 7.5.3 x64, Night Mode, interface scale
+125%, screenshots taken 23:03–23:06 in `Pictures\Screenshots`
+(no folder literally named «референсы» was found on disk; copies
+renamed `docs/design-refs/owner-1..5.png`, gitignored). These are
+the «точь-в-точь» target, ahead of any web reference below.
+
+| File | Screen | Exact facts taken from it |
+| --- | --- | --- |
+| `owner-5.png` | Main window, no chat open | Left filter rail 72 px logical (`windowFiltersWidth` in tdesktop `window.style`): icon+caption cells, active cell `sideBarBgActive #25303e` with blue icon/label, inactive muted; search = inset pill, radius full, bg `#202b36`-ish, muted target/new-chat icon at right inside; dialog rows: name semibold, verified badge after name, date muted right, preview muted, `✓✓` + blue `Open` pill on the bot row; empty chat area = flat `sideBarBg #0e1621` (pixel-checked: 14,22,33 on ~99% of samples) with centred pill «Select a chat to start messaging» |
+| `owner-1.png` / `owner-3.png` | Main menu drawer open | Drawer over the chat list, `mainMenuWidth 274px`: avatar + name + blue «Set Emoji Status» + chevron, account rows with grey-blue pill counters, `+ Add Account`, icon rows (My Profile … Night Mode + blue toggle), muted footer «Telegram Desktop / Version 7.5.3 x64 – About» |
+| `owner-2.png` | Settings modal | Centred card (radius ~12, shadow, bg `windowBg`), header «Settings» + search/⋮/× icons, profile block (72 px avatar, name, muted phone/@, blue QR icon), icon rows, dividers, blue «English» value, interface-scale slider (blue knob/track, «125%» blue) with blue toggle, Premium/Stars/Business/Gift rows |
+| `owner-4.png` | Proxy settings modal | Centred card, blue filled checkbox (rounded, white ✓), radio rings with blue dot for the active route, muted info block, per-row ⋮, blue «online» / muted «checking…» status lines, thin scrollbar, footer text buttons «Close» / «Add proxy» in accent blue |
+
+Owner decisions recorded 2026-12-12: **keep the left folder rail**
+(also matches 7.5.3 default, see above — the earlier «tabs on top»
+assumption is superseded); composer = pill + round accent send
+button. Wallpaper: generated doodle was picked before these
+screenshots were reviewed — the owner's night screenshots prove the
+target background is flat `#0e1621`, so the doodle slice is
+**cancelled unless the owner re-confirms it** (flat already matches).
+
+Missing reference: no open-chat screenshot yet (header, bubbles,
+composer, date pill in 7.5.3 night). Owner to drop one
+(Saved Messages opened is enough) before the feed/composer slices.
+
+Our current app for comparison (`ours-compare-2118.png`, 21:18):
+square grey search field touching edges, 60 px rail with loud solid
+accent active cell, no selected-row highlight, 13 px dialog names,
+square unread badge, no verified badge, header without avatar,
+flat square composer (attach box / grey field / colour-emoji button /
+square send), date as bare text. Each maps to a gap below.
+
 ## References (looked at 2026-12-12)
 
 | Ref | What it shows | Link |
@@ -40,19 +74,20 @@ copies, when present, live in `docs/design-refs/` and are gitignored
 
 Ordered by visual weight. Each row: tdesktop → tg-rs today → file.
 
-1. **Chat wallpaper.** tdesktop paints a subtle tiled doodle pattern
-   over `historyBg` (`#0e1621` night); tg-rs feed is flat
-   `chat_bg` → `crates/tg-ui/src/feed.rs`, shell chat container.
-   This single flat field is the largest "not Telegram" signal.
+1. **Chat wallpaper — already exact in night.** Owner's 7.5.3 night
+   screenshots: flat `#0e1621` (matches the shipped 1×1
+   `background.png`); doodle patterns belong to light/custom
+   backgrounds. tg-rs `chat_bg #0e1621` already matches — do not
+   churn. (Earlier doodle pick superseded by owner screenshots.)
 2. **Selected dialog row is not highlighted.** tdesktop active row =
    `dialogsBgActive #2b5278` full-bleed; tg-rs `dialog_row` always
    paints `sidebar_bg` (selection invisible in the list) →
    `crates/tg-ui/src/sidebar.rs:284`.
-3. **Folders are a left icon rail; tdesktop default is tabs.** Desktop
-   folders sit as text tabs under the search field (left-rail mode is
-   a settings option, icon+caption 60 px cells are our invention,
-   closer to Telegram X). Active folder tab in tdesktop = bold text +
-   underline accent, unread = small count next to the label →
+3. **Folder rail styling/width.** 7.5.3 default *is* the left rail
+   (owner chose to keep it), but ours is 60 px with a loud solid
+   accent active cell; tdesktop: 72 px (`windowFiltersWidth`),
+   active cell `sideBarBgActive #25303e`, blue icon+label, inactive
+   muted, icon 22 px + caption below →
    `crates/tg-ui/src/rail.rs`, `layout_config.rail_*`.
 4. **Bubbles have no shadow and no real tail.** tdesktop: soft shadow
    (`msgOutShadow`/`msgInShadow`), tail notch on the group's last
@@ -101,45 +136,45 @@ Ordered by visual weight. Each row: tdesktop → tg-rs today → file.
 
 ## Proposed slices (tests first, owner screenshot check after each)
 
-1. **Feed wallpaper + bubble shadow/tail** — tile a generated subtle
-   doodle pattern (drawn, not copied art; keep it a pure function of
-   size, cache the raster) under the feed; add Iced shadow to bubble
-   containers; footer colours split in/out (`#6d7f8f`/`#7da8d3`).
-   Files: `feed.rs`, `theme.rs`. Test: pattern raster size/determinism,
-   footer colour mapping. Risk: tiny-skia path — pattern must be a
-   decoded raster/iced fill, never an undecodable handle (ADR 0011
-   invariant).
-2. **Selected-row highlight + badge pill** — active row bg
-   `#2b5278`, badge pill radius, preview ticks for outgoing.
-   Files: `sidebar.rs`, `theme.rs`. Test: row builder states.
-3. **Composer pill** — rounded input surface `msgInBg`-raised on chat
-   bg, emoji inside-left (SVG smiley asset instead of the ☺︎ glyph if
-   one is vendored with provenance), attach inside-right, round send
-   button appearing only with text, mic placeholder otherwise (honest:
-   no recording in v0.1). Files: `composer.rs`.
-4. **Folder tabs on top** — replace rail-as-default with horizontal
-   tabs under search (All / Archived / folders, active = accent text +
-   underline, unread count label); keep rail config as the alternate
-   `rail_side` mode instead of deleting the layout config.
-   Files: `rail.rs` → tabs view, `shell.rs` composition,
-   `layout_config` defaults. This is the biggest structural slice —
-   needs owner screenshot approval before merge.
+1. **Rail + search pill + selected row** (owner-5 exact) — rail
+   60→72 px default, active cell `#25303e` + blue icon/label, search
+   as inset pill (radius full, `#202b36`, target icon right inside),
+   selected dialog row `dialogsBgActive #2b5278`, badge pill
+   (`dialogsUnreadHeight 19`/padding 5), dialog name 15 px.
+   Files: `rail.rs`, `sidebar.rs`, `theme.rs`, `layout_config.rs`.
+   Tests: token/builders for active vs inactive states.
+2. **Bubble shadow/tail + footer colours** — Iced shadow on bubble
+   containers, footer colours split in/out
+   (`msgInDateFg #6d7f8f` / `msgOutDateFg #7da8d3`, 13 px), date pill
+   as a centred pill (`#1b2734`, radius full). Needs the missing
+   open-chat owner screenshot first. Files: `feed.rs`, `theme.rs`.
+3. **Composer pill** — rounded input surface raised on chat bg,
+   emoji inside-left (outline smiley SVG asset instead of the ☺︎
+   glyph), attach inside-right, round accent send button only with
+   text, mic otherwise (honest placeholder, no recording in v0.1).
+   Files: `composer.rs`. Owner-confirmed.
+4. **Drawer + Settings/Proxy modal cards** (owner-1/2/4 exact) —
+   drawer 274 px restyle (account rows, icon rows, toggle, footer
+   version/About); Settings and Proxy as centred radius-12 shadow
+   cards with the observed rows (functional subset only: existing
+   settings/proxy actions, no decorative dead rows). Files:
+   `shell.rs`, `theme.rs` (card style + toggle/slider styles).
 5. **Header block + right profile panel** — avatar + semibold name +
    coloured status, click opens right-docked profile column.
    Files: `shell.rs`, `feed.rs` width interplay (chat shrinks).
-6. **Drawer restyle** — cover header, icon rows, menu shadow.
-   Files: `shell.rs`.
+   Needs the open-chat owner screenshot first.
 
 Explicitly **not** in this rework (owner said skip phases): tray/ADR
 0012 phase 2, animated stickers, voice/video surfaces, stories/topics
 bars, light theme, theme editor. Those return after parity.
 
-## Open decisions for the owner
+## Decisions
 
-- Folder tabs on top (tdesktop default) vs keeping our left rail —
-  slice 4 assumes tabs; rail stays available as a layout option.
-- Wallpaper: generate a neutral doodle tile in-code, or ship a plain
-  very-dark subtle gradient? (Generated tile recommended; copying
-  tdesktop art needs provenance care per PORTING.md.)
-- Composer send button: round accent circle (tdesktop) vs flat icon
-  (current) — slice 3 assumes round accent.
+- Folders: **keep left rail** (owner, 2026-12-12) — also the 7.5.3
+  default in the owner's screenshots.
+- Composer: **pill + round accent send** (owner, 2026-12-12).
+- Wallpaper: **flat `#0e1621`** per owner's night screenshots
+  (doodle pick superseded; revisit only for a future light theme).
+
+Open: owner to supply one open-chat screenshot (header + bubbles +
+composer) before slices 2/3/5 are finalised «точь-в-точь».
