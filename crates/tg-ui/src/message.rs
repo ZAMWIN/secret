@@ -135,6 +135,8 @@ pub enum Message {
     CloseMenu,
     /// Hide the right-docked profile panel.
     CloseProfile,
+    /// Dismiss the pinned-message bar for this session (no unpin).
+    DismissPinnedBar,
     /// Toggle the in-chat search panel.
     ToggleSearch,
     /// Scroll the feed to the newest message.

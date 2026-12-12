@@ -78,6 +78,16 @@ pub enum UserAction {
         chat: ChatId,
         pin: bool,
     },
+    /// Pin a message inside its chat (pinned-message bar).
+    PinMessage {
+        chat: ChatId,
+        id: MsgId,
+    },
+    /// Remove a message pin from its chat.
+    UnpinMessage {
+        chat: ChatId,
+        id: MsgId,
+    },
     /// Advance the server read cursor to the newest loaded message.
     MarkRead {
         chat: ChatId,

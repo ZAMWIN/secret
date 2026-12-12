@@ -361,6 +361,16 @@ impl<C: TgClient> Worker<C> {
                     }
                 }
             }
+            UserAction::PinMessage { chat, id } => {
+                if self.client.pin_message(chat, id).await.is_ok() {
+                    self.refresh_pinned(chat).await;
+                }
+            }
+            UserAction::UnpinMessage { chat, id } => {
+                if self.client.unpin_message(chat, id).await.is_ok() {
+                    self.refresh_pinned(chat).await;
+                }
+            }
             UserAction::SetMuted { chat, muted } => match self.client.mute(chat, muted).await {
                 Ok(()) => {
                     if let Some(mut found) = self.state.chats.iter().find(|c| c.id == chat).cloned()
@@ -630,6 +640,16 @@ impl<C: TgClient> Worker<C> {
         self.select_chat_with_timing(id, None).await;
     }
 
+    /// Refetch the chat's pinned message into State (pin/unpin follow-up).
+    async fn refresh_pinned(&mut self, chat_id: i64) {
+        if let Ok(pinned) = self.client.pinned_message(chat_id).await {
+            self.apply(Delta::PinnedMessage {
+                chat_id,
+                message: pinned,
+            });
+        }
+    }
+
     async fn select_chat_with_timing(
         &mut self,
         id: i64,
@@ -637,6 +657,10 @@ impl<C: TgClient> Worker<C> {
     ) {
         self.apply(Delta::Selected(Some(id)));
         self.apply(Delta::Profile(None));
+        self.apply(Delta::PinnedMessage {
+            chat_id: id,
+            message: None,
+        });
         self.apply(Delta::Typing(None));
         self.apply(Delta::Reply(None));
         self.apply(Delta::Editing(None));
@@ -658,6 +682,7 @@ impl<C: TgClient> Worker<C> {
                     messages,
                     prepend: false,
                 });
+                self.refresh_pinned(id).await;
                 self.request_media(
                     id,
                     self.state

@@ -109,6 +109,36 @@ pub trait TgClient: Send + Sync + 'static {
     fn me(&self) -> impl Future<Output = anyhow::Result<Option<Me>>> + Send {
         std::future::ready(Ok(None))
     }
+    /// The chat's pinned message, if any (default: none — frozen path).
+    fn pinned_message(
+        &self,
+        chat_id: ChatId,
+    ) -> impl Future<Output = anyhow::Result<Option<Message>>> + Send {
+        let _ = chat_id;
+        std::future::ready(Ok(None))
+    }
+    /// Pin a message inside its chat (default: unsupported).
+    fn pin_message(
+        &self,
+        chat_id: ChatId,
+        id: MsgId,
+    ) -> impl Future<Output = anyhow::Result<()>> + Send {
+        let _ = (chat_id, id);
+        std::future::ready(Err(anyhow::anyhow!(
+            "pinning is not supported on this backend"
+        )))
+    }
+    /// Remove a message pin (default: unsupported).
+    fn unpin_message(
+        &self,
+        chat_id: ChatId,
+        id: MsgId,
+    ) -> impl Future<Output = anyhow::Result<()>> + Send {
+        let _ = (chat_id, id);
+        std::future::ready(Err(anyhow::anyhow!(
+            "unpinning is not supported on this backend"
+        )))
+    }
     fn history(
         &self,
         chat_id: ChatId,

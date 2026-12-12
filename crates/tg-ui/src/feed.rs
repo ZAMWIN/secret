@@ -45,6 +45,8 @@ struct FeedOptions {
     pending_delete: Option<(i64, i64)>,
     show_views: bool,
     show_sender_avatars: bool,
+    /// Pinned message id for the open chat (menu shows Unpin).
+    pinned_id: Option<i64>,
 }
 
 struct BubbleOptions<'a> {
@@ -498,6 +500,11 @@ pub fn view(
                     pending_delete,
                     show_views: state.settings.show_views,
                     show_sender_avatars: state.settings.show_sender_avatars,
+                    pinned_id: state
+                        .pinned_message
+                        .as_ref()
+                        .filter(|_| state.pinned_chat == state.selected)
+                        .map(|pinned| pinned.id),
                 },
             )
         },
@@ -547,6 +554,7 @@ fn build_rows(messages: &[Message], options: FeedOptions) -> Element<'static, Ui
         pending_delete,
         show_views,
         show_sender_avatars,
+        pinned_id,
     } = options;
     let tokens = ThemeTokens::default();
     let times: Vec<_> = messages
@@ -653,6 +661,7 @@ fn build_rows(messages: &[Message], options: FeedOptions) -> Element<'static, Ui
                         &tokens,
                         pending_delete == Some((message.chat_id, message.id)),
                         FEED_AVATAR_GUTTER,
+                        pinned_id == Some(message.id),
                     )
                 ]
                 .width(Fill)

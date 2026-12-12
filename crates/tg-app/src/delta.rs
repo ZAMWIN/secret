@@ -191,6 +191,11 @@ pub enum Delta {
     Profile(Option<Profile>),
     /// The signed-in account (bootstrap `getMe` on the TDLib path).
     Me(Me),
+    /// Pinned message for a chat refreshed (`None` = no pin).
+    PinnedMessage {
+        chat_id: ChatId,
+        message: Option<Message>,
+    },
     Settings(Settings),
     Status(Status),
     Loading(bool),

@@ -603,6 +603,46 @@ impl TgClient for TdTg {
         )))
     }
 
+    async fn pinned_message(&self, chat_id: ChatId) -> Result<Option<Message>> {
+        match td_core::call(tdlib_rs::functions::get_chat_pinned_message(
+            chat_id,
+            self.client.id(),
+        ))
+        .await
+        {
+            Ok(tdlib_rs::enums::Message::Message(message)) => Ok(Some(map_message(&message))),
+            // TDLib answers a plain 400 when the chat has no pin.
+            Err(error)
+                if error
+                    .downcast_ref::<td_core::TdError>()
+                    .is_some_and(|td| td.code == 400) =>
+            {
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    async fn pin_message(&self, chat_id: ChatId, id: MsgId) -> Result<()> {
+        td_core::call(tdlib_rs::functions::pin_chat_message(
+            chat_id,
+            id,
+            false,
+            false,
+            self.client.id(),
+        ))
+        .await
+    }
+
+    async fn unpin_message(&self, chat_id: ChatId, id: MsgId) -> Result<()> {
+        td_core::call(tdlib_rs::functions::unpin_chat_message(
+            chat_id,
+            id,
+            self.client.id(),
+        ))
+        .await
+    }
+
     async fn folders(&self) -> Result<Vec<Folder>> {
         let infos = self
             .bridge

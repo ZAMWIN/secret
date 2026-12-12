@@ -78,6 +78,8 @@ call.
 | `add_message_reaction` / `remove_message_reaction` | Reaction toggle (emoji/custom type from the app model). |
 | `get_message_available_reactions` | RX-4 picker precheck via `td_core::call`: top/recent/popular lists mapped to emoji glyphs (premium-needed and non-emoji kinds skipped, deduped). |
 | `toggle_chat_is_pinned` | Pin/unpin in the chat list. |
+| `get_chat_pinned_message` | Current pinned message of a chat, fetched on select and after pin/unpin (400 = no pin → `None`); worker applies `Delta::PinnedMessage`. |
+| `pin_chat_message` / `unpin_chat_message` | Pin/unpin a message inside its chat (message-menu actions); no live update exists in the pinned schema, so the adapter refetches after its own change. |
 | `add_chat_to_list` | Archive/unarchive (`ChatList::Archive` / main). |
 
 ## Files and cache

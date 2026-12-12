@@ -20,6 +20,7 @@ pub(crate) fn view(
     tokens: &ThemeTokens,
     confirm_delete: bool,
     incoming_gutter: f32,
+    pinned: bool,
 ) -> Element<'static, UiMessage> {
     let panel_style = ThemeTokens::panel(tokens.header_bg);
     let menu: Element<'static, UiMessage> = if confirm_delete {
@@ -102,6 +103,21 @@ pub(crate) fn view(
                     tokens,
                 ));
             }
+            actions.push(action_button(
+                if pinned { "Unpin" } else { "Pin" },
+                UiMessage::Action(if pinned {
+                    tg_app::UserAction::UnpinMessage {
+                        chat: message.chat_id,
+                        id: message.id,
+                    }
+                } else {
+                    tg_app::UserAction::PinMessage {
+                        chat: message.chat_id,
+                        id: message.id,
+                    }
+                }),
+                tokens,
+            ));
             actions.push(action_button(
                 "Delete",
                 UiMessage::ConfirmDelete {

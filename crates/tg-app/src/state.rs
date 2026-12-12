@@ -74,6 +74,9 @@ pub struct State {
     pub profile: Option<Profile>,
     /// Signed-in account from bootstrap `getMe` (None on grammers).
     pub me: Option<Me>,
+    /// Currently pinned message of the selected chat (bar + menu state).
+    pub pinned_message: Option<Message>,
+    pub pinned_chat: Option<ChatId>,
     pub settings: Settings,
     pub status: Status,
     pub loading: bool,
@@ -113,6 +116,8 @@ impl Default for State {
             unread_total: 0,
             profile: None,
             me: None,
+            pinned_message: None,
+            pinned_chat: None,
             loading: false,
             emoji_open: false,
             history_cap: HISTORY_CAP,
@@ -396,6 +401,10 @@ impl State {
             }
             Delta::Profile(profile) => self.profile = profile,
             Delta::Me(me) => self.me = Some(me),
+            Delta::PinnedMessage { chat_id, message } => {
+                self.pinned_chat = Some(chat_id);
+                self.pinned_message = message;
+            }
             Delta::Settings(settings) => self.settings = settings,
             Delta::Status(status) => self.status = status,
             Delta::Loading(loading) => self.loading = loading,

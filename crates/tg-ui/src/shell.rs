@@ -92,6 +92,8 @@ pub struct App {
     about_open: bool,
     /// Right-docked profile panel visibility (data in State.profile).
     profile_open: bool,
+    /// Pinned bar dismissed for `(chat, message)` until the pin changes.
+    pinned_bar_dismissed: Option<(i64, i64)>,
     /// Measured tdlib db/files sizes shown in About (bytes).
     about_db_bytes: Option<u64>,
     about_files_bytes: Option<u64>,
@@ -214,6 +216,7 @@ impl Default for App {
             text_selection: None,
             about_open: false,
             profile_open: false,
+            pinned_bar_dismissed: None,
             about_db_bytes: None,
             about_files_bytes: None,
             backend: if mode == Mode::Mock {
@@ -341,6 +344,9 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::Delta(delta) => {
+            if matches!(delta, Delta::PinnedMessage { .. }) {
+                app.pinned_bar_dismissed = None;
+            }
             let selected = app.state.selected;
             let scroll_target = match &delta {
                 Delta::ScrollTo {
@@ -829,6 +835,13 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
         }
         Message::CloseProfile => {
             app.profile_open = false;
+            Task::none()
+        }
+        Message::DismissPinnedBar => {
+            if let (Some(chat), Some(message)) = (app.state.pinned_chat, &app.state.pinned_message)
+            {
+                app.pinned_bar_dismissed = Some((chat, message.id));
+            }
             Task::none()
         }
         Message::OpenPhoto { chat, id } => {
@@ -1509,6 +1522,9 @@ pub fn view(app: &App) -> Element<'_, Message> {
     }
     if let Some(forwarding) = &app.forwarding {
         chat = chat.push(forward_banner(forwarding, &tokens));
+    }
+    if let Some(bar) = pinned_bar(app, &tokens) {
+        chat = chat.push(bar);
     }
     // Drawer/settings/about/menus overlay the feed instead of pushing it
     // down the column (owner test-DC screenshots: stacked panels left a
@@ -2269,6 +2285,76 @@ fn drawer_panel<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message> 
             ..container::Style::default()
         })
         .into()
+}
+
+/// Whether the pinned bar shows for the current selection.
+fn pinned_bar_visible(
+    selected: Option<i64>,
+    pinned_chat: Option<i64>,
+    pinned_id: Option<i64>,
+    dismissed: Option<(i64, i64)>,
+) -> bool {
+    match (selected, pinned_chat, pinned_id) {
+        (Some(selected), Some(chat), Some(id)) => selected == chat && dismissed != Some((chat, id)),
+        _ => false,
+    }
+}
+
+/// Pinned-message strip under the header (tdesktop `historyPinnedBg`
+/// bar): pin glyph, grey «Pinned Message» caption, message snippet;
+/// click jumps to the message, × dismisses for the session.
+fn pinned_bar<'a>(app: &'a App, tokens: &ThemeTokens) -> Option<Element<'a, Message>> {
+    let pinned = app.state.pinned_message.as_ref()?;
+    let chat = app.state.pinned_chat?;
+    if !pinned_bar_visible(
+        app.state.selected,
+        Some(chat),
+        Some(pinned.id),
+        app.pinned_bar_dismissed,
+    ) {
+        return None;
+    }
+    let snippet = if pinned.text.is_empty() {
+        "Message".to_owned()
+    } else {
+        crate::sidebar::ellipsis(&pinned.text, 90)
+    };
+    let glyph: Element<'a, Message> = crate::icons::td_icon("menu_pin__muted", 18)
+        .map(|img| img.into())
+        .unwrap_or_else(|| crate::icons::icon("map-pin", 18).into());
+    let jump = button(
+        row![
+            glyph,
+            column![
+                text("Pinned Message").size(12).color(tokens.link),
+                text(snippet).size(13).color(tokens.text),
+            ]
+            .spacing(0),
+        ]
+        .spacing(10)
+        .align_y(iced::alignment::Vertical::Center),
+    )
+    .width(Fill)
+    .padding([6, 12])
+    .on_press(Message::OpenSearchHit {
+        chat,
+        id: Some(pinned.id),
+    })
+    .style(Tokens::flat_button(tokens.date_pill_bg, tokens.text));
+    Some(
+        container(
+            row![
+                jump,
+                button(text("✕").size(13).color(tokens.muted))
+                    .on_press(Message::DismissPinnedBar)
+                    .style(Tokens::flat_button(tokens.date_pill_bg, tokens.muted)),
+            ]
+            .width(Fill),
+        )
+        .width(Fill)
+        .style(Tokens::panel(tokens.date_pill_bg))
+        .into(),
+    )
 }
 
 /// Right-docked profile column (tdesktop third column): peer data
@@ -3535,6 +3621,16 @@ mod tests {
         assert!(app.about_open);
         assert!(app.menu.is_none(), "about opening closes the chat menu");
         assert!(!app.settings_open);
+    }
+
+    #[test]
+    fn pinned_bar_visibility_follows_selection_and_dismissal() {
+        assert!(pinned_bar_visible(Some(1), Some(1), Some(9), None));
+        assert!(!pinned_bar_visible(Some(2), Some(1), Some(9), None));
+        assert!(!pinned_bar_visible(Some(1), Some(1), Some(9), Some((1, 9))));
+        assert!(pinned_bar_visible(Some(1), Some(1), Some(9), Some((1, 8))));
+        assert!(!pinned_bar_visible(None, Some(1), Some(9), None));
+        assert!(!pinned_bar_visible(Some(1), None, None, None));
     }
 
     #[test]
