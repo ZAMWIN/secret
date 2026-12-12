@@ -47,11 +47,16 @@ pub fn view<'a>(state: &'a State, min_height: u16, tab: EmojiTab) -> Element<'a,
     let height = composer_height(&state.draft, min_height);
     let submit = send_action(state).map(Message::Action);
     let enter_submit = submit_action(state).map(Message::Action);
-    let input = text_input("Message", &state.draft)
+    let input = text_input("Write a message...", &state.draft)
         .on_input(Message::ComposerInput)
         .on_submit_maybe(enter_submit)
-        .padding(10)
-        .width(iced::Fill);
+        .padding([6, 4])
+        .width(iced::Fill)
+        .style(ThemeTokens::ghost_input(
+            tokens.muted,
+            tokens.text,
+            tokens.accent,
+        ));
 
     let mut top = Column::new().width(Length::Fill);
     if let Some(id) = state.reply_to {
@@ -86,28 +91,61 @@ pub fn view<'a>(state: &'a State, min_height: u16, tab: EmojiTab) -> Element<'a,
         top = top.push(emoji_panel(state, &tokens, tab));
     }
 
+    // Flat bottom bar (owner night screenshot): ghost attach at the
+    // left edge of the bar, transparent field, ghost emoji, and the
+    // mic/send slot — round accent send only when there is text to
+    // send, ghost mic otherwise (voice recording is Phase B).
+    let send_slot: Element<'_, Message> = if submit.is_some() {
+        button(svg(icons::handle("send")).width(18).height(18))
+            .width(38)
+            .height(38)
+            .padding(0)
+            .on_press_maybe(submit)
+            .style(ThemeTokens::round_button(tokens.accent, tokens.text))
+            .into()
+    } else {
+        button(svg(icons::handle("mic")).width(22).height(22))
+            .width(38)
+            .height(38)
+            .padding(0)
+            .style(ThemeTokens::flat_button(tokens.header_bg, tokens.muted))
+            .into()
+    };
     let controls = row![
-        button(svg(icons::handle("paperclip")).width(20).height(20))
+        button(svg(icons::handle("paperclip")).width(22).height(22))
+            .width(38)
+            .height(38)
+            .padding(0)
             .on_press(Message::PickFile)
             .style(ThemeTokens::flat_button(tokens.header_bg, tokens.muted)),
         input,
         // U+FE0E forces text presentation: Windows would otherwise
         // render the color emoji glyph via the color-font fallback.
-        button(text("☺\u{FE0E}").size(20).color(tokens.text))
+        button(text("☺\u{FE0E}").size(22).color(tokens.muted))
+            .width(38)
+            .height(38)
+            .padding(0)
             .on_press(Message::Action(UserAction::ToggleEmoji))
-            .style(ThemeTokens::flat_button(tokens.header_bg, tokens.text)),
-        button(svg(icons::handle("send")).width(20).height(20))
-            .on_press_maybe(submit)
-            .style(ThemeTokens::flat_button(tokens.accent, tokens.text)),
+            .style(ThemeTokens::flat_button(tokens.header_bg, tokens.muted)),
+        send_slot,
     ]
     .width(Length::Fill)
-    .spacing(6)
-    .padding(6);
+    .spacing(2)
+    .padding([4, 8]);
 
     top.push(
         container(controls)
             .width(Length::Fill)
-            .height(Length::Fixed(height as f32)),
+            .height(Length::Fixed(height as f32))
+            .style(move |_theme| container::Style {
+                background: Some(tokens.header_bg.into()),
+                border: iced::Border {
+                    width: 1.0,
+                    color: tokens.divider,
+                    ..iced::Border::default()
+                },
+                ..container::Style::default()
+            }),
     )
     .into()
 }
@@ -292,6 +330,19 @@ mod tests {
     }
 
     #[test]
+    fn composer_builds_mic_slot_empty_and_send_slot_with_text() {
+        // Owner night screenshot: ghost mic when empty, round accent
+        // send when there is text (send_action gates on the draft).
+        let mut state = State::new();
+        state.selected = Some(10);
+        let _ = view(&state, 52, EmojiTab::Emoji);
+        assert!(send_action(&state).is_none());
+        state.draft = "hello".into();
+        let _ = view(&state, 52, EmojiTab::Emoji);
+        assert!(send_action(&state).is_some());
+    }
+
+    #[test]
     fn composer_builds_with_stickers_in_the_open_panel() {
         let mut state = State::new();
         state.selected = Some(10);
@@ -324,6 +375,7 @@ mod tests {
     fn semantic_icons_are_vendored() {
         for name in [
             "send",
+            "mic",
             "paperclip",
             "search",
             "map-pin",

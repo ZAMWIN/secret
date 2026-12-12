@@ -120,6 +120,39 @@ impl ThemeTokens {
         }
     }
 
+    /// Composer field on the flat bottom bar: transparent fill, no
+    /// border, placeholder muted, typed text full strength.
+    pub fn ghost_input(
+        placeholder: Color,
+        value: Color,
+        selection: Color,
+    ) -> impl Fn(&Theme, text_input::Status) -> text_input::Style {
+        move |_theme, _status| text_input::Style {
+            background: Color::TRANSPARENT.into(),
+            border: iced::Border::default(),
+            icon: placeholder,
+            placeholder,
+            value,
+            selection,
+        }
+    }
+
+    /// Round accent button (composer send): fully rounded ends.
+    pub fn round_button(
+        background: Color,
+        foreground: Color,
+    ) -> impl Fn(&Theme, button::Status) -> button::Style {
+        move |_theme, _status| button::Style {
+            background: Some(background.into()),
+            text_color: foreground,
+            border: iced::Border {
+                radius: 999.0.into(),
+                ..iced::Border::default()
+            },
+            ..button::Style::default()
+        }
+    }
+
     /// Circular avatar background for fixed-size containers.
     pub fn avatar(background: Color) -> impl Fn(&Theme) -> container::Style {
         move |_theme| container::Style {
