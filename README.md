@@ -17,7 +17,9 @@ Desktop; the interface converges toward its familiar behavior. Keyboard-first.
 
 See [FEATURES.md](docs/FEATURES.md) for Auto / Manual-pending verification,
 [MVP.md](docs/MVP.md) for release gates, [ROADMAP.md](docs/ROADMAP.md) for
-phases and the v0.1 finish list, and [ARCHITECTURE.md](docs/ARCHITECTURE.md).
+phases and the v0.1 finish list, [ARCHITECTURE.md](docs/ARCHITECTURE.md),
+and [DESIGN.md](docs/DESIGN.md) for visual-parity references and gaps
+(owner-directed design rework, 2026-12-12; phases/tray skipped until parity).
 
 ## Setup
 

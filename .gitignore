@@ -21,6 +21,9 @@ docs/history/days/
 docs/history/months/
 docs/history/years/
 docs/COMMITS.md
+# Downloaded design reference screenshots (see docs/DESIGN.md); links are the record.
+docs/design-refs/*
+!docs/design-refs/README.md
 # Local Obsidian workspace state, not project data.
 .obsidian/workspace.json
 .obsidian/appearance.json
