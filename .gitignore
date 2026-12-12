@@ -1,6 +1,8 @@
 /target
 target/
 /dist/
+# Local CodeGraph agent index (trial tooling, never committed).
+.codegraph/
 .env
 .env.*
 !.env.example

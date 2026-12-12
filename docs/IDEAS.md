@@ -45,6 +45,7 @@ owner; costs are judgement, **Unverified**.
 | TUI frontend | ratatui + crossterm over the same `tg-app` seam (`Worker`/`State`/`Delta`); media via kitty/sixel where supported | Only after the GUI proves the seam; no protocol duplication (reuse `TgClient`) | proposed (agent), deferred until seam proven |
 | WASM plugin tiers | UI → events → actions tiers; import section as the capability declaration (what the host grants is declared, not inferred) | **Deferred** per owner direction; capability model must be designed before any loader | deferred (owner direction) |
 | Linux / Flatpak (stretch) | Package a vendored `libtdjson.so` with the same SHA-256 pin discipline as Windows | Phase C; not promised for v0.1 (see MANUAL_TESTS device matrix) | proposed (agent), stretch |
+| CodeGraph trial (agent tooling) | Pre-indexed code graph MCP server for OpenCode (`github.com/colbymchenry/codegraph`, MIT, Rust kernel, local SQLite, auto-sync): callers/callees + blast radius in 1–3 calls instead of grep/read crawls. Trial discipline: install via npm (not `irm\|iex`), wire MCP with `--no-telemetry`, `codegraph init` with `vendor/` excluded, `.codegraph/` gitignored; measure on one architecture question vs grep; drop it (`codegraph uninstall`) if context footprint outweighs the win. Owner decision before any install (global binary + OpenCode config change) | proposed (agent), awaiting owner |
 
 ## Do not implement
 
