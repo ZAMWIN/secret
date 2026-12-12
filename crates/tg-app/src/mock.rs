@@ -471,6 +471,15 @@ impl TgClient for MockTg {
         Ok(data.chats.clone())
     }
 
+    async fn me(&self) -> anyhow::Result<Option<crate::delta::Me>> {
+        Ok(Some(crate::delta::Me {
+            name: "Mock Me".into(),
+            username: "mockme".into(),
+            phone: "+10000000000".into(),
+            initials: "MM".into(),
+        }))
+    }
+
     async fn folders(&self) -> anyhow::Result<Vec<Folder>> {
         Ok(vec![
             Folder {

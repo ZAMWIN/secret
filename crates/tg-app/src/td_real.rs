@@ -13,7 +13,7 @@ use tdlib_rs::enums::{ChatList, ChatType, MessageContent, MessageSender};
 use tdlib_rs::types::{Chat as TdChat, File as TdFile, Message as TdMessage};
 
 use crate::client::{Acknowledgement, LiveEvent, TgClient};
-use crate::delta::{LoginStep, Profile};
+use crate::delta::{LoginStep, Me, Profile};
 use crate::model::{
     initials, sender_color, AvatarTarget, Chat, ChatId, ChatKind, DeleteScope, Folder, MediaKind,
     Message, MsgId, Preview, RasterImage, Reaction, SearchHit, SendState,
@@ -572,6 +572,23 @@ impl TgClient for TdTg {
             }
         }
         Ok(result)
+    }
+
+    async fn me(&self) -> Result<Option<Me>> {
+        let tdlib_rs::enums::User::User(user) =
+            td_core::call(tdlib_rs::functions::get_me(self.client.id())).await?;
+        let username = user
+            .usernames
+            .as_ref()
+            .and_then(|names| names.active_usernames.first())
+            .cloned()
+            .unwrap_or_default();
+        Ok(Some(map_me_fields(
+            &user.first_name,
+            &user.last_name,
+            &username,
+            &user.phone_number,
+        )))
     }
 
     async fn folders(&self) -> Result<Vec<Folder>> {
@@ -1323,6 +1340,17 @@ fn outgoing_text(markup: String) -> tdlib_rs::types::FormattedText {
     tdlib_rs::types::FormattedText { text, entities }
 }
 
+/// Pure `getMe` field mapping for the own-profile snapshot.
+fn map_me_fields(first_name: &str, last_name: &str, username: &str, phone: &str) -> Me {
+    let name = format!("{first_name} {last_name}").trim().to_owned();
+    Me {
+        initials: initials(&name),
+        name,
+        username: username.to_owned(),
+        phone: phone.to_owned(),
+    }
+}
+
 /// Append ids not already present, preserving first-seen order.
 fn extend_unique(ids: &mut Vec<i64>, more: Vec<i64>) {
     let mut seen: std::collections::HashSet<i64> = ids.iter().copied().collect();
@@ -1863,7 +1891,19 @@ mod tests {
         ChatTypeBasicGroup, ChatTypePrivate, ChatTypeSecret, ChatTypeSupergroup,
     };
 
-    use super::{chat_kind, content_text, extend_unique, preview_of};
+    use super::{chat_kind, content_text, extend_unique, map_me_fields, preview_of};
+
+    #[test]
+    fn me_fields_map_to_own_profile_snapshot() {
+        let me = map_me_fields("Ada", "Lovelace", "ada", "+1000");
+        assert_eq!(me.name, "Ada Lovelace");
+        assert_eq!(me.initials, "AL");
+        assert_eq!(me.username, "ada");
+        assert_eq!(me.phone, "+1000");
+        let blank = map_me_fields("", "", "", "");
+        assert!(blank.name.is_empty());
+        assert!(blank.initials.is_empty());
+    }
     use crate::model::{ChatKind, MediaKind, Preview};
 
     #[test]

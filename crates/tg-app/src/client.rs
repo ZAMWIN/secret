@@ -8,7 +8,7 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use crate::delta::{LoginStep, Profile};
+use crate::delta::{LoginStep, Me, Profile};
 use crate::model::{
     AvatarTarget, Chat, ChatId, DeleteScope, Folder, Message, MsgId, RasterImage, Reaction,
     SearchHit, StickerRef,
@@ -103,6 +103,12 @@ pub enum LiveEvent {
 pub trait TgClient: Send + Sync + 'static {
     fn chats(&self) -> impl Future<Output = anyhow::Result<Vec<Chat>>> + Send;
     fn folders(&self) -> impl Future<Output = anyhow::Result<Vec<Folder>>> + Send;
+    /// Signed-in account for the drawer cover / Settings root.
+    /// Default `None`: the frozen grammers path has no own-profile
+    /// fetch and stays untouched (port plan 0.2).
+    fn me(&self) -> impl Future<Output = anyhow::Result<Option<Me>>> + Send {
+        std::future::ready(Ok(None))
+    }
     fn history(
         &self,
         chat_id: ChatId,

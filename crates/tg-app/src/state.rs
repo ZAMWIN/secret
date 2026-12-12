@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::Arc;
 
-use crate::delta::{Delta, LoginStep, Profile, Settings, Status};
+use crate::delta::{Delta, LoginStep, Me, Profile, Settings, Status};
 use crate::model::{
     AvatarTarget, Chat, ChatId, DeleteScope, Folder, Message, MsgId, RasterImage, SearchHit,
     SendState, StickerRef,
@@ -72,6 +72,8 @@ pub struct State {
     pub unread_total: u32,
     pub login: LoginStep,
     pub profile: Option<Profile>,
+    /// Signed-in account from bootstrap `getMe` (None on grammers).
+    pub me: Option<Me>,
     pub settings: Settings,
     pub status: Status,
     pub loading: bool,
@@ -110,6 +112,7 @@ impl Default for State {
             presence: None,
             unread_total: 0,
             profile: None,
+            me: None,
             loading: false,
             emoji_open: false,
             history_cap: HISTORY_CAP,
@@ -392,6 +395,7 @@ impl State {
                 self.settings = settings;
             }
             Delta::Profile(profile) => self.profile = profile,
+            Delta::Me(me) => self.me = Some(me),
             Delta::Settings(settings) => self.settings = settings,
             Delta::Status(status) => self.status = status,
             Delta::Loading(loading) => self.loading = loading,

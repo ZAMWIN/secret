@@ -28,6 +28,17 @@ pub enum LoginStep {
     Failed(String),
 }
 
+/// The signed-in account itself (`getMe`), for the drawer cover and
+/// the Settings root profile block (port plan 0.2). Photo raster is
+/// not fetched yet; initials stand in until the avatar slice.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Me {
+    pub name: String,
+    pub username: String,
+    pub phone: String,
+    pub initials: String,
+}
+
 /// Optional peer profile panel.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Profile {
@@ -178,6 +189,8 @@ pub enum Delta {
     /// The authenticated account signed out and its in-memory data is invalid.
     SignedOut,
     Profile(Option<Profile>),
+    /// The signed-in account (bootstrap `getMe` on the TDLib path).
+    Me(Me),
     Settings(Settings),
     Status(Status),
     Loading(bool),

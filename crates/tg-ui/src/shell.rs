@@ -2171,6 +2171,37 @@ fn drawer_panel<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message> 
         .into()
     }
     let mut panel = column![].spacing(2).padding([10, 0]).width(274);
+    // Own-profile cover block (port plan 0.2 data, 2.1 polish): the
+    // signed-in account from bootstrap `getMe`, initials until the
+    // own-avatar raster slice lands.
+    if let Some(me) = &app.state.me {
+        let subtitle = if me.username.is_empty() {
+            me.phone.clone()
+        } else {
+            format!("@{}", me.username)
+        };
+        panel = panel.push(
+            row![
+                container(text(me.initials.clone()).size(18).color(tokens.text))
+                    .center(44)
+                    .style(Tokens::avatar(tokens.accent)),
+                column![
+                    text(me.name.clone())
+                        .font(iced::Font {
+                            weight: iced::font::Weight::Semibold,
+                            ..iced::Font::default()
+                        })
+                        .size(15)
+                        .color(tokens.text),
+                    text(subtitle).size(12).color(tokens.muted),
+                ]
+                .spacing(1),
+            ]
+            .spacing(12)
+            .padding([6, 16])
+            .align_y(iced::alignment::Vertical::Center),
+        );
+    }
     if let Some(saved) = app
         .state
         .chats

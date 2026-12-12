@@ -59,6 +59,7 @@ call.
 | `get_chat` | Chat snapshot (title, type, photo, unread); also sender-name resolution in `td_live`. |
 | `get_user` / `get_user_full_info` | User row + profile bio for private chats. |
 | `get_chat_folder` | One custom folder's title/rules. |
+| `get_me` | Signed-in account snapshot (name/username/phone) at bootstrap → `Delta::Me` for the drawer cover and Settings root (port plan 0.2); frozen grammers path returns `None` via the trait default. |
 | `get_chat_history` | One history page (from-message + limit). |
 | `search_messages` | Global message search. |
 | `search_chat_messages` | In-chat message search. |

@@ -581,6 +581,9 @@ impl<C: TgClient> Worker<C> {
         if let Ok(folders) = self.client.folders().await {
             self.apply(Delta::Folders(folders));
         }
+        if let Ok(Some(me)) = self.client.me().await {
+            self.apply(Delta::Me(me));
+        }
         if let Ok(stickers) = self.client.stickers().await {
             self.apply(Delta::Stickers(stickers));
         }
@@ -2595,6 +2598,11 @@ mod tests {
             "first run is ~60s after bootstrap"
         );
         assert!(worker.storage_task.is_some(), "timer armed for later");
+        assert_eq!(
+            worker.state.me.as_ref().map(|me| me.username.as_str()),
+            Some("mockme"),
+            "bootstrap fetches the own profile via me()"
+        );
     }
 
     #[tokio::test]
