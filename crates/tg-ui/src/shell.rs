@@ -791,6 +791,12 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
         Message::KeyEvent(event) => key_event(app, event),
         Message::OpenMenu(target) => {
             app.pending_delete = None;
+            // Panels are mutually exclusive: opening a menu closes the
+            // drawer/settings/about stack instead of painting over it.
+            app.drawer_open = false;
+            app.settings_open = false;
+            app.about_open = false;
+            app.emoji_close();
             app.menu = Some(target);
             Task::none()
         }
@@ -870,6 +876,12 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
         }
         Message::ToggleDrawer => {
             app.drawer_open = !app.drawer_open;
+            if app.drawer_open {
+                app.settings_open = false;
+                app.about_open = false;
+                app.menu = None;
+                app.emoji_close();
+            }
             Task::none()
         }
         Message::DrawerAction(action) => {
@@ -880,6 +892,9 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
         Message::OpenReactionPicker { chat, id } => {
             app.reaction_picker = Some((chat, id));
             app.menu = None;
+            app.drawer_open = false;
+            app.settings_open = false;
+            app.about_open = false;
             send(app, UserAction::RequestAvailableReactions { chat, id });
             Task::none()
         }
@@ -890,6 +905,9 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
         Message::OpenTextSelection { chat, id, text } => {
             app.text_selection = Some((chat, id, TextContent::with_text(&text)));
             app.menu = None;
+            app.drawer_open = false;
+            app.settings_open = false;
+            app.about_open = false;
             Task::none()
         }
         Message::TextSelectionAction(action) => {
@@ -907,6 +925,8 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             app.about_open = !app.about_open;
             if app.about_open {
                 app.settings_open = false;
+                app.menu = None;
+                app.emoji_close();
                 let base = startup::tdlib_dir(&persist::data_dir(), app.use_test_dc);
                 let db_dir = base.join("db");
                 let files_dir = base.join("files");
@@ -935,6 +955,7 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
         Message::ToggleSettings => {
             app.drawer_open = false;
             app.about_open = false;
+            app.menu = None;
             app.settings_open = !app.settings_open;
             app.emoji_close();
             if app.settings_open {
@@ -2114,7 +2135,11 @@ fn header<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message> {
             .into(),
         None => text(title).size(15).color(tokens.text).into(),
     };
-    let identity = column![title_widget, text(presence).size(11).color(tokens.muted)].spacing(0);
+    // No empty presence line: a lone title centers in the header bar.
+    let mut identity = column![title_widget].spacing(0);
+    if !presence.is_empty() {
+        identity = identity.push(text(presence).size(11).color(tokens.muted));
+    }
     let mut actions = row![button(crate::icons::icon("search", 20))
         .on_press(Message::ToggleSearch)
         .style(Tokens::flat_button(tokens.header_bg, tokens.muted))];
@@ -2137,10 +2162,7 @@ fn header<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message> {
                 .style(Tokens::flat_button(tokens.header_bg, tokens.text)),
         );
     }
-    let burger = button(crate::icons::icon("menu", 20))
-        .on_press(Message::ToggleDrawer)
-        .style(Tokens::flat_button(tokens.header_bg, tokens.muted));
-    let bar = row![burger, identity, Space::new().width(Fill), actions]
+    let bar = row![identity, Space::new().width(Fill), actions]
         .width(Fill)
         .spacing(10)
         .padding([0, 12])
@@ -3142,6 +3164,32 @@ mod tests {
         let _ = update(&mut app, Message::EditFolders);
         assert_eq!(app.notice, "Folder editing is not available yet");
         assert!(app.notice_since.is_some());
+    }
+
+    #[test]
+    fn panels_are_mutually_exclusive() {
+        // Live-report regression (test-DC screenshots): Settings, Drawer
+        // and the chat menu stacked in one column when opened together.
+        let mut app = App::default();
+        let _ = update(&mut app, Message::ToggleSettings);
+        assert!(app.settings_open);
+        let _ = update(&mut app, Message::ToggleDrawer);
+        assert!(app.drawer_open);
+        assert!(!app.settings_open, "drawer opening closes settings");
+
+        let _ = update(&mut app, Message::ToggleSettings);
+        assert!(app.settings_open);
+        assert!(!app.drawer_open, "settings opening closes drawer");
+
+        app.menu = Some(ContextTarget::Chat(10));
+        let _ = update(&mut app, Message::OpenMenu(ContextTarget::Chat(10)));
+        assert!(!app.settings_open, "chat menu opening closes settings");
+        assert!(app.menu.is_some());
+
+        let _ = update(&mut app, Message::ToggleAbout);
+        assert!(app.about_open);
+        assert!(app.menu.is_none(), "about opening closes the chat menu");
+        assert!(!app.settings_open);
     }
 
     #[test]

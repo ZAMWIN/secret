@@ -1,6 +1,6 @@
 //! Dialog list with tdesktop row metrics and the sidebar deltas D1–D7.
 //!
-//! Rows are 68 px with a 48 px letter avatar; names and previews are forced to
+//! Rows are 62 px with a 46 px letter avatar; names and previews are forced to
 //! one line with an ellipsis. Groups colour the sender prefix, media gets an
 //! icon plus coloured caption, unread badges follow mute state and pinned chats
 //! show a pin glyph instead of an emoji.
@@ -44,6 +44,11 @@ pub fn view<'a>(
     viewport: f32,
 ) -> Element<'a, Message> {
     let tokens = ThemeTokens::default();
+    // Main-menu button lives at the window's top-left, left of search
+    // (tdesktop parity) — not in the chat header.
+    let burger = button(crate::icons::icon("menu", 20))
+        .on_press(Message::ToggleDrawer)
+        .style(ThemeTokens::flat_button(tokens.sidebar_bg, tokens.muted));
     let search = text_input("Search", &state.query)
         .on_input(Message::SearchInput)
         .padding(8)
@@ -80,7 +85,7 @@ pub fn view<'a>(
 
     container(
         Column::new()
-            .push(search)
+            .push(row![burger, search].spacing(6))
             .push(
                 scrollable(list)
                     .id(SCROLL_ID)
