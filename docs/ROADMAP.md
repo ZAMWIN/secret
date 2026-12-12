@@ -97,6 +97,36 @@ Live smoke (owner, mutating checks only in Saved Messages) gates the
 ADR 0010 grammers retirement; it is tracked as debt in BACKLOG.md, not
 as a slice.
 
+## Design port track (owner-directed 2026-12-13)
+
+Owner direction: port the original Telegram Desktop design
+module-by-module under our Iced architecture (feasibility analysis
+and full slice plan in [DESIGN.md](DESIGN.md) §«Corrected port
+plan»; provenance rules in [PORTING.md](../PORTING.md)). This
+supersedes the M1–M5 modal ordering sketched earlier the same day.
+Order, top to bottom; each slice carries a PORTING.md row, value-
+pinning tests and an owner screenshot diff against the 7.5.3
+night captures in `reference/`:
+
+0. **Foundation** — palette generator (0.1, `colors.palette` +
+   night theme → `theme.rs` check), own-profile data via `getMe`
+   (0.2), tinted-icon pipeline from `Resources/icons` (0.3), real
+   `bubble_tail` asset (0.4).
+1. **lib_ui widget ports** — buttons, checkbox/toggle, sliders,
+   dropdown menu reimplemented as Iced widgets with ported
+   metrics/states.
+2. **Screens by tdesktop module** — `window_main_menu` drawer
+   completion, `dialogs` completion, `history`/`chat_helpers`
+   (pinned bar, menus, composer), `settings/sections` multi-page
+   modal (incl. proxy box), `info/profile` right column, `boxes`
+   surfaces (confirm, forward restyle, About card).
+3. **Folders manager** — `settings_folders` + chat-filters tabs:
+   create/edit/delete/reorder from a modal (account-mutating,
+   owner-live on test DC first).
+4. **Gated extras** — emoji sprite data, Phase B media surfaces,
+   light theme via the palette generator, Phase C items; tray
+   (ADR 0012 phase 2) stays owner-gated live Win32 work.
+
 ## Phase B — broader media
 
 - Animated sticker playback (.tgs decoder) and in-app playback surfaces

@@ -54,3 +54,20 @@ work lands on the TDLib stack above, never here.
 | Area | Upstream tdesktop | tg-rs | Fidelity |
 | --- | --- | --- | --- |
 | Search | Dialog-list search (`dialogs/dialogs_search_*`) kept separate from in-chat compose search (`history/view/controls/history_view_compose_search.*`) | One merged Ctrl+F surface over TDLib `search_messages` + `search_chat_messages` with query/selection epochs | **Port fidelity unverified** — do not claim an exact port; settling this is open work (see BACKLOG.md §Unverified) |
+| Theme palette | `lib_ui/ui/colors.palette` (fallbacks) overridden by shipped `Telegram/Resources/night.tdesktop-theme` | `crates/tg-ui/src/theme.rs` `ThemeTokens::default()` | Values equal to night theme for mapped keys (pinned by unit tests); generator/check script is port-plan slice 0.1 in [DESIGN.md](docs/DESIGN.md) |
+| Bubble tail | `ui/chat/chat_style.style` `historyBubbleTail*` icons (`Resources/icons/bubble_tail.png`, tinted by bubble colour) | Radius-corner fake in `theme.rs::bubble` | **Pending port** (slice 0.4/P1): tinted asset at group-last corners |
+| Interface icons | `Telegram/Resources/icons/**` (2,807 tinted PNGs, palette-tinted at draw time) | Runeicons subset in `assets/icons/` (Apache-2.0) + hand-drawn `smile.svg` | Interim set; tinted-subset generation is slice 0.3/P3 |
+
+## Design port track (owner-directed 2026-12-13)
+
+The UI is ported module-by-module from the original code under our
+Iced architecture (Qt widget code itself does not transfer;
+palettes, `.style` metrics, pure algorithms, widget behaviour
+specs and tinted assets do). The full feasibility analysis and
+slice plan (Track 0 foundation → Track 1 lib_ui widgets → Track 2
+screens by tdesktop module → Track 3 folders manager → Track 4
+gated extras) live in [docs/DESIGN.md](docs/DESIGN.md) §«Corrected
+port plan»; [docs/ROADMAP.md](docs/ROADMAP.md) records the same
+order for status. Every port slice adds a row above (or in the
+module tables) in the same commit, with the upstream path and
+function named here.
