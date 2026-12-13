@@ -42,8 +42,14 @@ async fn handle_authorization_state(
                     false,
                     false,
                     false,
-                    env!("API_ID").parse().unwrap(),
-                    env!("API_HASH").into(),
+                    // Runtime-read (lib-session-1): compile-time env!
+                    // made every standalone `cargo test`/clippy run fail
+                    // without credentials configured.
+                    std::env::var("API_ID")
+                        .ok()
+                        .and_then(|v| v.parse().ok())
+                        .unwrap_or(0),
+                    std::env::var("API_HASH").unwrap_or_default(),
                     "en".into(),
                     "Desktop".into(),
                     String::new(),

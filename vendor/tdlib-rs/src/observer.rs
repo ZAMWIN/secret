@@ -23,8 +23,12 @@ impl Observer {
         }
     }
 
-    fn lock_requests(&self) -> std::sync::RwLockWriteGuard<'_, HashMap<u32, oneshot::Sender<Value>>> {
-        self.requests.write().unwrap_or_else(|poisoned| poisoned.into_inner())
+    fn lock_requests(
+        &self,
+    ) -> std::sync::RwLockWriteGuard<'_, HashMap<u32, oneshot::Sender<Value>>> {
+        self.requests
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     pub fn subscribe(&self, extra: u32) -> oneshot::Receiver<Value> {

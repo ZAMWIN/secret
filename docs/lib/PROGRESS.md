@@ -1,0 +1,73 @@
+# PROGRESS — library pass journal (append-only)
+
+## 2026-12-13 +04:00 — session start, inventory (pre-L0)
+
+- Read: root `AGENTS.md`, `docs/TDLIB_RS_REVIEW.md` (+addendum),
+  `docs/tdlib-cookbook.md`, `docs/ARCHITECTURE_REFERENCE.md`,
+  `vendor/README.md`, `crates/td-core/Cargo.toml` + `src/lib.rs`,
+  `crates/td-core/AGENTS.md`, `vendor/tdlib-rs/{Cargo.toml,build.rs,
+  src/lib.rs,src/build.rs,src/tdjson.rs,src/observer.rs,src/generated.rs}`.
+- Vitlav source cloned read-only to a temp dir for content diffing
+  (not committed). Verified: our `tl/api.tl` == vitlav `api_1.8.61.tl`
+  (`2557d87`) except the removed `gift.background` field.
+- Inventory of the client-used surface extracted by regex over
+  `crates/**/*.rs` (brace imports + `t::` alias expanded):
+  52 functions, 56 types, 38 enums — see COMPATIBILITY.md.
+  Note: the working tree carries uncommitted client changes; the
+  inventory is of this tree, not of HEAD. Client counts are not
+  restated beyond this inventory.
+- Baseline gate attempt (before any vendor edit):
+  `cargo test -p tdlib-rs` from root → exit 101, "not a member of
+  the workspace". `cargo test` in `vendor/tdlib-rs/` → exit 101,
+  "believes it's in a workspace when it's not". Deviation recorded
+  in TESTING.md; fix (empty `[workspace]` in the vendor manifest)
+  lands in L0.
+- Manual-pending: nothing live was run; no account/session touched.
+
+## 2026-12-13 +04:00 — L0 docs + inventory + base port
+
+Ported by content from vitlav (provenance in DESIGN.md): bundled
+`api_1.8.61.tl` (2557d87) + `api_1.8.71.tl` (9d5bf2b, upgrade
+candidate only; the other four schemas of 9d5bf2b intentionally not
+vendored — recorded deviation), schema-of-installed selection
+(local_tdlib.rs, tl_file(), download-override warning), download-URL
+override with the SHA pin kept, build-script feature, static
+external-libs wiring (external_libs.rs, Mswsock). The `src/build.rs`
+download path now shares the SHA-256 pin + cache. Gift: field
+restored with the "may be null" doc-fix (1ce743a pattern);
+`tl/api.tl` == `tl/api_1.8.61.tl` after the fix. Also: empty
+`[workspace]` in the vendor manifest (gate deviation fix),
+compile-pin test, example/doctest standalone-run fixes.
+
+Library gates (working directory `vendor/tdlib-rs/`):
+
+- `cargo test --features download-tdlib` → exit 0. Deviation from
+  the `-p tdlib-rs` form: not a root-workspace member (TESTING.md);
+  the feature is required to link tdjson.
+- `cargo clippy --all-targets --all-features -- -D warnings` →
+  exit 101 at build-script compile: upstream feature set is mutually
+  exclusive by design (`compile_error!` for docs+pkg-config etc.),
+  and `TDLIB_VERSION` is cfg'd out under `docs`. Deviation form
+  `cargo clippy --all-targets --features download-tdlib,bots-only-api
+  -- -D warnings` → exit 0 after fixing 9 newly-visible lints in
+  `build.rs`/`src/build.rs` (collapsed if, chunks_exact, useless
+  borrows in formatting). No new `#[allow]` added.
+- `cargo fmt --all -- --check` (vendor) → exit 0;
+  `cargo fmt --all -- --check` (root) → exit 0.
+
+Downstream gates (root):
+
+- `cargo clippy --all-targets --all-features -- -D warnings` →
+  exit 101, **baseline red not caused by this pass**: 146 errors,
+  all in `crates/layout-core`/`crates/tg-core` (untouched by this
+  pass; the tree's uncommitted client changes add pedantic+nursery
+  workspace lints). Scoped check `cargo clippy -p td-core -p tg-app
+  --all-targets -- -D warnings` → exit 101 from the tg-core
+  dependency only; **zero lint locations in td-core/tg-app/vendor**.
+- `cargo test --all` → exit 0.
+- `tools/check-doc-links.ps1` → exit 0.
+- `cargo run -- --mock --smoke` → exit 0.
+
+Manual-pending: static-link wiring needs owner-built static tdjson
+artifacts to verify live. Blockers: zip 9 deferred (root lock is
+read-only here; exact patch in DESIGN.md).

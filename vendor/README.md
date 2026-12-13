@@ -6,16 +6,18 @@ loaded via `[patch.crates-io]` in the workspace `Cargo.toml`.
 
 ## Local patches
 
-1. `tl/api.tl`: the `gift.background` field is removed from the `Gift`
-   constructor.
-   tdjson 1.8.61 omits the field for gifts without a background, but the
-   generated `Gift` struct required it, so any gift message panicked in
-   `serde_json::from_value(...).unwrap()` inside generated getters
-   (observed live 2026-12-10 in `get_chat`). The generator does not
-   honor a `?` suffix on struct-typed fields (it emits the type name
-   verbatim), so removing the field is the minimal patch: serde ignores
-   the unknown key when a newer tdjson does send it, and this client
-   never reads gift backgrounds.
+Base content ported by content from vitlav/tdlib-rs (private pass,
+session lib-session-1; full provenance table in `docs/lib/DESIGN.md`).
+Licence: MIT OR Apache-2.0 (same dual licence as upstream tdlib-rs;
+vitlav contributions carry the same terms).
+
+1. `tl/api.tl` (+ identical `tl/api_1.8.61.tl`): the `gift.background`
+   field is **restored** and its doc changed to
+   `Background of the gift; may be null if the gift has no background`
+   (vitlav `1ce743a` pattern applied to the 1.8.61 schema).
+   tdjson 1.8.61 omits the field for gifts without a background; the
+   generator's "may be null" rule emits `Option<...>`, so both shapes
+   parse. This supersedes the previous field-removal patch.
 
 2. `build.rs`: `cargo:rerun-if-changed=tl/api.tl` so schema edits
    regenerate types instead of reusing stale output.
@@ -35,9 +37,28 @@ loaded via `[patch.crates-io]` in the workspace `Cargo.toml`.
    are added from two independent downloads), cached under
    `%LOCALAPPDATA%\tg-rs\td-cache` (override `TG_RS_TD_CACHE`), and
    verified before every use, so offline rebuilds work after the
-   first download. A mismatch is fatal, never silent.
+   first download. A mismatch is fatal, never silent. Since
+   lib-session-1 the second download path (`src/build.rs`, used by
+   `crates/td-core/build.rs`) shares the same pin and cache.
 6. `src/build.rs`: the release-version constant now comes from
    `CARGO_PKG_VERSION` instead of a second hardcoded copy.
+   (lib-session-1 replaces both URL tag segments with the constant
+   `1.4.0` so crate build metadata cannot leak into the URL; see
+   `docs/lib/adr/L002-pinned-tdjson.md`.)
+7. Schema-of-installed selection (`build.rs::tl_file`, vitlav
+   `0272eff`+`30969b5`+`f3bc555`): `TDLIB_RS_TL_FILE` wins, then the
+   linked TDLib's `tl_schema`/bundled `tl/api_<version>.tl`, else the
+   pinned `tl/api.tl`. Bundled extra schema: `tl/api_1.8.71.tl`
+   (upgrade candidate only, unused by the pin).
+8. `TDLIB_RS_DOWNLOAD_URL` base-URL override (vitlav `c827e28`) in
+   both download paths; the SHA-256 pin still applies to the result.
+9. `build-script` feature (vitlav `ebbae74`): build-dependencies see
+   only the `build` module, no API generation, no tdjson linking.
+10. Static linking wiring (vitlav `70f7810`+`36681b6`+`96234cc`+
+    `c9a7433`): `src/external_libs.rs` (OpenSSL/zlib modes, C++
+    stdlib detection, `libzs.lib`) + `Mswsock` on Windows.
+    Deferred: zip 9 (`6b06864`) — needs a root `Cargo.lock` update,
+    proposed as a client slice (see `docs/lib/DESIGN.md`).
 7. Runtime version gate lives in td-core (not here): the sign-in
    session compares TDLib's `version` option against the pinned
    schema version and refuses to start on mismatch unless

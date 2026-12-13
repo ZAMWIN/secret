@@ -15,6 +15,31 @@ use tdlib_rs_gen::generate_rust_code;
 use tdlib_rs_parser::parse_tl_file;
 use tdlib_rs_parser::tl::Definition;
 
+// local_tdlib.rs and external_libs.rs are shared with src/build.rs
+// (vitlav 30969b5 / 36681b6). Attribution: see ../README.md.
+#[cfg(any(feature = "local-tdlib", feature = "pkg-config"))]
+#[path = "src/local_tdlib.rs"]
+mod local_tdlib;
+
+#[cfg(all(
+    feature = "static",
+    any(feature = "download-tdlib", feature = "local-tdlib")
+))]
+#[path = "src/external_libs.rs"]
+mod external_libs;
+
+/// The default base URL of the releases with the prebuilt TDLib,
+/// overridden by `TDLIB_RS_DOWNLOAD_URL` (vitlav c827e28). The SHA-256
+/// pin in `tdjson.sha256` still applies to whatever is downloaded.
+#[cfg(feature = "download-tdlib")]
+const DEFAULT_DOWNLOAD_URL: &str = "https://github.com/FedericoBruzzone/tdlib-rs/releases/download";
+
+/// The release tag segment of the download URL. Deliberately not
+/// `CARGO_PKG_VERSION`: the crate version may carry build metadata
+/// (`1.4.0+td1.8.61.tg.1`) that must not leak into the URL (L002).
+#[cfg(feature = "download-tdlib")]
+const DOWNLOAD_RELEASE_TAG: &str = "1.4.0";
+
 #[allow(dead_code)]
 #[cfg(not(any(feature = "docs", feature = "pkg-config")))]
 /// The version of the TDLib library.
@@ -34,10 +59,10 @@ fn harden_generated_code(source: &str) -> String {
     let mut replacements = 0usize;
     for line in source.lines() {
         let trimmed = line.trim_start();
-        if let Some(rest) = trimmed.strip_prefix("pub async fn ") {
-            if let Some(name) = rest.split('(').next() {
-                current_fn = name.trim().to_owned();
-            }
+        if let Some(rest) = trimmed.strip_prefix("pub async fn ")
+            && let Some(name) = rest.split('(').next()
+        {
+            current_fn = name.trim().to_owned();
         }
         if line.contains("return Err(serde_json::from_value(response).unwrap())") {
             let indent = &line[..line.len() - trimmed.len()];
@@ -83,6 +108,54 @@ fn load_tl(file: &str) -> std::io::Result<Vec<Definition>> {
         .collect())
 }
 
+/// Select the TL schema matching the TDLib the crate is linked with
+/// (vitlav 0272eff + 30969b5). The JSON interface is not stable
+/// between versions, so the generated API has to match exactly:
+///
+/// - the file in `TDLIB_RS_TL_FILE`;
+/// - for a system/local TDLib: its `tdjson.pc` `tl_schema` variable,
+///   else the bundled `tl/api_<version>.tl`;
+/// - otherwise the bundled `tl/api.tl` of the pinned TDLib version.
+fn tl_file(tdjson_version: Option<&str>, tl_schema: Option<String>) -> String {
+    if let Ok(file) = env::var("TDLIB_RS_TL_FILE") {
+        return file;
+    }
+    let Some(version) = tdjson_version else {
+        #[cfg(feature = "local-tdlib")]
+        println!(
+            "cargo:warning=tdlib-rs: cannot find the version of the TDLib in LOCAL_TDLIB_PATH \
+             (no lib/pkgconfig/tdjson.pc and no lib/cmake/Td/TdConfigVersion.cmake), \
+             assuming TDLib {TDLIB_VERSION}; set TDLIB_RS_TL_FILE to the schema of that TDLib \
+             if it is another version"
+        );
+        return "tl/api.tl".to_string();
+    };
+    #[cfg(feature = "pkg-config")]
+    let tl_schema = tl_schema.or_else(|| {
+        pkg_config::get_variable("tdjson", "tl_schema")
+            .ok()
+            .filter(|file| !file.is_empty())
+    });
+    if let Some(file) = tl_schema {
+        if !Path::new(&file).exists() {
+            panic!(
+                "The TL schema {file} of TDLib {version} from the tl_schema \
+                 variable of the tdjson pkg-config package does not exist"
+            );
+        }
+        return file;
+    }
+    let file = format!("tl/api_{version}.tl");
+    if !Path::new(&file).exists() {
+        panic!(
+            "No TL schema for TDLib {version}: the tdjson pkg-config package \
+             has no tl_schema variable and {file} is not bundled; set \
+             TDLIB_RS_TL_FILE to td/generate/scheme/td_api.tl of that TDLib version"
+        );
+    }
+    file
+}
+
 #[cfg(feature = "local-tdlib")]
 /// Copy all files from a directory to another.
 fn copy_dir_all(src: impl AsRef<Path>, dst: impl AsRef<Path>) -> std::io::Result<()> {
@@ -125,7 +198,8 @@ fn copy_local_tdlib() {
 /// - Windows aarch64
 /// - MacOS x86_64
 /// - MacOS aarch64
-fn generic_build() {
+#[allow(unused_variables)]
+fn generic_build(lib_version: &str) {
     let out_dir = env::var("OUT_DIR").unwrap();
     let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap();
     let prefix = format!("{out_dir}/tdlib");
@@ -134,8 +208,8 @@ fn generic_build() {
     #[cfg(not(feature = "static"))]
     let dynamic_lib_path = match target_os.as_str() {
         "android" => format!("{lib_dir}/libtdjson.so"),
-        "linux" => format!("{lib_dir}/libtdjson.so.{TDLIB_VERSION}"),
-        "macos" => format!("{lib_dir}/libtdjson.{TDLIB_VERSION}.dylib"),
+        "linux" => format!("{lib_dir}/libtdjson.so.{lib_version}"),
+        "macos" => format!("{lib_dir}/libtdjson.{lib_version}.dylib"),
         "windows" => format!(r"{lib_dir}\tdjson.lib"),
         _ => panic!("Unsupported target OS: {target_os}"),
     };
@@ -156,19 +230,10 @@ fn generic_build() {
         "tdutils",
     ];
 
+    // OpenSSL/zlib are linked by external_libs (vitlav 36681b6):
+    // statically from the prefix when present, else from the system.
     #[cfg(feature = "static")]
-    let static_libs_external = if target_os == "windows" {
-        ["libssl", "libcrypto", "zlib"]
-    } else {
-        ["ssl", "crypto", "z"]
-    };
-
-    #[cfg(feature = "static")]
-    let all_static_libs: Vec<String> = static_libs
-        .iter()
-        .map(|name| name.to_string())
-        .chain(static_libs_external.iter().map(|name| name.to_string()))
-        .collect();
+    let all_static_libs: Vec<String> = static_libs.iter().map(|name| name.to_string()).collect();
 
     #[cfg(feature = "static")]
     let missing_static_libs: Vec<String> = all_static_libs
@@ -214,11 +279,14 @@ fn generic_build() {
         println!("cargo:rustc-link-lib=static={link_name}");
     }
     #[cfg(feature = "static")]
+    external_libs::link(&target_os, &lib_dir);
+    #[cfg(feature = "static")]
     {
-        // Link C++ standard library for static tdlib
+        // Link C++ standard library for static tdlib (vitlav 70f7810)
         if target_os == "linux" || target_os == "macos" {
-            println!("cargo:rustc-link-lib=c++");
-            println!("cargo:rustc-link-lib=c++abi");
+            for name in external_libs::cxx_stdlib(&target_os, &lib_dir) {
+                println!("cargo:rustc-link-lib={name}");
+            }
         } else if target_os == "android" {
             println!("cargo:rustc-link-lib=static=c++_static");
         } else if target_os == "windows" {
@@ -226,6 +294,8 @@ fn generic_build() {
             println!("cargo:rustc-link-lib=psapi");
             println!("cargo:rustc-link-lib=Normaliz");
             println!("cargo:rustc-link-lib=Crypt32");
+            // AcceptEx of td::ServerSocketFd (vitlav c9a7433)
+            println!("cargo:rustc-link-lib=Mswsock");
             println!("cargo:rustc-link-lib=advapi32");
             println!("cargo:rustc-link-lib=user32");
         } else {
@@ -263,22 +333,34 @@ fn sha256_hex(data: &[u8]) -> String {
         padded.push(0);
     }
     padded.extend_from_slice(&bit_len.to_be_bytes());
-    for chunk in padded.chunks_exact(64) {
+    for chunk in padded.as_chunks::<64>().0 {
         let mut w = [0u32; 64];
         for i in 0..16 {
-            w[i] = u32::from_be_bytes([chunk[4 * i], chunk[4 * i + 1], chunk[4 * i + 2], chunk[4 * i + 3]]);
+            w[i] = u32::from_be_bytes([
+                chunk[4 * i],
+                chunk[4 * i + 1],
+                chunk[4 * i + 2],
+                chunk[4 * i + 3],
+            ]);
         }
         for i in 16..64 {
             let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
             let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
-            w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
         }
         let (mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh) =
             (h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7]);
         for i in 0..64 {
             let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
             let ch = (e & f) ^ ((!e) & g);
-            let temp1 = hh.wrapping_add(s1).wrapping_add(ch).wrapping_add(K[i]).wrapping_add(w[i]);
+            let temp1 = hh
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(K[i])
+                .wrapping_add(w[i]);
             let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
             let maj = (a & b) ^ (a & c) ^ (b & c);
             let temp2 = s0.wrapping_add(maj);
@@ -334,30 +416,33 @@ fn td_cache_dir() -> std::path::PathBuf {
         return std::path::PathBuf::from(custom);
     }
     if let Ok(local) = env::var("LOCALAPPDATA") {
-        return std::path::PathBuf::from(local).join("tg-rs").join("td-cache");
+        return std::path::PathBuf::from(local)
+            .join("tg-rs")
+            .join("td-cache");
     }
     if let Ok(xdg) = env::var("XDG_CACHE_HOME") {
         return std::path::PathBuf::from(xdg).join("tg-rs").join("td-cache");
     }
     let home = env::var("HOME").unwrap_or_else(|_| ".".to_owned());
-    std::path::PathBuf::from(home).join(".cache").join("tg-rs").join("td-cache")
+    std::path::PathBuf::from(home)
+        .join(".cache")
+        .join("tg-rs")
+        .join("td-cache")
 }
 
 #[cfg(feature = "download-tdlib")]
 fn download_tdlib() {
-    let base_url = "https://github.com/FedericoBruzzone/tdlib-rs/releases/download";
+    let base_url =
+        env::var("TDLIB_RS_DOWNLOAD_URL").unwrap_or_else(|_| DEFAULT_DOWNLOAD_URL.to_string());
+    let base_url = base_url.trim_end_matches('/');
     let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap();
     let target_arch = std::env::var("CARGO_CFG_TARGET_ARCH").unwrap();
     let zip_name = format!("tdlib-{TDLIB_VERSION}-{target_os}-{target_arch}.zip");
-    let url = format!(
-        "{}/v{}/{zip_name}",
-        base_url,
-        env!("CARGO_PKG_VERSION"),
-    );
+    let url = format!("{base_url}/v{DOWNLOAD_RELEASE_TAG}/{zip_name}");
 
     let out_dir = env::var("OUT_DIR").unwrap();
-    let tdlib_dir = format!("{}/tdlib", &out_dir);
-    let zip_path = format!("{}.zip", &tdlib_dir);
+    let tdlib_dir = format!("{}/tdlib", out_dir);
+    let zip_path = format!("{}.zip", tdlib_dir);
 
     // Verify against the pinned hash, reusing the per-user cache when it
     // matches so offline rebuilds work. Verification failure is fatal:
@@ -384,7 +469,7 @@ fn download_tdlib() {
                     "Your OS or architecture may be unsupported.",
                     "Please try using the `pkg-config` or `local-tdlib` features.",
                     err,
-                    &url
+                    url
                 )
             }
         };
@@ -432,6 +517,12 @@ fn download_tdlib() {
 }
 
 fn main() -> std::io::Result<()> {
+    // The build script of a crate uses only the `build` module: no API
+    // to generate and no tdjson to link (vitlav ebbae74).
+    if cfg!(feature = "build-script") {
+        return Ok(());
+    }
+
     #[cfg(all(feature = "docs", feature = "pkg-config"))]
     compile_error!(
         "feature \"docs\" and feature \"pkg-config\" cannot be enabled at the same time"
@@ -452,34 +543,75 @@ fn main() -> std::io::Result<()> {
     println!("cargo:rerun-if-changed=build.rs");
     // Local patch: regenerated types must track schema edits (see ../README.md).
     println!("cargo:rerun-if-changed=tl/api.tl");
+    #[cfg(feature = "download-tdlib")]
+    println!("cargo:rerun-if-env-changed=TDLIB_RS_DOWNLOAD_URL");
 
     #[cfg(feature = "local-tdlib")]
     println!("cargo:rerun-if-env-changed=LOCAL_TDLIB_PATH");
 
+    // It requires the following variables to be set:
+    // - export PKG_CONFIG_PATH=$HOME/lib/tdlib/lib/pkgconfig/:$PKG_CONFIG_PATH
+    // - export LD_LIBRARY_PATH=$HOME/lib/tdlib/lib/:$LD_LIBRARY_PATH
+    #[cfg(feature = "pkg-config")]
+    let tdjson_version = system_deps::Config::new()
+        .probe()
+        .unwrap()
+        .get_by_name("tdjson")
+        .map(|lib| lib.version.clone());
+    #[cfg(feature = "pkg-config")]
+    let tl_schema = local_tdlib::detect_pkgconfig().tl_schema.or_else(|| {
+        pkg_config::get_variable("tdjson", "tl_schema")
+            .ok()
+            .filter(|file| !file.is_empty())
+    });
+    // The version and the schema of the TDLib in LOCAL_TDLIB_PATH
+    #[cfg(feature = "local-tdlib")]
+    let local_info =
+        local_tdlib::detect(Path::new(&env::var("LOCAL_TDLIB_PATH").expect(
+            "The LOCAL_TDLIB_PATH env variable must be set to the path of the tdlib folder",
+        )));
+    #[cfg(feature = "local-tdlib")]
+    let (tdjson_version, tl_schema) = (local_info.version, local_info.tl_schema);
+    #[cfg(not(any(feature = "pkg-config", feature = "local-tdlib")))]
+    let (tdjson_version, tl_schema): (Option<String>, Option<String>) = (None, None);
+
     // Prevent linking libraries to avoid documentation failure
     #[cfg(not(feature = "docs"))]
     {
-        // It requires the following variables to be set:
-        // - export PKG_CONFIG_PATH=$HOME/lib/tdlib/lib/pkgconfig/:$PKG_CONFIG_PATH
-        // - export LD_LIBRARY_PATH=$HOME/lib/tdlib/lib/:$LD_LIBRARY_PATH
-        #[cfg(feature = "pkg-config")]
-        system_deps::Config::new().probe().unwrap();
-
         #[cfg(feature = "download-tdlib")]
-        download_tdlib();
+        {
+            // Vitlav f3bc555: the prebuilt is pinned 1.8.61; an override
+            // schema would no longer match the downloaded library.
+            if env::var("TDLIB_RS_TL_FILE").is_ok() {
+                println!(
+                    "cargo:warning=tdlib-rs: download-tdlib provides the prebuilt TDLib \
+                     {TDLIB_VERSION}, but TDLIB_RS_TL_FILE overrides the schema; the API will \
+                     not match the downloaded library unless it is the schema of \
+                     TDLib {TDLIB_VERSION}. For a newer TDLib use the local-tdlib or \
+                     pkg-config feature"
+                );
+            }
+            download_tdlib();
+        }
 
         // It requires the following variable to be set:
         // - export LOCAL_TDLIB_PATH=$HOME/lib/tdlib
         #[cfg(feature = "local-tdlib")]
         copy_local_tdlib();
 
-        #[cfg(any(feature = "download-tdlib", feature = "local-tdlib"))]
-        generic_build();
+        #[cfg(feature = "download-tdlib")]
+        generic_build(TDLIB_VERSION);
+        #[cfg(feature = "local-tdlib")]
+        generic_build(tdjson_version.as_deref().unwrap_or(TDLIB_VERSION));
     }
 
     let out_dir = env::var("OUT_DIR").unwrap();
 
-    let definitions = load_tl("tl/api.tl")?;
+    println!("cargo:rerun-if-env-changed=TDLIB_RS_TL_FILE");
+    let tl_file = tl_file(tdjson_version.as_deref(), tl_schema);
+    println!("cargo:rerun-if-changed={tl_file}");
+    println!("cargo:warning=tdlib-rs: generating the API from {tl_file}");
+    let definitions = load_tl(&tl_file)?;
 
     let mut file = BufWriter::new(File::create(Path::new(&out_dir).join("generated.rs"))?);
 
@@ -538,8 +670,14 @@ mod tests {
     #[test]
     fn generated_unwraps_become_decode_errors_with_the_function_name() {
         let hardened = harden_generated_code(SAMPLE);
-        assert!(hardened.contains("decode failure in get_chat"), "{hardened}");
-        assert!(!hardened.contains("from_value(response).unwrap()"), "{hardened}");
+        assert!(
+            hardened.contains("decode failure in get_chat"),
+            "{hardened}"
+        );
+        assert!(
+            !hardened.contains("from_value(response).unwrap()"),
+            "{hardened}"
+        );
         assert!(hardened.contains(".map_err(|error|"), "{hardened}");
         assert!(hardened.contains("unwrap_or_else(|error|"), "{hardened}");
         // The message must never interpolate the serde error's Display

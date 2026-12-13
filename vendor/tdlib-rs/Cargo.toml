@@ -49,6 +49,7 @@ tdjson = "1.8.61"
 
 [features]
 bots-only-api = []
+build-script = []
 default = []
 docs = []
 download-tdlib = [
@@ -56,8 +57,11 @@ download-tdlib = [
     "dep:zip",
 ]
 local-tdlib = []
-pkg-config = ["dep:system-deps"]
-static = []
+pkg-config = [
+    "dep:system-deps",
+    "dep:pkg-config",
+]
+static = ["dep:pkg-config"]
 
 [lib]
 name = "tdlib_rs"
@@ -97,6 +101,10 @@ version = "3"
 version = "7"
 optional = true
 
+[dependencies.pkg-config]
+version = "0.3"
+optional = true
+
 [dependencies.ureq]
 version = "3"
 optional = true
@@ -118,6 +126,10 @@ features = [
 version = "7"
 optional = true
 
+[build-dependencies.pkg-config]
+version = "0.3"
+optional = true
+
 [build-dependencies.tdlib-rs-gen]
 version = "1.4.0"
 
@@ -131,3 +143,8 @@ optional = true
 [build-dependencies.zip]
 version = "8"
 optional = true
+
+# Local patch (lib-session-1): standalone workspace root so the vendored
+# crate can be tested/linted from its own directory (it is not a member
+# of the tg-rs workspace; the client loads it via [patch.crates-io]).
+[workspace]
