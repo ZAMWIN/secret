@@ -126,6 +126,16 @@ night captures in `reference/`:
 4. **Gated extras** — emoji sprite data, Phase B media surfaces,
    light theme via the palette generator, Phase C items; tray
    (ADR 0012 phase 2) stays owner-gated live Win32 work.
+   Status 2026-12-13: light theme (`ThemePref` + day tokens via
+   the palette generator) and tray/balloons (ADR 0012 phase 2)
+   implemented, both Manual-pending live. Still open by decision:
+   emoji sprite slicing (system-font emoji renders today; sprite
+   port is data work with low visual delta), animated stickers and
+   in-app voice/video playback (Phase B — blocked on dep policy:
+   no audio/Lottie crates are in the allowed stack, needs an owner
+   dep decision like `qrcode` got), multi-account / secret chats /
+   calls / i18n / plugins (Phase C majors; calls additionally need
+   a VoIP native library tdjson does not ship).
 
 ## Phase B — broader media
 
