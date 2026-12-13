@@ -481,7 +481,7 @@ impl<C: TgClient> Worker<C> {
             UserAction::LoadOlder(chat) => self.load_older(chat).await,
             UserAction::LoadNewer(chat) => self.load_newer(chat).await,
             UserAction::RequestMedia { chat, message_ids } => {
-                self.request_media(chat, message_ids).await;
+                self.spawn_media_requests(chat, message_ids);
             }
             UserAction::RequestFullPhoto { chat, message_id } => {
                 if let Err(error) = self.client.request_full_photo(chat, message_id).await {
@@ -495,7 +495,7 @@ impl<C: TgClient> Worker<C> {
                     });
                 }
             }
-            UserAction::RequestAvatars(targets) => self.request_avatars(targets).await,
+            UserAction::RequestAvatars(targets) => self.spawn_avatar_requests(targets),
             UserAction::JumpTo { chat, id } => self.jump_to(chat, id).await,
             UserAction::BeginEdit { chat, id } => {
                 if self.state.selected != Some(chat) {
@@ -788,7 +788,7 @@ impl<C: TgClient> Worker<C> {
                     prepend: false,
                 });
                 self.refresh_pinned(id).await;
-                self.request_media(
+                self.spawn_media_requests(
                     id,
                     self.state
                         .messages
@@ -802,9 +802,8 @@ impl<C: TgClient> Worker<C> {
                         .take(8)
                         .map(|message| message.id)
                         .collect(),
-                )
-                .await;
-                self.request_avatars(avatar_targets).await;
+                );
+                self.spawn_avatar_requests(avatar_targets);
                 if let Some(message_id) = newest {
                     self.queue_read(id, message_id);
                     self.remember_unread(id);
@@ -871,8 +870,8 @@ impl<C: TgClient> Worker<C> {
                     chat_id: chat,
                     message_id: id,
                 });
-                self.request_media(chat, media_ids).await;
-                self.request_avatars(avatar_targets).await;
+                self.spawn_media_requests(chat, media_ids);
+                self.spawn_avatar_requests(avatar_targets);
             }
             Ok(_) => self.select_chat(chat).await,
             Err(error) => self.report_status_error(&error),
@@ -911,8 +910,8 @@ impl<C: TgClient> Worker<C> {
                     messages,
                     prepend: true,
                 });
-                self.request_media(chat, media_ids).await;
-                self.request_avatars(avatar_targets).await;
+                self.spawn_media_requests(chat, media_ids);
+                self.spawn_avatar_requests(avatar_targets);
             }
             Ok(_) => {}
             Err(error) => {
@@ -964,8 +963,8 @@ impl<C: TgClient> Worker<C> {
                     chat_id: chat,
                     messages,
                 });
-                self.request_media(chat, media_ids).await;
-                self.request_avatars(avatar_targets).await;
+                self.spawn_media_requests(chat, media_ids);
+                self.spawn_avatar_requests(avatar_targets);
             }
             Err(error) => {
                 self.apply(Delta::PageLoadFailed { chat_id: chat });
@@ -1157,7 +1156,7 @@ impl<C: TgClient> Worker<C> {
                 self.apply(Delta::MessageUpsert(message));
                 self.apply(Delta::Toast("Attachment sent".into()));
                 if needs_preview && self.state.selected == Some(chat) {
-                    self.request_media(chat, vec![id]).await;
+                    self.spawn_media_requests(chat, vec![id]);
                 }
             }
             Err(error) => {
@@ -1348,7 +1347,7 @@ impl<C: TgClient> Worker<C> {
                     && message.media.is_some()
                     && message.media_pending()
                 {
-                    self.request_media(chat, vec![message.id]).await;
+                    self.spawn_media_requests(chat, vec![message.id]);
                 }
                 if let Some(mut found) = self.state.chats.iter().find(|c| c.id == chat).cloned() {
                     found.preview = match message.media {
@@ -1374,7 +1373,7 @@ impl<C: TgClient> Worker<C> {
                     self.remember_unread(chat);
                 }
                 if let Some(target) = avatar_target {
-                    self.request_avatars(vec![target]).await;
+                    self.spawn_avatar_requests(vec![target]);
                 }
             }
             LiveEvent::Edited(mut message) => {
@@ -1569,31 +1568,51 @@ impl<C: TgClient> Worker<C> {
         }
     }
 
-    async fn request_media(&mut self, chat: i64, message_ids: Vec<i64>) {
+    /// Queue visible-media previews on a background task. Awaiting
+    /// this inline froze the serial worker (and every live event
+    /// behind it) on one slow request; completions still arrive
+    /// chat-scoped (`MediaReady` carries chat/message ids), so a late
+    /// result can only land in its own chat's feed.
+    fn spawn_media_requests(&self, chat: i64, message_ids: Vec<i64>) {
         if message_ids.is_empty() || !self.state.settings.auto_download_media {
             return;
         }
-        if let Err(error) = self.client.request_media(chat, message_ids).await {
-            tracing::warn!(
-                chat_id = chat,
-                class = crate::td_live::error_class(&error),
-                "could not queue visible media"
-            );
-            self.report_error("Media request failed", &error);
-        }
+        let client = Arc::clone(&self.client);
+        let out = self.out.clone();
+        tokio::spawn(async move {
+            if let Err(error) = client.request_media(chat, message_ids).await {
+                tracing::warn!(
+                    chat_id = chat,
+                    class = crate::td_live::error_class(&error),
+                    "could not queue visible media"
+                );
+                if !is_ignored_error(&error) {
+                    let _ = out.send(Delta::Toast(format!(
+                        "Media request failed: {}",
+                        sanitized(&error)
+                    )));
+                }
+            }
+        });
     }
 
-    async fn request_avatars(&self, targets: Vec<AvatarTarget>) {
+    /// Queue avatar downloads on a background task (see
+    /// `spawn_media_requests`). avatar results are target-scoped, so
+    /// a late completion only fills its own cache entry.
+    fn spawn_avatar_requests(&self, targets: Vec<AvatarTarget>) {
         let targets = valid_avatar_targets(targets);
         if targets.is_empty() {
             return;
         }
-        if let Err(error) = self.client.request_avatars(targets).await {
-            tracing::warn!(
-                class = crate::td_live::error_class(&error),
-                "could not queue visible avatars"
-            );
-        }
+        let client = Arc::clone(&self.client);
+        tokio::spawn(async move {
+            if let Err(error) = client.request_avatars(targets).await {
+                tracing::warn!(
+                    class = crate::td_live::error_class(&error),
+                    "could not queue visible avatars"
+                );
+            }
+        });
     }
 }
 
@@ -1665,6 +1684,18 @@ mod tests {
             .iter()
             .find(|row| row.id == chat)
             .map(|row| row.unread)
+    }
+
+    /// Media requests run on background tasks now; poll briefly for
+    /// the mock to record them instead of assuming inline completion.
+    async fn wait_for_media_requests(mock: &MockTg, expected: &[(i64, Vec<i64>)]) {
+        for _ in 0..200 {
+            if mock.media_requests() == expected {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        assert_eq!(mock.media_requests(), expected.to_vec());
     }
 
     fn drain(deltas: &mut mpsc::UnboundedReceiver<Delta>) -> Vec<Delta> {
@@ -2016,7 +2047,7 @@ mod tests {
         assert_eq!(feed[0].media, Some(crate::model::MediaKind::Photo));
         assert_eq!(feed[0].text, "photo.jpg");
         assert!(feed[0].outgoing);
-        assert_eq!(mock.media_requests(), vec![(10, vec![feed[0].id])]);
+        wait_for_media_requests(&mock, &[(10, vec![feed[0].id])]).await;
     }
 
     #[tokio::test]
@@ -2226,7 +2257,50 @@ mod tests {
 
         worker.live_event(LiveEvent::NewMessage(incoming)).await;
 
+        wait_for_media_requests(&mock, &[(10, vec![900])]).await;
+    }
+
+    #[tokio::test]
+    async fn the_worker_stays_responsive_while_a_media_request_is_in_flight() {
+        // T20/A3: media and avatar fetches used to be awaited inline
+        // in the serial worker loop, so one slow request froze live
+        // events and actions behind it. They now run on background
+        // tasks (results stay chat-scoped, so a late completion can
+        // only land in its own chat's feed).
+        let mock = MockTg::new();
+        let (gate, mut started) = mock.hold_media();
+        let live = mock.subscribe();
+        let (_actions, action_rx) = mpsc::unbounded_channel();
+        let (delta_tx, _deltas) = mpsc::unbounded_channel();
+        let mut worker = Worker::new(mock.clone(), live, action_rx, delta_tx);
+        worker.state.apply(Delta::Chats(vec![stale_chat_10()]));
+        worker.state.apply(Delta::Selected(Some(10)));
+
+        tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            worker.handle(UserAction::RequestMedia {
+                chat: 10,
+                message_ids: vec![900],
+            }),
+        )
+        .await
+        .expect("a media request must not block the worker loop");
+        tokio::time::timeout(std::time::Duration::from_secs(2), started.recv())
+            .await
+            .expect("background media request starts")
+            .expect("start signal arrives");
         assert_eq!(mock.media_requests(), vec![(10, vec![900])]);
+
+        // Live events flow while the request is parked on the gate.
+        worker
+            .live_event(LiveEvent::ChatReadInbox {
+                chat_id: 10,
+                unread_count: 7,
+            })
+            .await;
+        assert_eq!(unread_of(&worker, 10), Some(7));
+
+        gate.add_permits(1);
     }
 
     #[tokio::test]
@@ -2632,17 +2706,18 @@ mod tests {
         let (delta_tx, _deltas) = mpsc::unbounded_channel();
         let mut worker = Worker::new(mock.clone(), live, action_rx, delta_tx);
 
-        worker.request_media(10, vec![1]).await;
-        assert_eq!(mock.media_requests(), vec![(10, vec![1])]);
+        worker.spawn_media_requests(10, vec![1]);
+        wait_for_media_requests(&mock, &[(10, vec![1])]).await;
 
         worker.handle(UserAction::SetAutoDownloadMedia(false)).await;
         assert!(!worker.state.settings.auto_download_media);
-        worker.request_media(10, vec![2]).await;
+        worker.spawn_media_requests(10, vec![2]);
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         assert_eq!(mock.media_requests(), vec![(10, vec![1])]);
 
         worker.handle(UserAction::SetAutoDownloadMedia(true)).await;
-        worker.request_media(10, vec![3]).await;
-        assert_eq!(mock.media_requests(), vec![(10, vec![1]), (10, vec![3])]);
+        worker.spawn_media_requests(10, vec![3]);
+        wait_for_media_requests(&mock, &[(10, vec![1]), (10, vec![3])]).await;
     }
 
     fn stale_chat_10() -> crate::model::Chat {

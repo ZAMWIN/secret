@@ -50,6 +50,10 @@ struct MockData {
     #[cfg(test)]
     send_started: Option<mpsc::UnboundedSender<()>>,
     #[cfg(test)]
+    media_gate: Option<Arc<Semaphore>>,
+    #[cfg(test)]
+    media_started: Option<mpsc::UnboundedSender<()>>,
+    #[cfg(test)]
     media_requests: Vec<(ChatId, Vec<MsgId>)>,
     #[cfg(test)]
     optimize_calls: Vec<crate::persist::StorageLimit>,
@@ -100,6 +104,10 @@ impl MockTg {
                 send_gate: None,
                 #[cfg(test)]
                 send_started: None,
+                #[cfg(test)]
+                media_gate: None,
+                #[cfg(test)]
+                media_started: None,
                 #[cfg(test)]
                 media_requests: Vec::new(),
                 #[cfg(test)]
@@ -184,6 +192,16 @@ impl MockTg {
         let mut data = self.lock();
         data.send_gate = Some(Arc::clone(&gate));
         data.send_started = Some(started_tx);
+        (gate, started_rx)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn hold_media(&self) -> (Arc<Semaphore>, mpsc::UnboundedReceiver<()>) {
+        let gate = Arc::new(Semaphore::new(0));
+        let (started_tx, started_rx) = mpsc::unbounded_channel();
+        let mut data = self.lock();
+        data.media_gate = Some(Arc::clone(&gate));
+        data.media_started = Some(started_tx);
         (gate, started_rx)
     }
 
@@ -542,7 +560,21 @@ impl TgClient for MockTg {
         _message_ids: Vec<MsgId>,
     ) -> anyhow::Result<()> {
         #[cfg(test)]
-        self.lock().media_requests.push((_chat_id, _message_ids));
+        {
+            let (gate, started) = {
+                let mut data = self.lock();
+                data.media_requests.push((_chat_id, _message_ids));
+                (data.media_gate.clone(), data.media_started.clone())
+            };
+            if let Some(started) = started {
+                let _ = started.send(());
+            }
+            if let Some(gate) = gate {
+                gate.acquire()
+                    .await
+                    .map_err(|_| anyhow::anyhow!("fixture media gate was closed"))?;
+            }
+        }
         Ok(())
     }
 
