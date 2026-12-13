@@ -662,7 +662,14 @@ impl<C: TgClient> Worker<C> {
             }
         };
         self.apply(Delta::Status(Status::Online));
-        self.apply(Delta::Chats(chats.into_iter().take(DIALOG_CAP).collect()));
+        let chats: Vec<_> = chats.into_iter().take(DIALOG_CAP).collect();
+        // [T20PROBE] temporary; remove after the freeze diagnosis.
+        tracing::info!(
+            n = chats.len(),
+            newest_date = chats.iter().map(|chat| chat.date).max().unwrap_or(0),
+            "[T20PROBE] bootstrap chats snapshot"
+        );
+        self.apply(Delta::Chats(chats));
         self.publish_unread();
         if let Ok(folders) = self.client.folders().await {
             self.apply(Delta::Folders(folders));
@@ -1300,6 +1307,12 @@ impl<C: TgClient> Worker<C> {
     }
 
     async fn live_event(&mut self, event: LiveEvent) {
+        // [T20PROBE] temporary; remove after the freeze diagnosis.
+        static APPLIED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = APPLIED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        if n.is_multiple_of(500) {
+            tracing::info!(applied = n, "[T20PROBE] worker live events applied");
+        }
         match event {
             LiveEvent::Disconnected(error) => self.apply(Delta::Status(Status::Error(error))),
             LiveEvent::DialogPage(chats) => {

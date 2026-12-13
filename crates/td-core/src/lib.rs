@@ -404,6 +404,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::assertions_on_constants)]
     fn update_buffer_covers_a_startup_sync_burst() {
         assert!(
             super::UPDATE_BUFFER >= 8192,

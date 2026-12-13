@@ -264,9 +264,22 @@ impl LiveBridge {
         let client = client.clone();
         let mut updates = client.subscribe();
         tokio::spawn(async move {
+            // [T20PROBE] temporary diagnosis counters; remove after the
+            // production-freeze cause is pinned (grep T20PROBE).
+            let mut seen: u64 = 0;
             loop {
                 match updates.recv().await {
-                    Ok(update) => bridge.handle(update, &client).await,
+                    Ok(update) => {
+                        seen = seen.saturating_add(1);
+                        if seen.is_multiple_of(500) {
+                            tracing::info!(
+                                seen,
+                                kind = update_kind(&update),
+                                "[T20PROBE] bridge updates received"
+                            );
+                        }
+                        bridge.handle(update, &client).await;
+                    }
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
                         // Updates were dropped below the worker's own
                         // broadcast layer, so the worker cannot see this
@@ -534,6 +547,12 @@ impl LiveBridge {
     async fn emit_chat_upsert(&self, chat_id: ChatId, client: &TdClient) {
         match td_core::call(tdlib_rs::functions::get_chat(chat_id, client.id())).await {
             Ok(tdlib_rs::enums::Chat::Chat(chat)) => {
+                // [T20PROBE] temporary; remove with the other probes.
+                static EMITTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+                let n = EMITTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                if n.is_multiple_of(500) {
+                    tracing::info!(emitted = n, "[T20PROBE] chat upserts emitted");
+                }
                 self.emit(LiveEvent::ChatUpsert(crate::td_real::map_chat(&chat)));
             }
             Err(error) => {
@@ -649,6 +668,20 @@ impl LiveBridge {
     }
 }
 
+/// [T20PROBE] static kind name for the probe counter; remove with it.
+fn update_kind(update: &Update) -> &'static str {
+    match update {
+        Update::NewMessage(_) => "new_message",
+        Update::ChatPosition(_) => "chat_position",
+        Update::ChatLastMessage(_) => "chat_last_message",
+        Update::ChatFolders(_) => "chat_folders",
+        Update::ConnectionState(_) => "connection_state",
+        Update::AuthorizationState(_) => "authorization_state",
+        Update::File(_) => "file",
+        _ => "other",
+    }
+}
+
 /// Coarse error class for logs from detached fetch tasks: the TDLib
 /// code when available, never the free-form message (which can carry
 /// paths or peer data).
@@ -756,6 +789,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::assertions_on_constants)]
     fn live_buffer_covers_a_startup_sync_burst() {
         // Owner log: 833 events skipped at capacity 256 while the
         // worker was still in bootstrap. The buffer must absorb a
