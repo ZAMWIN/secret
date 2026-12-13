@@ -228,6 +228,38 @@ pub struct Chat {
     pub server_folders: Vec<i64>,
 }
 
+/// One sidebar chat list a position can belong to. `Folder` carries the
+/// model folder id (already offset past the reserved All/Archived ids),
+/// matching `Chat::server_folders` values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChatListKind {
+    Main,
+    Archive,
+    Folder(i64),
+}
+
+impl ChatListKind {
+    /// The `server_folders` id for this list (0 = All, 1 = Archived).
+    pub fn folder_id(self) -> i64 {
+        match self {
+            Self::Main => 0,
+            Self::Archive => 1,
+            Self::Folder(id) => id,
+        }
+    }
+}
+
+/// One server `ChatPosition` applied to a dialog row: the order sort
+/// key for its list and whether that list pins the chat. Order 0 means
+/// "removed from this list" (TDLib semantics), not "unknown".
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChatPositionPatch {
+    pub chat_id: ChatId,
+    pub list: ChatListKind,
+    pub order: i64,
+    pub pinned: bool,
+}
+
 /// One registered proxy server for the Settings proxy page.
 /// Credentials are deliberately not carried here.
 #[derive(Debug, Clone, PartialEq, Eq)]

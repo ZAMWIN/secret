@@ -615,6 +615,90 @@ fn ordered_before(a: &Chat, b: &Chat) -> bool {
     }
 }
 
+/// Apply one server position to a row, mirroring how `map_chat`
+/// derives the same fields from a full chat snapshot: membership in
+/// `server_folders` (order 0 removes the list), `archived` from the
+/// archive list, the sort `order` from the main list (archive list
+/// only when the chat is not in main), and pinning. A main-list patch
+/// is authoritative for the pin flag; folder/archive patches can only
+/// set it (the row model does not track pins per list).
+pub(crate) fn apply_position(chat: &mut Chat, patch: &crate::model::ChatPositionPatch) {
+    use crate::model::ChatListKind;
+    let list_id = patch.list.folder_id();
+    if patch.order == 0 {
+        chat.server_folders.retain(|id| *id != list_id);
+        match patch.list {
+            ChatListKind::Main => {
+                if chat.server_folders.contains(&1) {
+                    chat.archived = true;
+                }
+                chat.order = 0;
+            }
+            ChatListKind::Archive => {
+                chat.archived = chat.server_folders.contains(&1);
+            }
+            ChatListKind::Folder(_) => {}
+        }
+    } else {
+        if !chat.server_folders.contains(&list_id) {
+            chat.server_folders.push(list_id);
+        }
+        match patch.list {
+            ChatListKind::Main => {
+                chat.archived = false;
+                chat.order = patch.order;
+            }
+            ChatListKind::Archive => {
+                chat.archived = true;
+                if !chat.server_folders.contains(&0) {
+                    chat.order = patch.order;
+                }
+            }
+            ChatListKind::Folder(_) => {}
+        }
+    }
+    if patch.pinned {
+        chat.pinned = true;
+    } else if matches!(patch.list, ChatListKind::Main) {
+        chat.pinned = false;
+    }
+}
+
+/// Apply a list enter/leave event: membership and the archived flag
+/// only — no order or pin change (those ride position events).
+pub(crate) fn apply_list_membership(
+    chat: &mut Chat,
+    list: crate::model::ChatListKind,
+    added: bool,
+) {
+    use crate::model::ChatListKind;
+    let list_id = list.folder_id();
+    if added {
+        if !chat.server_folders.contains(&list_id) {
+            chat.server_folders.push(list_id);
+        }
+    } else {
+        chat.server_folders.retain(|id| *id != list_id);
+    }
+    match list {
+        ChatListKind::Main => {
+            if added {
+                chat.archived = false;
+            } else if chat.server_folders.contains(&1) {
+                chat.archived = true;
+            }
+        }
+        ChatListKind::Archive => {
+            if added {
+                chat.archived = true;
+            } else {
+                chat.archived = chat.server_folders.contains(&1);
+            }
+        }
+        ChatListKind::Folder(_) => {}
+    }
+}
+
 /// Rebuild one chat's folder membership from the current folder rules.
 ///
 /// Server-supplied memberships (`server_folders`, from TDLib list

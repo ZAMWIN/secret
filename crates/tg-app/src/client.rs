@@ -10,8 +10,8 @@ use std::sync::Arc;
 
 use crate::delta::{LoginStep, Me, Profile};
 use crate::model::{
-    AvatarTarget, Chat, ChatId, DeleteScope, Folder, Message, MsgId, RasterImage, Reaction,
-    SearchHit, StickerRef,
+    AvatarTarget, Chat, ChatId, ChatListKind, ChatPositionPatch, DeleteScope, Folder, Message,
+    MsgId, Preview, RasterImage, Reaction, SearchHit, StickerRef,
 };
 
 /// Result of accepting an optimistic send.
@@ -75,6 +75,31 @@ pub enum LiveEvent {
     },
     /// A chat row changed outside a new message (position, pin, last message).
     ChatUpsert(Chat),
+    /// Server position for one chat in one list, applied to State as
+    /// sent — dialog order is the server's, never inferred locally.
+    ChatPosition(ChatPositionPatch),
+    /// Last-message change carrying its preview fields and the chat's
+    /// new positions in the same event.
+    ChatLastMessage {
+        chat_id: ChatId,
+        preview: Preview,
+        date: i64,
+        preview_outgoing: bool,
+        positions: Vec<ChatPositionPatch>,
+    },
+    /// Incoming messages were read elsewhere: authoritative unread count.
+    ChatReadInbox {
+        chat_id: ChatId,
+        unread_count: u32,
+    },
+    /// A brand-new chat arrived whole in the update payload.
+    NewChat(Chat),
+    /// A chat entered or left one list (main/archive/folder).
+    ChatListMembership {
+        chat_id: ChatId,
+        list: ChatListKind,
+        added: bool,
+    },
     /// The full folder list changed (custom folders arrived or changed).
     Folders(Vec<Folder>),
     Typing {

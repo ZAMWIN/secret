@@ -130,18 +130,25 @@ same per-file pattern. Candidate for revisit — not decided by agents.
   broadcast has no replay); TdTg bootstraps folder waits 5 s. A deferred
   subscribe loses the post-authorization `updateChatFolders` burst on
   fast session restore.
-- **Broadcast lag recovery:** both buffers are 8192 (sized for a full
-  startup sync burst; owner log 2026-12-13 showed 833 skipped at 256).
-  The bridge loop never awaits RPC/decode inline (`NewMessage`,
-  send-failed fallback and file finish run off-loop; chat upserts
-  coalesce to one fetch loop per chat), so it keeps draining td-core
-  at wire speed. td-core `UpdateStream::recv` returns `Err(Lagged)`
-  once instead of skipping silently; the bridge emits
+- **Broadcast lag recovery & event-applied dialog state:** both
+  buffers are 8192 (sized for a full startup sync burst; owner log
+  2026-12-13 showed 833 skipped at 256). The bridge loop never awaits
+  RPC/decode inline (`NewMessage`, send-failed fallback and file
+  finish run off-loop), so it keeps draining td-core at wire speed.
+  Dialog state comes from the update payloads themselves
+  (`updateChatPosition` order/pin/list, `updateChatLastMessage`
+  preview+positions, `updateChatReadInbox` unread, `updateNewChat`,
+  list added/removed) applied straight to State — never inferred
+  from message arrival and never re-read via `getChat` mid-sync
+  (T20 redesign 2026-12-14; the earlier order-bump/coalesced-upsert
+  heuristics are gone). td-core `UpdateStream::recv` returns
+  `Err(Lagged)` once instead of skipping silently; the bridge emits
   `LiveEvent::Resync`; the Worker's lag recovery refetches dialogs +
-  folders + the open chat's newest page (owner production-freeze
-  report 2026-12-13, T20 — resync alone raced the ongoing tdjson
-  sync and returned the pre-sync snapshot, hence buffers + coalescing
-  as the primary fix; owner live confirmation Manual-pending).
+  folders + the open chat's newest page as the reserve path (owner
+  live confirmation Manual-pending). Read requests through
+  `td_core::call` are time-bounded (30 s) so one unanswered tdjson
+  call cannot wedge the serial worker; mutating calls use
+  `td_core::call_mutating` without a clock.
 - **Theme:** the active theme is thread-local (`set_active_theme`);
   toggling bumps `feed_revision` so `lazy`-built feed rows rebuild with
   the new palette. Day `chat_bg` is a flat pixel — no wallpaper.

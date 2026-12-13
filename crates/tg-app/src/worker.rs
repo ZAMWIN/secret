@@ -1299,6 +1299,22 @@ impl<C: TgClient> Worker<C> {
         });
     }
 
+    /// Patch one dialog row from a live event payload and publish it.
+    /// Unknown chats are dropped: bootstrap/DialogPage/NewChat own
+    /// row creation, events only refine rows that exist.
+    fn patch_chat_row(&mut self, chat_id: i64, patch: impl FnOnce(&mut crate::model::Chat)) {
+        if let Some(mut found) = self
+            .state
+            .chats
+            .iter()
+            .find(|row| row.id == chat_id)
+            .cloned()
+        {
+            patch(&mut found);
+            self.apply(Delta::ChatUpsert(found));
+        }
+    }
+
     async fn live_event(&mut self, event: LiveEvent) {
         match event {
             LiveEvent::Disconnected(error) => self.apply(Delta::Status(Status::Error(error))),
@@ -1343,24 +1359,10 @@ impl<C: TgClient> Worker<C> {
                         None => Preview::Text(message.text.clone()),
                     };
                     found.date = message.date;
-                    // A new message also moves the chat up: tdjson may
-                    // deliver the message without a ChatPosition update
-                    // (offline-sync arrivals), leaving the stale Friday
-                    // `order` in charge of the sort (T20 probe: fresh
-                    // dates in State, Friday chats still on top). Bump
-                    // above the other non-pinned rows; a later server
-                    // position upsert overwrites with the real order.
-                    if !found.pinned && message.date > 0 {
-                        let top = self
-                            .state
-                            .chats
-                            .iter()
-                            .filter(|row| !row.pinned)
-                            .map(|row| row.order)
-                            .max()
-                            .unwrap_or(0);
-                        found.order = top.saturating_add(1);
-                    }
+                    // Order is the server's: the accompanying
+                    // ChatPosition/ChatLastMessage events move the row
+                    // (T20 redesign). Arrival order must never decide
+                    // the sort — a sync burst would otherwise win.
                     if self.state.selected != Some(chat) && !message.outgoing {
                         found.unread = found.unread.saturating_add(1);
                     }
@@ -1454,6 +1456,47 @@ impl<C: TgClient> Worker<C> {
                 }
             }
             LiveEvent::ChatUpsert(chat) => self.apply(Delta::ChatUpsert(chat)),
+            LiveEvent::ChatPosition(patch) => {
+                let chat_id = patch.chat_id;
+                self.patch_chat_row(chat_id, |row| {
+                    crate::state::apply_position(row, &patch);
+                });
+            }
+            LiveEvent::ChatLastMessage {
+                chat_id,
+                preview,
+                date,
+                preview_outgoing,
+                positions,
+            } => {
+                self.patch_chat_row(chat_id, |row| {
+                    row.preview = preview;
+                    row.date = date;
+                    row.preview_outgoing = preview_outgoing;
+                    for position in &positions {
+                        crate::state::apply_position(row, position);
+                    }
+                });
+            }
+            LiveEvent::ChatReadInbox {
+                chat_id,
+                unread_count,
+            } => {
+                self.patch_chat_row(chat_id, |row| {
+                    row.unread = unread_count;
+                });
+                self.publish_unread();
+            }
+            LiveEvent::NewChat(chat) => self.apply(Delta::ChatUpsert(chat)),
+            LiveEvent::ChatListMembership {
+                chat_id,
+                list,
+                added,
+            } => {
+                self.patch_chat_row(chat_id, |row| {
+                    crate::state::apply_list_membership(row, list, added);
+                });
+            }
             LiveEvent::Resync => self.recover_after_lag().await,
             LiveEvent::Folders(folders) => self.apply(Delta::Folders(folders)),
             LiveEvent::SendFailed { random_id, error } => {
@@ -2681,14 +2724,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_new_message_moves_its_chat_above_friday_ordered_rows() {
-        // T20 probe evidence (owner prod run): fresh dates reached the
-        // shell state while the top rows still showed Friday chats —
-        // the live handler refreshed preview/date but kept the stale
-        // server `order`, so the row never moved up. A new message
-        // must bump a non-pinned row above the other non-pinned rows
-        // (a following ChatPosition upsert, when tdjson sends one,
-        // overwrites this with the server order).
+    async fn server_position_events_set_the_dialog_order_not_arrival_order() {
+        // T20 redesign: dialog order comes from the server's own
+        // ChatPosition events applied to State, never from guessing at
+        // message arrival (the removed order-bump heuristic ordered a
+        // sync burst by arrival, not by the server). A new message
+        // refreshes preview/date but leaves order alone; the position
+        // event that accompanies it moves the row.
         let mock = MockTg::new();
         let live = mock.subscribe();
         let (_actions, action_rx) = mpsc::unbounded_channel();
@@ -2747,8 +2789,10 @@ mod tests {
             }))
             .await;
 
+        // The message alone does not reorder: preview/date move, the
+        // server order (and therefore the row position) does not.
         let ids: Vec<i64> = worker.state.chats.iter().map(|chat| chat.id).collect();
-        assert_eq!(ids, vec![9, 11, 10], "pinned stays top, fresh chat next");
+        assert_eq!(ids, vec![9, 10, 11], "arrival alone must not reorder");
         let row = worker
             .state
             .chats
@@ -2757,6 +2801,162 @@ mod tests {
             .expect("chat 11 listed");
         assert_eq!(row.preview, Preview::Text("sunday hello".into()));
         assert_eq!(row.date, 1_797_200_000);
+        assert_eq!(row.order, 400, "order waits for the position event");
+
+        // The server position event moves the row (below pinned 9).
+        worker
+            .live_event(LiveEvent::ChatPosition(crate::model::ChatPositionPatch {
+                chat_id: 11,
+                list: crate::model::ChatListKind::Main,
+                order: 600,
+                pinned: false,
+            }))
+            .await;
+        let ids: Vec<i64> = worker.state.chats.iter().map(|chat| chat.id).collect();
+        assert_eq!(ids, vec![9, 11, 10], "server order 600 lifts chat 11");
+
+        // A later position for chat 10 wins over arrival order.
+        worker
+            .live_event(LiveEvent::ChatPosition(crate::model::ChatPositionPatch {
+                chat_id: 10,
+                list: crate::model::ChatListKind::Main,
+                order: 700,
+                pinned: false,
+            }))
+            .await;
+        let ids: Vec<i64> = worker.state.chats.iter().map(|chat| chat.id).collect();
+        assert_eq!(ids, vec![9, 10, 11], "server order 700 lifts chat 10 back");
+    }
+
+    #[tokio::test]
+    async fn a_zero_order_position_removes_the_chat_from_that_list() {
+        let mock = MockTg::new();
+        let live = mock.subscribe();
+        let (_actions, action_rx) = mpsc::unbounded_channel();
+        let (delta_tx, _deltas) = mpsc::unbounded_channel();
+        let mut worker = Worker::new(mock, live, action_rx, delta_tx);
+        let mut archived = stale_chat_10();
+        archived.archived = true;
+        archived.order = 300;
+        archived.server_folders = vec![1];
+        archived.folders = vec![1];
+        worker.state.apply(Delta::Chats(vec![archived]));
+
+        worker
+            .live_event(LiveEvent::ChatPosition(crate::model::ChatPositionPatch {
+                chat_id: 10,
+                list: crate::model::ChatListKind::Archive,
+                order: 0,
+                pinned: false,
+            }))
+            .await;
+
+        let row = &worker.state.chats[0];
+        assert!(!row.archived, "order 0 leaves the archive list");
+        assert!(!row.server_folders.contains(&1), "archive membership gone");
+        assert!(!row.folders.contains(&1), "derived folders follow");
+    }
+
+    #[tokio::test]
+    async fn a_read_inbox_event_sets_the_unread_count_authoritatively() {
+        let mock = MockTg::new();
+        let live = mock.subscribe();
+        let (_actions, action_rx) = mpsc::unbounded_channel();
+        let (delta_tx, _deltas) = mpsc::unbounded_channel();
+        let mut worker = Worker::new(mock, live, action_rx, delta_tx);
+        let mut row = stale_chat_10();
+        row.unread = 5;
+        worker.state.apply(Delta::Chats(vec![row]));
+
+        worker
+            .live_event(LiveEvent::ChatReadInbox {
+                chat_id: 10,
+                unread_count: 2,
+            })
+            .await;
+        assert_eq!(unread_of(&worker, 10), Some(2), "server count, not a guess");
+
+        worker
+            .live_event(LiveEvent::ChatReadInbox {
+                chat_id: 10,
+                unread_count: 0,
+            })
+            .await;
+        assert_eq!(unread_of(&worker, 10), Some(0));
+    }
+
+    #[tokio::test]
+    async fn a_last_message_event_updates_preview_and_positions_together() {
+        let mock = MockTg::new();
+        let live = mock.subscribe();
+        let (_actions, action_rx) = mpsc::unbounded_channel();
+        let (delta_tx, _deltas) = mpsc::unbounded_channel();
+        let mut worker = Worker::new(mock, live, action_rx, delta_tx);
+        let mut top = stale_chat_10();
+        top.order = 500;
+        let mut quiet = stale_chat_10();
+        quiet.id = 11;
+        quiet.order = 400;
+        worker.state.apply(Delta::Chats(vec![top, quiet]));
+
+        worker
+            .live_event(LiveEvent::ChatLastMessage {
+                chat_id: 11,
+                preview: Preview::Text("see you soon".into()),
+                date: 1_797_300_000,
+                preview_outgoing: false,
+                positions: vec![crate::model::ChatPositionPatch {
+                    chat_id: 11,
+                    list: crate::model::ChatListKind::Main,
+                    order: 900,
+                    pinned: false,
+                }],
+            })
+            .await;
+
+        let ids: Vec<i64> = worker.state.chats.iter().map(|chat| chat.id).collect();
+        assert_eq!(
+            ids,
+            vec![11, 10],
+            "position in the same event lifts the row"
+        );
+        let row = worker
+            .state
+            .chats
+            .iter()
+            .find(|chat| chat.id == 11)
+            .expect("chat 11 listed");
+        assert_eq!(row.preview, Preview::Text("see you soon".into()));
+        assert_eq!(row.date, 1_797_300_000);
+        assert_eq!(row.order, 900);
+    }
+
+    #[tokio::test]
+    async fn a_new_chat_event_inserts_its_row_in_server_order() {
+        let mock = MockTg::new();
+        let live = mock.subscribe();
+        let (_actions, action_rx) = mpsc::unbounded_channel();
+        let (delta_tx, _deltas) = mpsc::unbounded_channel();
+        let mut worker = Worker::new(mock, live, action_rx, delta_tx);
+        let mut top = stale_chat_10();
+        top.order = 500;
+        let mut quiet = stale_chat_10();
+        quiet.id = 11;
+        quiet.order = 400;
+        worker.state.apply(Delta::Chats(vec![top, quiet]));
+        let mut fresh = stale_chat_10();
+        fresh.id = 12;
+        fresh.title = "Newcomer".into();
+        fresh.order = 450;
+
+        worker.live_event(LiveEvent::NewChat(fresh)).await;
+
+        let ids: Vec<i64> = worker.state.chats.iter().map(|chat| chat.id).collect();
+        assert_eq!(
+            ids,
+            vec![10, 12, 11],
+            "inserted by server order, not appended"
+        );
     }
 
     #[tokio::test]

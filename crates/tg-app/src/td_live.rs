@@ -6,7 +6,7 @@
 //! [`LiveEvent`]s. Downloads become `MediaReady`, `FullPhotoReady` or
 //! `AvatarReady` once TDLib reports the file as locally complete.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -25,37 +25,29 @@ use crate::td_real::{map_message, map_reactions};
 /// safety net for anything larger.
 const LIVE_BUFFER: usize = 8192;
 
-/// Per-chat coalescing for position/last-message upserts: at most one
-/// fetch loop per chat; repeats during a fetch mark the chat dirty so
-/// the loop fetches once more (freshest snapshot) instead of spawning
-/// a task per update during a sync burst.
-#[derive(Debug, Default)]
-struct UpsertCoalescer {
-    running: HashSet<ChatId>,
-    dirty: HashSet<ChatId>,
+/// Map one TDLib chat list to the model list kind (folder ids already
+/// offset into model space).
+fn list_kind(list: &tdlib_rs::enums::ChatList) -> crate::model::ChatListKind {
+    match list {
+        tdlib_rs::enums::ChatList::Main => crate::model::ChatListKind::Main,
+        tdlib_rs::enums::ChatList::Archive => crate::model::ChatListKind::Archive,
+        tdlib_rs::enums::ChatList::Folder(folder) => crate::model::ChatListKind::Folder(
+            crate::td_real::FOLDER_OFFSET + i64::from(folder.chat_folder_id),
+        ),
+    }
 }
 
-impl UpsertCoalescer {
-    /// True when the caller should start the fetch loop for this chat.
-    fn request(&mut self, chat_id: ChatId) -> bool {
-        if self.running.insert(chat_id) {
-            true
-        } else {
-            self.dirty.insert(chat_id);
-            false
-        }
-    }
-
-    /// One fetch iteration finished. True when repeats arrived during
-    /// it and the loop must fetch again; otherwise the chat leaves the
-    /// running set.
-    fn finish(&mut self, chat_id: ChatId) -> bool {
-        if self.dirty.remove(&chat_id) {
-            true
-        } else {
-            self.running.remove(&chat_id);
-            false
-        }
+/// Map one TDLib `ChatPosition` payload into the plain patch the
+/// worker applies (T20 redesign: no re-read of the chat).
+fn position_patch(
+    chat_id: ChatId,
+    position: &tdlib_rs::types::ChatPosition,
+) -> crate::model::ChatPositionPatch {
+    crate::model::ChatPositionPatch {
+        chat_id,
+        list: list_kind(&position.list),
+        order: position.order,
+        pinned: position.is_pinned,
     }
 }
 
@@ -174,8 +166,6 @@ pub struct LiveBridge {
     /// Chat titles for typing indicators, fetched once per chat instead
     /// of one `get_chat` round-trip per typing update.
     typing_names: Arc<Mutex<HashMap<i64, String>>>,
-    /// In-flight chat upsert loops (see `UpsertCoalescer`).
-    upserts: Arc<std::sync::Mutex<UpsertCoalescer>>,
 }
 
 impl Default for LiveBridge {
@@ -195,7 +185,6 @@ impl LiveBridge {
             folders_ready: Arc::default(),
             sender_names: Arc::default(),
             typing_names: Arc::default(),
-            upserts: Arc::default(),
         }
     }
 
@@ -298,8 +287,8 @@ impl LiveBridge {
                 // cache miss, and the bridge loop must keep draining
                 // td-core during a sync burst or the transport buffer
                 // overflows (owner log 2026-12-13). Feed order is by
-                // message id in State; previews are corrected by the
-                // coalesced chat upserts flowing behind this.
+                // message id in State; order and previews are set by
+                // the position/last-message events flowing behind this.
                 let bridge = Arc::clone(self);
                 let client = client.clone();
                 let names = Arc::clone(&self.sender_names);
@@ -453,12 +442,72 @@ impl LiveBridge {
                 }
             }
             Update::ChatPosition(update) => {
-                self.spawn_chat_upsert(update.chat_id, client);
+                self.emit(LiveEvent::ChatPosition(position_patch(
+                    update.chat_id,
+                    &update.position,
+                )));
             }
             Update::ChatLastMessage(update) => {
-                if update.last_message.is_some() {
-                    self.spawn_chat_upsert(update.chat_id, client);
+                // The event carries both the new last message and the
+                // chat's positions: apply them as sent (T20 redesign)
+                // instead of re-reading the chat mid-sync.
+                let positions: Vec<crate::model::ChatPositionPatch> = update
+                    .positions
+                    .iter()
+                    .map(|position| position_patch(update.chat_id, position))
+                    .collect();
+                match &update.last_message {
+                    Some(last) => {
+                        let mapped = map_message(last);
+                        let preview = match mapped.media {
+                            Some(kind) => crate::model::Preview::Media {
+                                kind,
+                                caption: mapped.text.clone(),
+                            },
+                            None => crate::model::Preview::Text(mapped.text.clone()),
+                        };
+                        self.emit(LiveEvent::ChatLastMessage {
+                            chat_id: update.chat_id,
+                            preview,
+                            date: mapped.date,
+                            preview_outgoing: mapped.outgoing,
+                            positions,
+                        });
+                    }
+                    None => {
+                        for patch in positions {
+                            self.emit(LiveEvent::ChatPosition(patch));
+                        }
+                    }
                 }
+            }
+            Update::ChatReadInbox(update) => {
+                self.emit(LiveEvent::ChatReadInbox {
+                    chat_id: update.chat_id,
+                    unread_count: u32::try_from(update.unread_count.max(0)).unwrap_or(u32::MAX),
+                });
+            }
+            Update::NewChat(update) => {
+                self.emit(LiveEvent::NewChat(crate::td_real::map_chat(&update.chat)));
+            }
+            Update::ChatAddedToList(update) => {
+                self.emit(LiveEvent::ChatListMembership {
+                    chat_id: update.chat_id,
+                    list: list_kind(&update.chat_list),
+                    added: true,
+                });
+            }
+            Update::ChatRemovedFromList(update) => {
+                self.emit(LiveEvent::ChatListMembership {
+                    chat_id: update.chat_id,
+                    list: list_kind(&update.chat_list),
+                    added: false,
+                });
+            }
+            Update::Unknown(_) => {
+                // Drift-tolerant catch-all (lib-session-1): count at
+                // debug only — payload stays unlogged.
+                tracing::debug!("unknown TDLib update discarded");
             }
             Update::File(update) => {
                 // Off-loop: finishing a photo/avatar awaits a raster
@@ -489,41 +538,6 @@ impl LiveBridge {
         }
     }
 
-    /// Fire-and-forget chat upsert: position bursts must not stall the
-    /// bridge loop behind one get_chat each, and must not spawn a task
-    /// per update either (a startup sync burst carries several
-    /// position updates per chat). One loop per chat fetches fresh
-    /// state; repeats during a fetch coalesce into one more fetch.
-    fn spawn_chat_upsert(self: &Arc<Self>, chat_id: ChatId, client: &TdClient) {
-        let should_start = {
-            let mut coalescer = match self.upserts.lock() {
-                Ok(guard) => guard,
-                Err(poisoned) => poisoned.into_inner(),
-            };
-            coalescer.request(chat_id)
-        };
-        if !should_start {
-            return;
-        }
-        let bridge = Arc::clone(self);
-        let client = client.clone();
-        tokio::spawn(async move {
-            loop {
-                bridge.emit_chat_upsert(chat_id, &client).await;
-                let again = {
-                    let mut coalescer = match bridge.upserts.lock() {
-                        Ok(guard) => guard,
-                        Err(poisoned) => poisoned.into_inner(),
-                    };
-                    coalescer.finish(chat_id)
-                };
-                if !again {
-                    break;
-                }
-            }
-        });
-    }
-
     /// Fire-and-forget edited-message refetch, off the bridge loop.
     fn spawn_edited(self: &Arc<Self>, chat_id: ChatId, message_id: MsgId, client: &TdClient) {
         let bridge = Arc::clone(self);
@@ -531,19 +545,6 @@ impl LiveBridge {
         tokio::spawn(async move {
             bridge.emit_edited(chat_id, message_id, &client).await;
         });
-    }
-
-    /// Re-fetch one chat row after a position/last-message update, so the
-    /// sidebar gets the server order, pin state and preview in one upsert.
-    async fn emit_chat_upsert(&self, chat_id: ChatId, client: &TdClient) {
-        match td_core::call(tdlib_rs::functions::get_chat(chat_id, client.id())).await {
-            Ok(tdlib_rs::enums::Chat::Chat(chat)) => {
-                self.emit(LiveEvent::ChatUpsert(crate::td_real::map_chat(&chat)));
-            }
-            Err(error) => {
-                tracing::warn!(class = error_class(&error), "chat upsert fetch failed");
-            }
-        }
     }
 
     /// Re-read one edited message and forward its new snapshot.
@@ -739,24 +740,40 @@ mod tests {
     }
 
     #[test]
-    fn upsert_requests_coalesce_per_chat_until_the_running_fetch_finishes() {
-        // Startup sync burst (owner log 2026-12-13): hundreds of
-        // position updates arrive at once. One fetch per chat in
-        // flight; repeats during the fetch mark the chat dirty so the
-        // running loop fetches one more (freshest) snapshot instead of
-        // spawning a task per update.
-        let mut coalescer = super::UpsertCoalescer::default();
-        assert!(coalescer.request(10), "first request starts the loop");
-        assert!(!coalescer.request(10), "repeat coalesces");
-        assert!(!coalescer.request(10), "repeat still coalesces");
-        assert!(coalescer.finish(10), "dirty: fetch again");
-        assert!(!coalescer.finish(10), "clean finish stops the loop");
-        assert!(
-            coalescer.request(10),
-            "after finishing, a new request starts again"
+    fn position_payloads_map_to_patches_without_a_refetch() {
+        // T20 redesign: the update payload itself is the source of
+        // truth (order/pin/list), mapped purely — no getChat round-trip
+        // that could read a mid-sync snapshot.
+        let patch = super::position_patch(
+            42,
+            &tdlib_rs::types::ChatPosition {
+                list: tdlib_rs::enums::ChatList::Folder(tdlib_rs::types::ChatListFolder {
+                    chat_folder_id: 3,
+                }),
+                order: 777,
+                is_pinned: true,
+                source: None,
+            },
         );
-        assert!(coalescer.request(11), "other chats are independent");
-        assert!(!coalescer.finish(11), "independent chat finishes clean");
+        assert_eq!(patch.chat_id, 42);
+        assert_eq!(
+            patch.list,
+            crate::model::ChatListKind::Folder(crate::td_real::FOLDER_OFFSET + 3)
+        );
+        assert_eq!(patch.order, 777);
+        assert!(patch.pinned);
+
+        let archive = super::position_patch(
+            42,
+            &tdlib_rs::types::ChatPosition {
+                list: tdlib_rs::enums::ChatList::Archive,
+                order: 0,
+                is_pinned: false,
+                source: None,
+            },
+        );
+        assert_eq!(archive.list, crate::model::ChatListKind::Archive);
+        assert_eq!(archive.order, 0, "zero means removed from that list");
     }
 
     #[test]
