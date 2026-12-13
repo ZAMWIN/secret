@@ -130,12 +130,18 @@ same per-file pattern. Candidate for revisit — not decided by agents.
   broadcast has no replay); TdTg bootstraps folder waits 5 s. A deferred
   subscribe loses the post-authorization `updateChatFolders` burst on
   fast session restore.
-- **Broadcast lag recovery:** both buffers are 256. td-core
-  `UpdateStream::recv` returns `Err(Lagged)` once instead of skipping
-  silently; the bridge emits `LiveEvent::Resync`; the Worker's lag
-  recovery refetches dialogs + folders + the open chat's newest page
-  (owner production-freeze report 2026-12-13, T20 — reproduced in
-  mock tests; owner live confirmation Manual-pending).
+- **Broadcast lag recovery:** both buffers are 8192 (sized for a full
+  startup sync burst; owner log 2026-12-13 showed 833 skipped at 256).
+  The bridge loop never awaits RPC/decode inline (`NewMessage`,
+  send-failed fallback and file finish run off-loop; chat upserts
+  coalesce to one fetch loop per chat), so it keeps draining td-core
+  at wire speed. td-core `UpdateStream::recv` returns `Err(Lagged)`
+  once instead of skipping silently; the bridge emits
+  `LiveEvent::Resync`; the Worker's lag recovery refetches dialogs +
+  folders + the open chat's newest page (owner production-freeze
+  report 2026-12-13, T20 — resync alone raced the ongoing tdjson
+  sync and returned the pre-sync snapshot, hence buffers + coalescing
+  as the primary fix; owner live confirmation Manual-pending).
 - **Theme:** the active theme is thread-local (`set_active_theme`);
   toggling bumps `feed_revision` so `lazy`-built feed rows rebuild with
   the new palette. Day `chat_bg` is a flat pixel — no wallpaper.

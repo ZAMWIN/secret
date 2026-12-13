@@ -6,7 +6,7 @@
 //! [`LiveEvent`]s. Downloads become `MediaReady`, `FullPhotoReady` or
 //! `AvatarReady` once TDLib reports the file as locally complete.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -18,6 +18,46 @@ use tokio::sync::{broadcast, Mutex};
 use crate::client::LiveEvent;
 use crate::model::{AvatarTarget, ChatId, MsgId, RasterImage};
 use crate::td_real::{map_message, map_reactions};
+
+/// Live-event broadcast capacity. Must absorb a full startup sync
+/// burst (owner log 2026-12-13: 833 events skipped at 256 while the
+/// worker was still bootstrapping); `LiveEvent::Resync` remains the
+/// safety net for anything larger.
+const LIVE_BUFFER: usize = 8192;
+
+/// Per-chat coalescing for position/last-message upserts: at most one
+/// fetch loop per chat; repeats during a fetch mark the chat dirty so
+/// the loop fetches once more (freshest snapshot) instead of spawning
+/// a task per update during a sync burst.
+#[derive(Debug, Default)]
+struct UpsertCoalescer {
+    running: HashSet<ChatId>,
+    dirty: HashSet<ChatId>,
+}
+
+impl UpsertCoalescer {
+    /// True when the caller should start the fetch loop for this chat.
+    fn request(&mut self, chat_id: ChatId) -> bool {
+        if self.running.insert(chat_id) {
+            true
+        } else {
+            self.dirty.insert(chat_id);
+            false
+        }
+    }
+
+    /// One fetch iteration finished. True when repeats arrived during
+    /// it and the loop must fetch again; otherwise the chat leaves the
+    /// running set.
+    fn finish(&mut self, chat_id: ChatId) -> bool {
+        if self.dirty.remove(&chat_id) {
+            true
+        } else {
+            self.running.remove(&chat_id);
+            false
+        }
+    }
+}
 
 /// Decoded long edge for a lightbox photo.
 const LIGHTBOX_EDGE: u32 = 1440;
@@ -134,6 +174,8 @@ pub struct LiveBridge {
     /// Chat titles for typing indicators, fetched once per chat instead
     /// of one `get_chat` round-trip per typing update.
     typing_names: Arc<Mutex<HashMap<i64, String>>>,
+    /// In-flight chat upsert loops (see `UpsertCoalescer`).
+    upserts: Arc<std::sync::Mutex<UpsertCoalescer>>,
 }
 
 impl Default for LiveBridge {
@@ -145,7 +187,7 @@ impl Default for LiveBridge {
 impl LiveBridge {
     /// Create the bridge; nothing is subscribed until [`Self::spawn`].
     pub fn new() -> Self {
-        let (live, _) = broadcast::channel(256);
+        let (live, _) = broadcast::channel(LIVE_BUFFER);
         Self {
             live,
             pending: Arc::default(),
@@ -153,6 +195,7 @@ impl LiveBridge {
             folders_ready: Arc::default(),
             sender_names: Arc::default(),
             typing_names: Arc::default(),
+            upserts: Arc::default(),
         }
     }
 
@@ -247,8 +290,20 @@ impl LiveBridge {
     async fn handle(self: &Arc<Self>, update: Update, client: &TdClient) {
         match update {
             Update::NewMessage(update) => {
-                let message = named(map_message(&update.message), client, &self.sender_names).await;
-                self.emit(LiveEvent::NewMessage(message));
+                // Off-loop: sender-name resolution can cost an RPC on a
+                // cache miss, and the bridge loop must keep draining
+                // td-core during a sync burst or the transport buffer
+                // overflows (owner log 2026-12-13). Feed order is by
+                // message id in State; previews are corrected by the
+                // coalesced chat upserts flowing behind this.
+                let bridge = Arc::clone(self);
+                let client = client.clone();
+                let names = Arc::clone(&self.sender_names);
+                let message = map_message(&update.message);
+                tokio::spawn(async move {
+                    let message = named(message, &client, &names).await;
+                    bridge.emit(LiveEvent::NewMessage(message));
+                });
             }
             Update::MessageContent(update) => {
                 self.spawn_edited(update.chat_id, update.message_id, client);
@@ -381,9 +436,15 @@ impl LiveBridge {
                         ),
                     }),
                     None => {
-                        let message =
-                            named(map_message(&update.message), client, &self.sender_names).await;
-                        self.emit(LiveEvent::Edited(message));
+                        // Off-loop like NewMessage (see there).
+                        let bridge = Arc::clone(self);
+                        let client = client.clone();
+                        let names = Arc::clone(&self.sender_names);
+                        let message = map_message(&update.message);
+                        tokio::spawn(async move {
+                            let message = named(message, &client, &names).await;
+                            bridge.emit(LiveEvent::Edited(message));
+                        });
                     }
                 }
             }
@@ -395,7 +456,15 @@ impl LiveBridge {
                     self.spawn_chat_upsert(update.chat_id, client);
                 }
             }
-            Update::File(update) => self.file(update.file).await,
+            Update::File(update) => {
+                // Off-loop: finishing a photo/avatar awaits a raster
+                // decode, which must not stall the bridge loop.
+                let bridge = Arc::clone(self);
+                let file = update.file;
+                tokio::spawn(async move {
+                    bridge.file(file).await;
+                });
+            }
             Update::ChatFolders(update) => {
                 *self.folders.lock().await = update.chat_folders.clone();
                 self.folders_ready.notify_one();
@@ -417,13 +486,37 @@ impl LiveBridge {
     }
 
     /// Fire-and-forget chat upsert: position bursts must not stall the
-    /// bridge loop behind one get_chat each. Each task fetches fresh
-    /// state when it runs, so a late task still emits current data.
+    /// bridge loop behind one get_chat each, and must not spawn a task
+    /// per update either (a startup sync burst carries several
+    /// position updates per chat). One loop per chat fetches fresh
+    /// state; repeats during a fetch coalesce into one more fetch.
     fn spawn_chat_upsert(self: &Arc<Self>, chat_id: ChatId, client: &TdClient) {
+        let should_start = {
+            let mut coalescer = match self.upserts.lock() {
+                Ok(guard) => guard,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            coalescer.request(chat_id)
+        };
+        if !should_start {
+            return;
+        }
         let bridge = Arc::clone(self);
         let client = client.clone();
         tokio::spawn(async move {
-            bridge.emit_chat_upsert(chat_id, &client).await;
+            loop {
+                bridge.emit_chat_upsert(chat_id, &client).await;
+                let again = {
+                    let mut coalescer = match bridge.upserts.lock() {
+                        Ok(guard) => guard,
+                        Err(poisoned) => poisoned.into_inner(),
+                    };
+                    coalescer.finish(chat_id)
+                };
+                if !again {
+                    break;
+                }
+            }
         });
     }
 
@@ -639,6 +732,36 @@ mod tests {
 
         let other = super::error_class(&anyhow::anyhow!("C:\\Users\\zam\\x"));
         assert_eq!(other, "other");
+    }
+
+    #[test]
+    fn upsert_requests_coalesce_per_chat_until_the_running_fetch_finishes() {
+        // Startup sync burst (owner log 2026-12-13): hundreds of
+        // position updates arrive at once. One fetch per chat in
+        // flight; repeats during the fetch mark the chat dirty so the
+        // running loop fetches one more (freshest) snapshot instead of
+        // spawning a task per update.
+        let mut coalescer = super::UpsertCoalescer::default();
+        assert!(coalescer.request(10), "first request starts the loop");
+        assert!(!coalescer.request(10), "repeat coalesces");
+        assert!(!coalescer.request(10), "repeat still coalesces");
+        assert!(coalescer.finish(10), "dirty: fetch again");
+        assert!(!coalescer.finish(10), "clean finish stops the loop");
+        assert!(
+            coalescer.request(10),
+            "after finishing, a new request starts again"
+        );
+        assert!(coalescer.request(11), "other chats are independent");
+        assert!(!coalescer.finish(11), "independent chat finishes clean");
+    }
+
+    #[test]
+    fn live_buffer_covers_a_startup_sync_burst() {
+        // Owner log: 833 events skipped at capacity 256 while the
+        // worker was still in bootstrap. The buffer must absorb a
+        // full sync burst; Resync remains the safety net, not the
+        // normal path.
+        assert!(super::LIVE_BUFFER >= 8192, "buffer {}", super::LIVE_BUFFER);
     }
 
     #[test]

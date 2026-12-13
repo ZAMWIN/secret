@@ -15,7 +15,10 @@ use tdlib_rs::enums::Update;
 use tokio::sync::broadcast;
 
 /// Update buffer for slow subscribers; TDLib updates are small but frequent.
-const UPDATE_BUFFER: usize = 256;
+/// Sized for a startup sync burst after days offline (owner log
+/// 2026-12-13: 833 events skipped at 256 while bootstrap ran); the
+/// `Err(Lagged)` resync signal remains the safety net beyond it.
+const UPDATE_BUFFER: usize = 8192;
 
 /// The process-wide TDLib update fan-out.
 ///
@@ -398,6 +401,15 @@ mod tests {
             "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"
         ));
         assert!(!super::valid_mtproto_secret(""));
+    }
+
+    #[test]
+    fn update_buffer_covers_a_startup_sync_burst() {
+        assert!(
+            super::UPDATE_BUFFER >= 8192,
+            "buffer {}",
+            super::UPDATE_BUFFER
+        );
     }
 
     use tdlib_rs::enums::Update;
