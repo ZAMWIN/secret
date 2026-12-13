@@ -70,7 +70,8 @@ the seam for Worker/UI is the same `TgClient` trait.
   is suppressed on every user-facing path (`is_ignored_error`).
 - User-facing error text passes `sanitize_error_text` (absolute paths
   redacted, A08). Internal logs use error classes only — no paths or ids
-  (path/id details stay out of logs; see STATUS.md A10, still open).
+  (path/id details stay out of logs; A10 closed in code 2026-12-12, see
+  STATUS.md).
 
 ## Persistence and constraints
 
@@ -79,7 +80,12 @@ the seam for Worker/UI is the same `TgClient` trait.
   the session file.
 - TDLib data lives under `dirs::data_dir()/tg-rs/tdlib` (`db/` + `files/`)
   with `database_encryption_key = ""` — plaintext at rest, an accepted owner
-  decision for this personal client.
+  decision for this personal client. With `TG_TD_USE_TEST_DC=1` (exact) the
+  tree is `tdlib-test/` instead, the banner shows `dc=test`, and
+  `td_real::connect` hard-bails unless the resolved path is a test path
+  (`startup::tdlib_path_is_test`); grammers + test-DC is a named startup
+  error. Directory sizes are measured via `startup::tdlib_leaf_dir` on the
+  already-resolved `tg-rs` dir so the path is never doubled.
 - JSON settings, drafts and window geometry use same-directory temporary files
   and atomic replacement under `dirs::data_dir()/tg-rs/`. Panel geometry is a
   separate TOML file (`config.toml`), defaulting to the tdesktop preset.
@@ -107,7 +113,43 @@ message-only window thread, DIB icon, `Shell_NotifyIconW`). Every
 unsafe block needs a `// SAFETY:` comment explaining why the call's
 requirements are met.
 Inventory detail is in [AUDIT.md](AUDIT.md) (A12 closed; A22 stale-rustdoc
-claim still open).
+claim closed in code 2026-12-12 — `mem.rs` rustdoc no longer claims the
+only unsafe; see STATUS.md).
 
 OWNER DECISION (open): Consolidate these calls into a single `windows`
-module later? Not decided by agents.
+module later? Deferred 2026-12-12; the tray slice added surface at the
+same per-file pattern. Candidate for revisit — not decided by agents.
+
+## Invariants (verified in code, 2026-12-13)
+
+- **Live bridge subscribe:** `LiveBridge::spawn` takes the td-core
+  subscription synchronously before spawning the forwarding task (the
+  broadcast has no replay); TdTg bootstraps folder waits 5 s. A deferred
+  subscribe loses the post-authorization `updateChatFolders` burst on
+  fast session restore.
+- **Broadcast lag recovery is partial:** both buffers are 256. td-core
+  `UpdateStream::recv` drops lagged updates with a warning; the Worker's
+  lag recovery refetches only the open chat's newest page — dialog rows
+  refresh on their next position/last-message update or bootstrap
+  (owner production-freeze report 2026-12-13, T20, unconfirmed).
+- **Theme:** the active theme is thread-local (`set_active_theme`);
+  toggling bumps `feed_revision` so `lazy`-built feed rows rebuild with
+  the new palette. Day `chat_bg` is a flat pixel — no wallpaper.
+- **Icons:** embedded PNGs load via `Handle::from_bytes`, never path
+  handles (ADR 0011-safe). tdesktop icon PNGs are opaque luminance
+  masks, so generated `assets/icons-td/` variants derive alpha from
+  luminance (source >90% opaque); provenance in PORTING.md/NOTICE.
+- **Tray:** a dedicated message-only window thread owns the icon;
+  clicks bridge via tokio mpsc into the shell (`TrayClicked`
+  unminimizes). Install only in real mode outside tests;
+  `show_tray_icon` preference installs/removes live; balloons skip
+  muted chats and the focused selected chat.
+- **QR sign-in:** the authentication link renders only as a QR image —
+  never logged, never shown as text; the back path goes through Logout.
+- **Pinned messages:** pinned tdjson 1.8.61 has no live pin-update
+  variant — other clients' pin changes surface on next select;
+  dismissing the bar is session-local.
+- **Proxy/folders/destructive:** credentials never enter `ProxyInfo`
+  and form secrets are cleared after submit; account-mutating folder
+  and chat operations sit behind confirm modals; live verification of
+  mutating paths starts on the test DC.

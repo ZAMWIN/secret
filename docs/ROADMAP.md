@@ -79,9 +79,10 @@ rows) is part of the goal, not decoration.
 8. System notifications + tray + start minimized — ADR first if new
    dependencies/unsafe are needed; do not implement blindly.
    **Phase 1 done** (ADR 0012: `TG_RS_START_MINIMIZED=1` minimizes once
-   after login); phase 2 (tray icon + balloons) designed in ADR 0012 and
-   deferred to an owner-verified live slice. Next open item is 9
-   (keyboard navigation audit).
+   after login); **phase 2 implemented 2026-12-13** (tray icon +
+   balloons, `crates/tg-ui/src/tray.rs`) under the owner's "all tracks,
+   review later" direction; live verification Manual-pending (T17).
+   Next open item is 9 (keyboard navigation audit).
 9. Keyboard navigation audit against docs; implement listed shortcuts only.
    — **done** (documented set verified in code; Esc now also closes
    drawer/about; Ctrl+F and ↑ scope to the logged-in main view).
@@ -90,8 +91,8 @@ rows) is part of the goal, not decoration.
     [STATUS.md](STATUS.md)) — **done** (A10/A17/A19/A20/A21/A22 fixed in
     code; A13/A14 verified by re-reading the frozen scopes; A15 exercised
     by a shutdown test; A16 verified with bounded live paths). FINISH-1
-    list complete except ADR 0012 phase 2 (tray/balloons, owner-verified
-    live slice) and the owner live-smoke gate.
+    list complete **in code including ADR 0012 phase 2** (2026-12-13);
+    remaining is the owner live-smoke gate and live verification of items 8-10 (Manual-pending).
 
 Live smoke (owner, mutating checks only in Saved Messages) gates the
 ADR 0010 grammers retirement; it is tracked as debt in BACKLOG.md, not
@@ -125,7 +126,7 @@ night captures in `reference/`:
    owner-live on test DC first).
 4. **Gated extras** — emoji sprite data, Phase B media surfaces,
    light theme via the palette generator, Phase C items; tray
-   (ADR 0012 phase 2) stays owner-gated live Win32 work.
+   (ADR 0012 phase 2) implemented 2026-12-13, live check Manual-pending.
    Status 2026-12-13 (owner: all tracks, review later): Tracks 0–3
    implemented (palette generator, `getMe`, icon pipeline, bubble
    tail; lib_ui controls; screens 2.1–2.6; folders manager), plus
@@ -154,8 +155,10 @@ night captures in `reference/`:
 
 ## Phase C — platform and accounts
 
-- Multi-account, secret chats, calls, i18n, WASM plugins, expanded Vim mode,
-  theme editor and a light theme (explicitly out of phase A).
+- Multi-account, secret chats, calls, i18n, WASM plugins, expanded Vim mode
+  and theme editor. (Light theme landed 2026-12-13 via the design port
+  track — day-blue in Settings, dark default unchanged; it is no longer
+  a Phase C item.)
 - Owner direction recorded in [DECISIONS.md](decisions/DECISIONS.md):
   plugins are deferred; a TUI frontend comes only after the `tg-app` seam
   is proven by the GUI; customization comes after tdesktop parity.

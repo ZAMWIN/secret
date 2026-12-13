@@ -37,6 +37,11 @@ here.
   bounded history, image decoding and media storage, no secrets in logs.
   TDLib is the default backend; grammers is the frozen escape hatch
   (ADR 0010).
+- Landed in code since (2026-12-12/13, live checks Manual-pending):
+  QR sign-in with logout back-path, test-DC opt-in + guard, pinned
+  message bar, folders manager CRUD, proxy manager page, light
+  day-blue theme, tray + balloons + start-minimized (ADR 0012),
+  RX-4 picker, selection overlay, JumpTo anchoring, About card.
 
 ### v0.2 — media
 
@@ -48,7 +53,9 @@ until the user opens the corresponding message.
 - Voice notes and their player surface.
 - Video messages with their own cache and player surface.
 - Lightbox zoom, multi-forward and mute already landed (2026-12-11).
-  Partial text selection remains open — v0.1 finish item 5, not Phase B.
+  Read-only text-selection overlay landed as FINISH-1 item 5 (inline
+  selectable text remains future work); JumpTo anchoring (item 6) and
+  the About/diagnostics card (item 7) likewise landed in code.
 
 ### v0.3 and later
 
@@ -131,12 +138,15 @@ never mark a release ready. Mutating checks are run by the owner only.
 
 ### v0.1 exit checklist (all required; none is owner-verified yet)
 
-1. FINISH-1 items 0–10 in [ROADMAP.md](ROADMAP.md) complete (0/1 done;
-   per-item status lives there and in PROGRESS).
+1. FINISH-1 items 0–10 in [ROADMAP.md](ROADMAP.md) complete **in code**
+   (incl. ADR 0012 phase 2 tray/balloons, 2026-12-13; per-item status
+   lives there and in PROGRESS). Live verification is Manual-pending.
 2. ADR 0010 live-smoke gate (7 numeric criteria in PROGRESS.md), owner-run,
    mutating checks only in Saved Messages («Избранное»).
 3. PACK-1 release zip verified from a clean directory (exe + DLLs,
-   FIRST_RUN, SHA256SUMS) — code-session work, not done by docs passes.
+   FIRST_RUN, SHA256SUMS) — **done offline** (`tools/package-release.ps1`,
+   clean-dir smoke exit 0; see PROGRESS). Remaining is owner live-smoke,
+   the after-scroll sample and the device matrix below.
 4. License text settled: **GPL-3.0-or-later** (owner-confirmed 2026-12-12).
 5. Distribution uses the recipient's own `api_id`/`api_hash` from
    environment only; no credentials ship in the zip or the repo.
@@ -146,6 +156,7 @@ never mark a release ready. Mutating checks are run by the owner only.
 
 Settled by the owner 2026-12-12 (delegated for agent recommendation):
 license = GPL-3.0-or-later; memory budget = ≤200 MB Private Working Set
-after-scroll (see §3). Remaining open OWNER DECISION: confirm the release
-split (v0.1 daily driver, v0.2 media, v0.3 and later) — recommended
-keeping it as written (see DECISIONS.md).
+after-scroll (see §3); release split kept as written (v0.1 daily driver,
+v0.2 media, v0.3 and later — see DECISIONS.md). No OWNER DECISION from
+the docs-polish-2 list remains open; new ones are recorded in
+DECISIONS.md when they arise.

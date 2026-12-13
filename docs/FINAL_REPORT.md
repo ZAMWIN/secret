@@ -141,7 +141,8 @@ right/left alignment, 2/8 px grouping, 4 px tails and 34 px group avatars;
 Archived; a single 56 px header with an icon search panel; semantic runeicons
 with pale strokes; 8 px themed scrollbars; an anchored, closable emoji panel;
 per-chat persisted drafts; `(N)` title and a Windows taskbar overlay capped at
-`9+`.
+`9+`. (Geometry superseded 2026-12-13: 62 px rows / 46 px avatars,
+bubbles 430/160, header avatar block — see FEATURES.md.)
 
 ### Read-only live verification (what was actually observed)
 

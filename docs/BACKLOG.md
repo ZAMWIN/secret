@@ -21,7 +21,8 @@ reviews the diff after the tests).
   has the tdjson update loop, sign-in driver and proxy; `TdTg` covers the whole
   `TgClient` boundary and **TDLib is the default backend** (`TG_BACKEND=grammers`
   selects the frozen escape hatch). Remaining: owner live verification, the
-  after-scroll memory sample against the (still open) budget decision, then
+  after-scroll memory sample against the settled ≤200 MB budget
+  (owner 2026-12-12, see [MEMORY.md](MEMORY.md) §0), then
   removing grammers after the ADR 0010 gate. Audit findings below still gate
   unrelated feature slices.
 
@@ -95,10 +96,11 @@ reviews the diff after the tests).
 11. **Phase B stretch — lightbox zoom, multi-forward, mute, partial text
     selection** — trivial/normal — Mostly landed 2026-12-11: lightbox
     zoom (`064e642`), multi-target forward (`f5b864a`), chat mute
-    (`9f1386f`). Partial text selection remains open (needs a custom
-    selectable text widget; Iced text has no selection support).
+    (`9f1386f`). Read-only selection overlay landed 2026-12-13
+    (FINISH-1 item 5); inline selectable text remains future work.
 12. **Phase C — multi-account, secret chats, calls, i18n, WASM plugins, expanded
-    Vim mode, theme editor, light theme** — risky — Open, v0.3 and later.
+    Vim mode, theme editor** — risky — Open, v0.3 and later. (Light theme
+    landed 2026-12-13 via the design port track; removed from this list.)
 13. **IDEAS post-MVP backlog** — trivial/normal — Open; items and sources are in
     [IDEAS.md](IDEAS.md). No new items added here.
 
@@ -118,11 +120,10 @@ reviews the diff after the tests).
     (stale item).** Rollback exists: a failed `react` restores the previous
     snapshot and toasts; covered by
     `a_failed_reaction_rolls_back_the_optimistic_chip`.
-17. **RX-4 — restricted reaction sets** — risky — Open. Server-side allowed
-    reactions are not requested (`getMessageAvailableReactions` exists in
-    tdlib-rs but is unused), so a restricted chat can reject a send; the
-    rejection rolls back with a toast (RX-3) but the restriction is not
-    known in advance. Precheck design + live error codes are Manual-pending.
+17. **RX-4 — restricted reaction sets** — risky — Implemented in code
+    (FINISH-1 item 4): picker prechecks `getMessageAvailableReactions`
+    via `td_core::call`; rejection rolls back with a toast (RX-3). Live
+    error codes remain Manual-pending.
 
 ## Unverified during STEER-1
 

@@ -17,12 +17,12 @@ Record the build hash: `git rev-parse --short HEAD` → `______`.
 | 8 | Pin a chat | Small pin glyph on the right of the row, not in the name (D3) | Manual-pending | |
 | 9 | Mute a chat and compare badges | Muted badge is grey, normal badge is accent (D4) | Manual-pending | |
 | 10 | Open the Archived folder | Special icon, bold title, `...and N more chats` preview, badge (D5) | Manual-pending | |
-| 11 | Inspect the folder rail | 60 px rail, icon+caption, corner badge, active highlight, Edit at bottom (D6) | Manual-pending | |
+| 11 | Inspect the folder rail | 72 px rail (default), icon+caption, corner badge, active highlight, Edit at bottom (D6) | Manual-pending | |
 | 12 | Have no chat selected | Centred pill `Select a chat to start messaging` (D7) | Manual-pending | |
-| 13 | Compare sidebar row height and avatar | ~68 px row, 48 px letter avatar fallback | Manual-pending | |
+| 13 | Compare sidebar row height and avatar | 62 px row, 46 px avatar fallback | Manual-pending | |
 | 14 | Check timestamps across boundaries | Today `HH:MM`, <7d weekday, older `DD.MM.YY`, local time | Manual-pending | |
 | 15 | Send a long message and a long URL | Words are not broken; a single long token wraps by characters | Manual-pending | |
-| 16 | Inspect bubbles | Max width ≤480 px, 12 px radius, 8 px gaps, outgoing blue, incoming dark | Manual-pending | |
+| 16 | Inspect bubbles | Max width ≤430 px, 12 px radius, 8 px gaps, outgoing blue, incoming dark | Manual-pending | |
 | 17 | Check consecutive messages from one sender | Grouped with avatar/name only on the last incoming bubble | Manual-pending | |
 | 18 | Check message clock and ticks | Local `HH:MM`, ✓ then ✓✓ after read | Manual-pending | |
 | 19 | Cross midnight in the feed | Centred Today / Yesterday / November 25 pill | Manual-pending | |
@@ -57,10 +57,10 @@ Record the build hash: `git rev-parse --short HEAD` → `______`.
 | 43 | Disconnect the proxy and start | Offline banner with Retry; UI remains usable; no crash | Manual-pending | |
 | 44 | Compare sidebar dates with tdesktop | Today `HH:MM`, weekday, `DD.MM.YY` — no `01.01.70` anywhere | Manual-pending | |
 | 45 | Compare feed date pills | Centred `Today` / `Yesterday` / `November 25` pill, not a partial strip | Manual-pending | |
-| 46 | Send short and long messages | Bubble width shrinks to text, capped at 480 px; no full-width 570 px bubbles | Manual-pending | |
+| 46 | Send short and long messages | Bubble width shrinks to text, capped at 430 px | Manual-pending | |
 | 47 | Send from self and receive from a peer | Outgoing right/blue with ✓✓, incoming left/dark | Manual-pending | |
 | 48 | Three consecutive messages from one sender | Consistent 40 px left gutter; sender name on first incoming, round 34 px avatar beside last; 2 px gaps inside, 8 px between; 4 px tail | Manual-pending | |
-| 49 | Inspect dialog rows | 68 px rows, round 48 px letter avatar, single-line ellipsised name/time/preview, coloured sender prefix, media icon+caption, compact centered unread badge, pin glyph | Manual-pending | |
+| 49 | Inspect dialog rows | 62 px rows, round 46 px avatar, single-line ellipsised name/time/preview, coloured sender prefix, media icon+caption, compact centered unread badge, pin glyph | Manual-pending | |
 | 50 | Open Archived | Same row component with avatar and left block; header icon + bold title + `...and N more chats` + badge | Manual-pending | |
 | 51 | Inspect chat header | Full-width 56 px strip: name/status left, search/Latest/`⋮` right; status and notice rows also span the chat pane | Manual-pending | |
 | 52 | Click the search icon | Search panel opens; Ctrl+F focuses it; Esc closes it | Manual-pending | |
@@ -72,7 +72,7 @@ Record the build hash: `git rev-parse --short HEAD` → `______`.
 | 58 | Verify FP3-1 in a private chat, group and channel | Self-authored bubbles are right/blue; incoming bubbles are left; group authors show full name or `@username`; channel posts identify the channel | Manual-pending | |
 | 59 | Compare custom folders with Telegram Desktop | Include/exclude peers, contact/bot/group/broadcast categories, unread, muted and archived filters match; folder unread counts stay current | Manual-pending | |
 | 60 | Load a large dialog list and switch chats | Dialog count is not shown as presence; short informational notices appear separately and clear after five seconds or an action | Manual-pending | |
-| 61 | Inspect long sidebar labels in Latin, CJK, RTL and emoji-ZWJ | Names and previews remain one line with an ellipsis; every row stays 68 px | Manual-pending | |
+| 61 | Inspect long sidebar labels in Latin, CJK, RTL and emoji-ZWJ | Names and previews remain one line with an ellipsis; every row stays 62 px | Manual-pending | |
 | 62 | Open a message action menu | Compact actions stay attached below the selected bubble, aligned to its side; confirmation applies only to that message | Manual-pending | |
 | 63 | Open chats with cached photos and new photos; scroll the sidebar and group history; revisit a message whose media preview previously failed | Only visible sidebar rows and visible group-message authors trigger avatar loads; avatars appear without restarting, no more than three avatar downloads run concurrently, and failed preview retries are throttled; photo/sticker previews retain aspect ratio and initials remain as fallback | Manual-pending | |
 | 64 | Open replies to recent and older messages in private chats and groups | Each reply bubble shows the original sender and a compact, one-line excerpt; sender labels stop at 16 characters, and missing older targets show an explicit placeholder instead of a blank quote | Manual-pending | |
@@ -108,6 +108,7 @@ directs otherwise for a specific check.
 | T17 | Tray icon + balloons (ADR 0012 phase 2) | Tray icon appears after login (real mode); incoming message in another chat while unfocused/minimized shows a balloon with that chat's name (muted chats silent); clicking the icon restores the window; Advanced → Show tray icon off removes it, on brings it back |
 | T18 | Proxy page live ops (port 2.4a) | Settings → Advanced → Connection type: registered proxies list with correct host/port/kind; Disable proxy cuts the route; Enable/Remove work; Add proxy (MTProto hex secret from tg-ws-proxy, and a SOCKS5 entry) registers + applies immediately; invalid port/secret shows inline error |
 | T19 | Block + destructive confirms (ports 2.5/2.6, test DC only) | Profile Block → peer blocked (send fails server-side), Unblock reverses; header ⋮ Clear history and Delete chat ask via confirm modal (Cancel changes nothing, Esc cancels); confirm card shows the chat avatar |
+| T20 | Production dialogs frozen at last sync (owner report 2026-12-13) | Launch on the production account after days offline: dialog order/previews must catch up to the true latest messages without restart; a new message sent from the phone while the client is open must arrive live. If still frozen: note whether the open chat updates live but rows stay stale, and check the log for `live stream lagged` / `TDLib update stream lagged` warnings (counts only, no ids). Agent hypothesis (unconfirmed): startup sync burst overflows the 256-entry broadcast buffers; lag recovery refetches only the open chat, so dropped position/last-message updates leave previews at bootstrap values (see PROGRESS docs-polish-3 entry) |
 
 ## Test-DC smoke (TDLib test servers — owner-run, isolated environment)
 
@@ -148,6 +149,17 @@ owner's interactive run (a login code still has to be entered by a human).
 6. Unset the env var to return to production (`dc=prod`, `tdlib` tree).
 
 Status: Manual-pending (switch implemented; owner to run the flow).
+
+### QR sign-in (owner-run)
+
+1. On the login screen choose QR authentication; a QR image appears
+   (the underlying link is never displayed as text and never logged).
+2. Scan it with the phone app (Settings → Devices → Link device) and
+   confirm; the client signs in without phone/code.
+3. Back path: from the QR waiting state, Back returns via Logout to the
+   login choice — no half-authorized session is left behind.
+
+Status: Manual-pending (flow implemented; owner live scan outstanding).
 
 ## Device matrix (sample at least the shaded rows for v0.1)
 
