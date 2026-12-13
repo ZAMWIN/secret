@@ -224,6 +224,8 @@ impl Default for App {
         state.settings.show_sender_avatars = preferences.show_sender_avatars;
         state.settings.renderer = preferences.renderer;
         state.settings.storage_limit = preferences.storage_limit;
+        state.settings.theme = preferences.theme;
+        crate::theme::set_active_theme(preferences.theme == persist::ThemePref::Light);
         let args: Vec<String> = std::env::args().collect();
         let mode = if args.iter().any(|arg| arg == "--mock") {
             Mode::Mock
@@ -1100,6 +1102,17 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             if page == SettingsPage::Proxy {
                 send(app, UserAction::RefreshProxies);
             }
+            Task::none()
+        }
+        Message::ToggleTheme => {
+            let theme = match app.preferences.theme {
+                persist::ThemePref::Dark => persist::ThemePref::Light,
+                persist::ThemePref::Light => persist::ThemePref::Dark,
+            };
+            app.preferences.theme = theme;
+            app.state.settings.theme = theme;
+            app.dirty_preferences = true;
+            crate::theme::set_active_theme(theme == persist::ThemePref::Light);
             Task::none()
         }
         Message::SettingsBack => {
@@ -2361,6 +2374,17 @@ fn settings_root<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message>
             "Advanced",
             Some(route_short(app).to_owned()),
             Message::OpenSettingsPage(SettingsPage::Advanced),
+            tokens,
+        ))
+        .push(nav_row(
+            "settings_night__light",
+            "eye",
+            "Theme",
+            Some(match app.preferences.theme {
+                persist::ThemePref::Dark => "Dark".into(),
+                persist::ThemePref::Light => "Light".into(),
+            }),
+            Message::ToggleTheme,
             tokens,
         ))
         .push(nav_row(
@@ -4511,6 +4535,19 @@ mod tests {
         let _ = update(&mut app, Message::StartForward { chat: 10, id: 7 });
         let _ = update(&mut app, Message::CancelForward);
         assert_eq!(app.forwarding, None);
+    }
+
+    #[test]
+    fn theme_toggle_flips_preference_and_settings() {
+        let mut app = App::default();
+        let before = app.preferences.theme;
+        let _ = update(&mut app, Message::ToggleTheme);
+        assert_ne!(app.preferences.theme, before);
+        assert_eq!(app.state.settings.theme, app.preferences.theme);
+        assert!(app.dirty_preferences);
+        // Restore the dark default for later tests on this thread.
+        let _ = update(&mut app, Message::ToggleTheme);
+        assert_eq!(app.preferences.theme, before);
     }
 
     #[test]

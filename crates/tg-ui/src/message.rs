@@ -187,6 +187,8 @@ pub enum Message {
     ConfirmYes,
     /// Cancel the pending destructive modal action.
     ConfirmNo,
+    /// Toggle the interface theme (dark night <-> day-blue).
+    ToggleTheme,
     /// Toggle the in-chat search panel.
     ToggleSearch,
     /// Scroll the feed to the newest message.

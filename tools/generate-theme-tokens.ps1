@@ -31,13 +31,14 @@
   powershell -File tools/generate-theme-tokens.ps1
   powershell -File tools/generate-theme-tokens.ps1 -Emit
 #>
-param([switch]$Emit)
+param([switch]$Emit, [switch]$Day)
 
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 
 Add-Type -AssemblyName System.IO.Compression.FileSystem
-$themePath = Join-Path $root "reference/tdesktop/Telegram/Resources/night.tdesktop-theme"
+$themeFile = if ($Day) { "day-blue.tdesktop-theme" } else { "night.tdesktop-theme" }
+$themePath = Join-Path $root "reference/tdesktop/Telegram/Resources/$themeFile"
 $zip = [IO.Compression.ZipFile]::OpenRead($themePath)
 try {
     $colorEntry = $zip.Entries | Where-Object { $_.FullName -eq "colors.tdesktop-theme" }
@@ -62,10 +63,25 @@ foreach ($line in ($colorText -split "`r?`n")) {
     }
 }
 
+# Fallback palette (lib_ui colors.palette) for keys the shipped
+# theme leaves to fallbacks (day themes do this for several keys).
+$palette = @{}
+$palettePath = Join-Path $root "reference/lib_ui/ui/colors.palette"
+foreach ($line in (Get-Content $palettePath)) {
+    $t = ($line -split "//")[0].Trim()
+    if ($t -match "^([A-Za-z0-9_]+):\s*(#[0-9a-fA-F]{6,8}|[A-Za-z0-9_]+)\s*;$") {
+        $palette[$Matches[1]] = $Matches[2]
+    }
+}
+
 function Resolve-Color([string]$key) {
     $v = $raw[$key]
-    if (-not $v) { throw "night theme key missing: $key" }
+    if (-not $v) { $v = $palette[$key] }
+    if (-not $v) { throw "theme key missing in theme and palette: $key" }
     if ($v -like "#*") { return $v.Substring(0, 7).ToUpperInvariant() }
+    if ($raw.ContainsKey($v)) { return Resolve-Color $v }
+    $pv = $palette[$v]
+    if ($pv -like "#*") { return $pv.Substring(0, 7).ToUpperInvariant() }
     return Resolve-Color $v
 }
 

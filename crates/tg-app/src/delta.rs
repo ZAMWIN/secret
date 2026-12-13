@@ -70,6 +70,8 @@ pub struct Settings {
     pub renderer: crate::persist::RendererPref,
     /// TDLib files-directory cap enforced periodically.
     pub storage_limit: crate::persist::StorageLimit,
+    /// Interface theme (dark night vs day-blue), applied at startup.
+    pub theme: crate::persist::ThemePref,
 }
 
 impl Default for Settings {
@@ -83,6 +85,7 @@ impl Default for Settings {
             show_sender_avatars: true,
             renderer: crate::persist::RendererPref::default(),
             storage_limit: crate::persist::StorageLimit::default(),
+            theme: crate::persist::ThemePref::default(),
         }
     }
 }

@@ -37,8 +37,34 @@ pub struct ThemeTokens {
     pub danger: Color,
 }
 
+thread_local! {
+    /// Active theme override set by the shell from preferences;
+    /// `None` means the dark night defaults. Views run on the UI
+    /// thread, so a thread-local is enough and keeps the many
+    /// `ThemeTokens::default()` call sites working unchanged.
+    static ACTIVE_THEME: std::cell::RefCell<Option<ThemeTokens>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Select the active token set by preference (`true` = day/light).
+pub fn set_active_theme(light: bool) {
+    let tokens = if light {
+        ThemeTokens::day()
+    } else {
+        ThemeTokens::dark()
+    };
+    ACTIVE_THEME.with(|active| *active.borrow_mut() = Some(tokens));
+}
+
 impl Default for ThemeTokens {
     fn default() -> Self {
+        ACTIVE_THEME.with(|active| active.borrow().unwrap_or_else(Self::dark))
+    }
+}
+
+impl ThemeTokens {
+    /// Shipped night theme defaults (the historical `default()` body).
+    fn dark() -> Self {
         Self {
             window_bg: color!(0x17, 0x21, 0x2b),
             chat_bg: color!(0x0e, 0x16, 0x21),
@@ -62,6 +88,38 @@ impl Default for ThemeTokens {
                 ..color!(0xff, 0xff, 0xff)
             },
             unread_badge: color!(0x40, 0x82, 0xbc),
+            online: color!(0x4d, 0xcd, 0x5e),
+            danger: color!(0xe5, 0x39, 0x35),
+        }
+    }
+
+    /// Shipped day-blue theme values (generator `-Day -Emit` output;
+    /// `rail_active` is a documented day override — the palette
+    /// fallback is the night sidebar value, unusable on white).
+    pub fn day() -> Self {
+        Self {
+            window_bg: color!(0xff, 0xff, 0xff),
+            chat_bg: color!(0x74, 0xb4, 0xe0),
+            rail_bg: color!(0xff, 0xff, 0xff),
+            rail_active: color!(0xe9, 0xef, 0xf3),
+            search_bg: color!(0xf1, 0xf1, 0xf1),
+            dialog_active: color!(0x41, 0x9f, 0xd9),
+            sidebar_bg: color!(0xff, 0xff, 0xff),
+            header_bg: color!(0xff, 0xff, 0xff),
+            in_bubble: color!(0xff, 0xff, 0xff),
+            out_bubble: color!(0xde, 0xf1, 0xfd),
+            msg_in_date: color!(0xa0, 0xac, 0xb6),
+            msg_out_date: color!(0x86, 0xa8, 0xc2),
+            date_pill_bg: color!(0xff, 0xff, 0xff),
+            accent: color!(0x40, 0xa7, 0xe3),
+            link: color!(0x16, 0x8a, 0xcd),
+            text: color!(0x00, 0x00, 0x00),
+            muted: color!(0x99, 0x99, 0x99),
+            divider: Color {
+                a: 0.08,
+                ..color!(0x00, 0x00, 0x00)
+            },
+            unread_badge: color!(0x40, 0xa7, 0xe3),
             online: color!(0x4d, 0xcd, 0x5e),
             danger: color!(0xe5, 0x39, 0x35),
         }
@@ -243,6 +301,8 @@ impl ThemeTokens {
         );
         let thumb = if hovered {
             tokens.accent
+        } else if tokens.window_bg.r > 0.5 {
+            color!(0xc9, 0xd6, 0xe2)
         } else {
             color!(0x2b, 0x3a, 0x4a)
         };
@@ -313,6 +373,12 @@ mod tests {
         assert_eq!(tokens.msg_in_date, color!(0x6d, 0x7f, 0x8f));
         assert_eq!(tokens.msg_out_date, color!(0x7d, 0xa8, 0xd3));
         assert_eq!(tokens.date_pill_bg, color!(0x1b, 0x27, 0x34));
+        // Day (day-blue) values from tools/generate-theme-tokens.ps1 -Day.
+        let day = ThemeTokens::day();
+        assert_eq!(day.window_bg, color!(0xff, 0xff, 0xff));
+        assert_eq!(day.dialog_active, color!(0x41, 0x9f, 0xd9));
+        assert_eq!(day.out_bubble, color!(0xde, 0xf1, 0xfd));
+        assert_eq!(day.text, color!(0x00, 0x00, 0x00));
         // Bubble style builds for both tail sides.
         let _ = ThemeTokens::bubble(tokens.out_bubble, true, true);
         let _ = ThemeTokens::bubble(tokens.in_bubble, false, true);

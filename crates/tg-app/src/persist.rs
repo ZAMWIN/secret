@@ -48,6 +48,15 @@ impl WindowGeometry {
 /// Current schema version of the preferences file.
 const PREFERENCES_VERSION: u32 = 1;
 
+/// Interface theme preference (dark night palette vs day-blue).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ThemePref {
+    #[default]
+    Dark,
+    Light,
+}
+
 /// Renderer backend preference. `Auto` resolves to the measured
 /// default (tiny-skia, see docs/adr/0011-renderer-backend.md).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -124,6 +133,9 @@ pub struct Preferences {
     /// Older files predate this and load as `Gib1`.
     #[serde(default)]
     pub storage_limit: StorageLimit,
+    /// Older files predate this and load as `Dark`.
+    #[serde(default)]
+    pub theme: ThemePref,
     pub window: WindowGeometry,
 }
 
@@ -139,6 +151,7 @@ impl Default for Preferences {
             show_sender_avatars: true,
             renderer: RendererPref::default(),
             storage_limit: StorageLimit::default(),
+            theme: ThemePref::default(),
             window: WindowGeometry::default(),
         }
     }
