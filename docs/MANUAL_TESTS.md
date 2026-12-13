@@ -102,6 +102,12 @@ directs otherwise for a specific check.
 | T11 | Sticker round-trip | Picker shows catalogue; sent sticker appears for the peer |
 | T12 | Settings toggles live | Auto-download pause, hidden view counters, sender-avatar toggle take effect without restart where designed |
 | T13 | Network drop 30 s → reconnect | Visible offline state, then reconnect and live updates resume without reopening the chat |
+| T14 | Custom folders CRUD (port Track 3) | Create a folder in Settings → Chat Folders (title/icon/flags/pin a chat), see it in the rail with its chats; reorder ↑/↓ (rail order follows); edit title; delete via confirm (chats stay in All). Test DC first |
+| T15 | Pinned message bar (port 2.3a) | Pin a message from its menu → bar appears under the header; click jumps to it; × hides it; Unpin from the message menu removes it |
+| T16 | Light theme (port 4a) | Settings → Theme toggles Dark/Light live (bubbles included); persists across restart; screenshots at owner DPI for both |
+| T17 | Tray icon + balloons (ADR 0012 phase 2) | Tray icon appears after login (real mode); incoming message in another chat while unfocused/minimized shows a balloon with that chat's name (muted chats silent); clicking the icon restores the window; Advanced → Show tray icon off removes it, on brings it back |
+| T18 | Proxy page live ops (port 2.4a) | Settings → Advanced → Connection type: registered proxies list with correct host/port/kind; Disable proxy cuts the route; Enable/Remove work; Add proxy (MTProto hex secret from tg-ws-proxy, and a SOCKS5 entry) registers + applies immediately; invalid port/secret shows inline error |
+| T19 | Block + destructive confirms (ports 2.5/2.6, test DC only) | Profile Block → peer blocked (send fails server-side), Unblock reverses; header ⋮ Clear history and Delete chat ask via confirm modal (Cancel changes nothing, Esc cancels); confirm card shows the chat avatar |
 
 ## Test-DC smoke (TDLib test servers — owner-run, isolated environment)
 

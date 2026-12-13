@@ -12,6 +12,12 @@ Desktop; the interface converges toward its familiar behavior. Keyboard-first.
 - **tiny-skia is the default renderer** (ADR 0011); wgpu is opt-in
   (`ICED_BACKEND=wgpu` or the Settings preference, pinned to DX12 on Windows
   when unset).
+- **Design port (2026-12-13):** the interface is ported module-by-module
+  from Telegram Desktop (palette/metrics/assets, see
+  [DESIGN.md](docs/DESIGN.md)) — multi-page Settings with proxy and
+  folder management, pinned-message bar, block/unblock, a light
+  day-blue theme (Settings → Theme), and a Windows tray icon with
+  balloon notifications in real mode.
 - "Fully memory-safe" is not claimed: generated `tdlib-rs` code contains
   unwraps, contained by `td_core::call` (panics become typed errors).
 

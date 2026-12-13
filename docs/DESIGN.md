@@ -151,6 +151,10 @@ Status 2026-12-12: slices 1–5 implemented (`c4a6b72`, `0523c23`,
 `2004c5c`, `8898fd7`, `366fbae`); owner screenshot check on test DC
 is Manual-pending. Proxy modal card and drawer cover identity were
 cut for lack of honest data surfaces (see PROGRESS).
+Status 2026-12-13: the corrected port plan below superseded the
+M-ordering for execution — Tracks 0–3 implemented, Track 4 light
+theme + tray implemented, remaining gated items listed at the end
+of the port-plan section; owner live checks T14–T19 pending.
 
 1. **Rail + search pill + selected row** (owner-5 exact) — rail
    60→72 px default, active cell `#25303e` + blue icon/label, search

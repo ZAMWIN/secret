@@ -8,7 +8,7 @@
 | `crates/tg-core` | **Frozen** grammers adapter (escape hatch, ADR 0010), `SqliteSession`, update stream, proxy bridge, pure text/date helpers. Parts still used by the TDLib path (proxy bridge, perf, pixel decode) stay maintained. |
 | `crates/td-core` | TDLib transport only (ADR 0009): the `tdjson` client, update fan-out, sign-in driver, pinned-version gate, and `call` panic containment. No protocol mapping, no UI types. |
 | `crates/tg-app` | `UserAction`, `Delta`, `State`, `TgClient`, `MockTg`, single-writer `Worker`, persistence. |
-| `crates/tg-ui` | Iced shell: theme tokens, rail, sidebar, chat feed, composer, subscription bridge. |
+| `crates/tg-ui` | Iced shell: theme tokens (dark/day), controls, rail, sidebar, chat feed, composer, subscription bridge, tray. Tinted original icons load from `assets/icons-td/` (generated, see port plan in DESIGN.md). |
 | root `tg-rs` | Thin binary wrapper around `tg_ui::shell::run()`; Slint legacy removed at S12. |
 
 ## Desktop data flow
@@ -100,9 +100,12 @@ the seam for Worker/UI is the same `TgClient` trait.
 
 The workspace's unsafe blocks are Windows-gated and currently live in
 [`links.rs`](../crates/tg-ui/src/links.rs),
-[`mem.rs`](../crates/tg-ui/src/mem.rs), and
-[`taskbar.rs`](../crates/tg-ui/src/taskbar.rs). Every unsafe block needs a
-`// SAFETY:` comment explaining why the call's requirements are met.
+[`mem.rs`](../crates/tg-ui/src/mem.rs),
+[`taskbar.rs`](../crates/tg-ui/src/taskbar.rs) and
+[`tray.rs`](../crates/tg-ui/src/tray.rs) (ADR 0012 phase 2: hidden
+message-only window thread, DIB icon, `Shell_NotifyIconW`). Every
+unsafe block needs a `// SAFETY:` comment explaining why the call's
+requirements are met.
 Inventory detail is in [AUDIT.md](AUDIT.md) (A12 closed; A22 stale-rustdoc
 claim still open).
 

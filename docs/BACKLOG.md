@@ -9,6 +9,14 @@ reviews the diff after the tests).
 
 ## Owner-directed
 
+- **Design port track (owner direction 2026-12-13, recorded)** —
+  module-by-module port from the tdesktop originals under our Iced
+  architecture (plan: DESIGN.md §«Corrected port plan»; order and
+  status: ROADMAP.md). Tracks 0–3 and Track 4 light theme + tray
+  phase 2 are implemented; live verification items T14–T19 were
+  added to MANUAL_TESTS.md. This note does not change any item
+  order or status below — the owner marks those.
+
 - **T0 - TDLib migration** (ADR 0009/0010) - risky - In progress. `crates/td-core`
   has the tdjson update loop, sign-in driver and proxy; `TdTg` covers the whole
   `TgClient` boundary and **TDLib is the default backend** (`TG_BACKEND=grammers`

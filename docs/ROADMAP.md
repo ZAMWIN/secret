@@ -126,6 +126,13 @@ night captures in `reference/`:
 4. **Gated extras** — emoji sprite data, Phase B media surfaces,
    light theme via the palette generator, Phase C items; tray
    (ADR 0012 phase 2) stays owner-gated live Win32 work.
+   Status 2026-12-13 (owner: all tracks, review later): Tracks 0–3
+   implemented (palette generator, `getMe`, icon pipeline, bubble
+   tail; lib_ui controls; screens 2.1–2.6; folders manager), plus
+   Track 4 light theme and tray phase 2. Remaining gated: emoji
+   sprite slicing, Phase B media playback surfaces + animated
+   stickers (dep-policy decision needed), Phase C majors. Live
+   checks T14–T19 in MANUAL_TESTS.md are Manual-pending.
    Status 2026-12-13: light theme (`ThemePref` + day tokens via
    the palette generator) and tray/balloons (ADR 0012 phase 2)
    implemented, both Manual-pending live. Still open by decision:

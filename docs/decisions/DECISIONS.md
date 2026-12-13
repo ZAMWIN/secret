@@ -74,6 +74,9 @@
 | Notifications / tray / start-minimized | **ADR 0012 (accepted 2026-12-12), phased:** phase 1 start-minimized env opt-in implemented (`window::minimize` after login, once); phase 2 tray+balloons via existing `windows` crate only, owner-verified live — no blind unsafe, no new dependency | ADR 0012, ROADMAP FINISH-1 item 8 |
 | TDRS-1 fuller B/C/D | **Stay B-lite** | Revisit D only if `cargo build --release --timings` proves codegen dominates. |
 | Release split (MVP §4 remainder) | **Keep v0.1/v0.2/v0.3+ as written** (agent-recommended, owner to confirm at v0.1 exit) | The split already matches FINISH-1 sequencing; reopening it would reorder owner-approved work. |
+| Design port track (2026-12-13) | Converge on the familiar Telegram Desktop interface by porting the original module-by-module under our Iced architecture (palette/metrics/assets/algorithms/widget specs transfer; Qt code itself does not), ahead of Phase B/C features | Owner direction "do all tracks, I will look later" (2026-12-13). Full plan and feasibility in DESIGN.md §«Corrected port plan»; provenance per slice in PORTING.md. |
+| Light theme (2026-12-13) | Ship the day-blue light theme now (Settings toggle, dark remains default) instead of deferring it to Phase C | The palette generator (port 0.1) made day tokens cheap and verifiable; owner directed all tracks in one pass. |
+| Tray phase 2 sequencing (2026-12-13) | Implement ADR 0012 phase 2 now, owner live verification after, overriding the ADR's verify-first sequencing | Owner explicitly deferred review ("I will look later, continue"). Unsafe stays per-file with SAFETY comments; the deferred windows-module consolidation stays deferred (tray follows the same pattern). |
 
 No OWNER DECISIONs remain open from the docs-polish-2 list. New ones
 arising in slices are recorded here when the owner settles them.

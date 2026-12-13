@@ -15,7 +15,9 @@ The client a person can use every day. Item lists are taken from
 [ROADMAP.md](ROADMAP.md) and [IDEAS.md](IDEAS.md); no new items are introduced
 here.
 
-- Windows x64, one account, dark theme, keyboard-first navigation; existing
+- Windows x64, one account, dark theme by default (light day-blue theme
+  available in Settings since the 2026-12-13 port track; dark stays the
+  default and the memory-gate scenario), keyboard-first navigation; existing
   session startup and GUI phone/code/2FA login.
 - Conversation list and history for private chats, groups and channels, with
   correct sender identity, left/right alignment and unread state (S3, S4).
@@ -51,7 +53,8 @@ until the user opens the corresponding message.
 ### v0.3 and later
 
 Phase C and the post-MVP backlog: multi-account, secret chats, calls, i18n,
-WASM plugins, expanded Vim mode, theme editor and light theme; compact chat
+WASM plugins, expanded Vim mode and theme editor (light theme itself
+landed 2026-12-13 via the design port track, dark default unchanged); compact chat
 list, go-to-first-message, copy `@username`, full last-seen time and
 last-seen in the chat list, always-on-top, hiding own phone number in the
 profile, search selected text, media prefetch margin, local folders, custom
