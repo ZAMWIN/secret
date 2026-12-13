@@ -17,6 +17,17 @@ pub enum ContextTarget {
     Message { chat: i64, id: i64 },
 }
 
+/// Settings modal page (multi-page card, port 2.4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SettingsPage {
+    #[default]
+    Root,
+    Chat,
+    Notifications,
+    Advanced,
+    Proxy,
+}
+
 /// Application message.
 #[derive(Debug, Clone)]
 #[allow(clippy::large_enum_variant)] // Delta payloads dominate; iced boxes messages at runtime anyway
@@ -45,6 +56,16 @@ pub enum Message {
     PreferencesSaved(Option<String>),
     /// Open or close the local settings panel.
     ToggleSettings,
+    /// Navigate inside the settings modal (multi-page, port 2.4).
+    OpenSettingsPage(SettingsPage),
+    /// Back to the settings root page.
+    SettingsBack,
+    /// Proxy form field edited: 0 host, 1 port, 2 secret, 3 username, 4 password.
+    ProxyFormEdited { field: u8, value: String },
+    /// Swap the proxy form kind (MTProto <-> SOCKS5).
+    ProxyKindToggle,
+    /// Submit the proxy form (validates, then sends AddProxy).
+    ProxyAddSubmit,
     /// Rail Edit pressed; folder management is not implemented yet.
     EditFolders,
     /// Toggle the main-menu drawer.

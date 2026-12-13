@@ -30,7 +30,7 @@ use tokio::sync::mpsc;
 
 use crate::composer;
 use crate::feed;
-use crate::message::{ContextTarget, Message};
+use crate::message::{ContextTarget, Message, SettingsPage};
 use crate::rail;
 use crate::sidebar;
 use crate::theme::{ThemeTokens, ThemeTokens as Tokens};
@@ -78,6 +78,16 @@ pub struct App {
     typing_since: Option<Instant>,
     /// Local settings panel visibility.
     settings_open: bool,
+    /// Current settings modal page (reset to Root on open).
+    settings_page: SettingsPage,
+    /// Proxy form fields (Settings proxy page, port 2.4).
+    proxy_host: String,
+    proxy_port: String,
+    proxy_secret: String,
+    proxy_username: String,
+    proxy_password: String,
+    proxy_socks: bool,
+    proxy_error: Option<String>,
     /// Measured TDLib files-directory size (bytes), refreshed on open.
     storage_bytes: Option<u64>,
     /// Active composer panel tab; reset to Emoji when the panel closes.
@@ -209,6 +219,14 @@ impl Default for App {
             search_open: false,
             forwarding: None,
             settings_open: false,
+            settings_page: SettingsPage::Root,
+            proxy_host: String::new(),
+            proxy_port: String::new(),
+            proxy_secret: String::new(),
+            proxy_username: String::new(),
+            proxy_password: String::new(),
+            proxy_socks: false,
+            proxy_error: None,
             storage_bytes: None,
             emoji_tab: composer::EmojiTab::Emoji,
             drawer_open: false,
@@ -987,13 +1005,14 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             app.settings_open = !app.settings_open;
             app.emoji_close();
             if app.settings_open {
+                app.settings_page = SettingsPage::Root;
+                let files_dir =
+                    startup::tdlib_dir(&tg_app::persist::data_dir(), app.use_test_dc).join("files");
                 Task::perform(
-                    async {
-                        tokio::task::spawn_blocking(|| {
-                            measure_files_bytes(&tg_app::persist::data_dir().join("tdlib/files"))
-                        })
-                        .await
-                        .unwrap_or_default()
+                    async move {
+                        tokio::task::spawn_blocking(move || measure_files_bytes(&files_dir))
+                            .await
+                            .unwrap_or_default()
                     },
                     Message::StorageSize,
                 )
@@ -1003,6 +1022,45 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
         }
         Message::StorageSize(bytes) => {
             app.storage_bytes = Some(bytes);
+            Task::none()
+        }
+        Message::OpenSettingsPage(page) => {
+            app.settings_page = page;
+            if page == SettingsPage::Proxy {
+                send(app, UserAction::RefreshProxies);
+            }
+            Task::none()
+        }
+        Message::SettingsBack => {
+            app.settings_page = SettingsPage::Root;
+            Task::none()
+        }
+        Message::ProxyFormEdited { field, value } => {
+            match field {
+                0 => app.proxy_host = value,
+                1 => app.proxy_port = value,
+                2 => app.proxy_secret = value,
+                3 => app.proxy_username = value,
+                _ => app.proxy_password = value,
+            }
+            app.proxy_error = None;
+            Task::none()
+        }
+        Message::ProxyKindToggle => {
+            app.proxy_socks = !app.proxy_socks;
+            app.proxy_error = None;
+            Task::none()
+        }
+        Message::ProxyAddSubmit => {
+            match build_proxy_spec(app) {
+                Ok(spec) => {
+                    app.proxy_secret.clear();
+                    app.proxy_password.clear();
+                    app.proxy_error = None;
+                    send(app, UserAction::AddProxy { spec });
+                }
+                Err(error) => app.proxy_error = Some(error),
+            }
             Task::none()
         }
         Message::SelectEmojiTab(tab) => {
@@ -1924,44 +1982,54 @@ fn about_panel<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message> {
 }
 
 fn settings_panel<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message> {
-    let percent = app.preferences.font_percent;
-    let font = row![
-        text("Font size").size(14).color(tokens.text),
-        crate::controls::percent_slider(percent, tokens),
-        text(format!("{percent}%")).size(13).color(tokens.link),
-    ]
-    .spacing(12)
-    .padding([6, 10])
-    .align_y(iced::alignment::Vertical::Center);
-    let renderer_label = match app.preferences.renderer {
-        tg_app::persist::RendererPref::Auto => "Renderer: Auto (restart)",
-        tg_app::persist::RendererPref::Wgpu => "Renderer: wgpu (restart)",
-        tg_app::persist::RendererPref::TinySkia => "Renderer: tiny-skia (restart)",
+    match app.settings_page {
+        SettingsPage::Root => settings_card(tokens, "Settings", false, settings_root(app, tokens)),
+        SettingsPage::Chat => settings_card(
+            tokens,
+            "Chat Settings",
+            true,
+            settings_chat_page(app, tokens),
+        ),
+        SettingsPage::Notifications => settings_card(
+            tokens,
+            "Notifications and Sounds",
+            true,
+            settings_notifications_page(app, tokens),
+        ),
+        SettingsPage::Advanced => settings_card(
+            tokens,
+            "Advanced",
+            true,
+            settings_advanced_page(app, tokens),
+        ),
+        SettingsPage::Proxy => settings_card(
+            tokens,
+            "Proxy settings",
+            true,
+            settings_proxy_page(app, tokens),
+        ),
+    }
+}
+
+/// Modal card scaffold (owner Settings screenshots): back arrow on
+/// sub-pages, title, close cross, divider, scrollable body.
+fn settings_card<'a>(
+    tokens: &ThemeTokens,
+    title: &'static str,
+    show_back: bool,
+    body: Element<'a, Message>,
+) -> Element<'a, Message> {
+    let back: Element<'a, Message> = if show_back {
+        button(crate::icons::icon("arrow-left", 18))
+            .on_press(Message::SettingsBack)
+            .style(Tokens::flat_button(tokens.window_bg, tokens.muted))
+            .into()
+    } else {
+        Space::new().width(28).into()
     };
-    let renderer = setting_button(renderer_label, Message::CycleRenderer, tokens);
-    let storage_label = match app.preferences.storage_limit {
-        tg_app::persist::StorageLimit::MiB500 => "Files cache: 500 MiB",
-        tg_app::persist::StorageLimit::Gib1 => "Files cache: 1 GiB",
-        tg_app::persist::StorageLimit::Gib2 => "Files cache: 2 GiB",
-        tg_app::persist::StorageLimit::Gib5 => "Files cache: 5 GiB",
-    };
-    let storage = setting_button(storage_label, Message::CycleStorageLimit, tokens);
-    let storage_size = text(match app.storage_bytes {
-        Some(bytes) => format!("Files: {}", format_bytes(bytes)),
-        None => "Files: …".to_owned(),
-    })
-    .size(11)
-    .color(tokens.muted);
-    let clear_cache = setting_button(
-        "Clear cache",
-        Message::Action(UserAction::ClearCache),
-        tokens,
-    );
-    let logout = setting_button("Log out", Message::Action(UserAction::Logout), tokens);
-    // Centred modal card (owner Settings screenshot): header with a
-    // close cross, divider rules, one setting per full-width row.
     let header = row![
-        text("Settings")
+        back,
+        text(title)
             .font(iced::Font {
                 weight: iced::font::Weight::Semibold,
                 ..iced::Font::default()
@@ -1974,58 +2042,415 @@ fn settings_panel<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message
             .style(Tokens::flat_button(tokens.window_bg, tokens.muted)),
     ]
     .align_y(iced::alignment::Vertical::Center);
-    let divider =
-        || container(Space::new().height(1).width(Fill)).style(Tokens::panel(tokens.divider));
     container(
         column![
             header,
-            divider(),
-            font,
-            divider(),
-            toggle_row(
-                "Send with Enter",
-                app.preferences.send_by_enter,
-                Message::ToggleSendByEnter,
-                tokens,
-            ),
-            toggle_row(
-                "Unread counters",
-                app.preferences.show_unread_count,
-                Message::ToggleUnreadCount,
-                tokens,
-            ),
-            toggle_row(
-                "Auto-download media",
-                app.preferences.auto_download_media,
-                Message::ToggleAutoDownloadMedia,
-                tokens,
-            ),
-            toggle_row(
-                "View counts",
-                app.preferences.show_views,
-                Message::ToggleShowViews,
-                tokens,
-            ),
-            toggle_row(
-                "Sender avatars",
-                app.preferences.show_sender_avatars,
-                Message::ToggleSenderAvatars,
-                tokens,
-            ),
-            divider(),
-            renderer,
-            storage,
-            storage_size,
-            divider(),
-            clear_cache,
-            logout,
+            container(Space::new().height(1).width(Fill)).style(Tokens::panel(tokens.divider)),
+            body,
         ]
-        .spacing(4)
+        .spacing(8)
         .padding(16),
     )
     .width(440)
     .style(Tokens::card(tokens.window_bg, tokens.divider))
     .into()
+}
+
+fn route_short(app: &App) -> &'static str {
+    match app.proxy_route {
+        tg_app::td_real::ProxyRoute::Direct => "Direct",
+        tg_app::td_real::ProxyRoute::Native => "MTProto",
+        tg_app::td_real::ProxyRoute::Socks => "SOCKS bridge",
+    }
+}
+
+fn nav_row<'a>(
+    td_name: &'static str,
+    fallback: &'static str,
+    label: &'static str,
+    value: Option<String>,
+    message: Message,
+    tokens: &ThemeTokens,
+) -> Element<'a, Message> {
+    let glyph: Element<'a, Message> = crate::icons::td_icon(td_name, 22)
+        .map(|img| img.into())
+        .unwrap_or_else(|| crate::icons::icon(fallback, 20).into());
+    let mut row = row![glyph, text(label).size(14).color(tokens.text)]
+        .spacing(14)
+        .align_y(iced::alignment::Vertical::Center);
+    if let Some(value) = value {
+        row = row
+            .push(Space::new().width(Fill))
+            .push(text(value).size(14).color(tokens.link));
+    } else {
+        row = row.push(Space::new().width(Fill));
+    }
+    button(row.push(crate::icons::icon("chevron-right", 14)))
+        .width(Fill)
+        .height(44)
+        .padding([0, 10])
+        .on_press(message)
+        .style(Tokens::flat_button(tokens.window_bg, tokens.text))
+        .into()
+}
+
+fn section_label(label: &'static str, tokens: &ThemeTokens) -> Element<'static, Message> {
+    text(label)
+        .font(iced::Font {
+            weight: iced::font::Weight::Semibold,
+            ..iced::Font::default()
+        })
+        .size(13)
+        .color(tokens.link)
+        .into()
+}
+
+fn settings_root<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message> {
+    let mut body = column![].spacing(2).width(Fill);
+    if let Some(me) = &app.state.me {
+        let subtitle = if me.username.is_empty() {
+            me.phone.clone()
+        } else {
+            format!("@{}", me.username)
+        };
+        body = body.push(
+            row![
+                container(text(me.initials.clone()).size(22).color(tokens.text))
+                    .center(60)
+                    .style(Tokens::avatar(tokens.accent)),
+                column![
+                    text(me.name.clone())
+                        .font(iced::Font {
+                            weight: iced::font::Weight::Semibold,
+                            ..iced::Font::default()
+                        })
+                        .size(16)
+                        .color(tokens.text),
+                    text(subtitle).size(13).color(tokens.muted),
+                ]
+                .spacing(1),
+            ]
+            .spacing(14)
+            .padding([6, 10])
+            .align_y(iced::alignment::Vertical::Center),
+        );
+    }
+    body = body
+        .push(nav_row(
+            "settings_chat__light",
+            "message-circle",
+            "Chat Settings",
+            None,
+            Message::OpenSettingsPage(SettingsPage::Chat),
+            tokens,
+        ))
+        .push(nav_row(
+            "settings_notifications__light",
+            "bell-off",
+            "Notifications and Sounds",
+            None,
+            Message::OpenSettingsPage(SettingsPage::Notifications),
+            tokens,
+        ))
+        .push(nav_row(
+            "settings_advanced__light",
+            "settings",
+            "Advanced",
+            Some(route_short(app).to_owned()),
+            Message::OpenSettingsPage(SettingsPage::Advanced),
+            tokens,
+        ))
+        .push(nav_row(
+            "menu_info__light",
+            "info",
+            "About",
+            None,
+            Message::ToggleAbout,
+            tokens,
+        ))
+        .push(
+            container(Space::new().height(1).width(Fill))
+                .style(Tokens::panel(tokens.divider))
+                .padding([6, 0]),
+        )
+        .push(setting_button(
+            "Log out",
+            Message::Action(UserAction::Logout),
+            tokens,
+        ));
+    body.into()
+}
+
+fn settings_chat_page<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message> {
+    let percent = app.preferences.font_percent;
+    let font = row![
+        text("Font size").size(14).color(tokens.text),
+        crate::controls::percent_slider(percent, tokens),
+        text(format!("{percent}%")).size(13).color(tokens.link),
+    ]
+    .spacing(12)
+    .padding([6, 10])
+    .align_y(iced::alignment::Vertical::Center);
+    column![
+        section_label("Appearance", tokens),
+        font,
+        section_label("Messages", tokens),
+        toggle_row(
+            "Send with Enter",
+            app.preferences.send_by_enter,
+            Message::ToggleSendByEnter,
+            tokens,
+        ),
+        toggle_row(
+            "Sender avatars",
+            app.preferences.show_sender_avatars,
+            Message::ToggleSenderAvatars,
+            tokens,
+        ),
+        toggle_row(
+            "View counts",
+            app.preferences.show_views,
+            Message::ToggleShowViews,
+            tokens,
+        ),
+    ]
+    .spacing(4)
+    .width(Fill)
+    .into()
+}
+
+fn settings_notifications_page<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message> {
+    column![
+        toggle_row(
+            "Unread counters",
+            app.preferences.show_unread_count,
+            Message::ToggleUnreadCount,
+            tokens,
+        ),
+        toggle_row(
+            "Auto-download media",
+            app.preferences.auto_download_media,
+            Message::ToggleAutoDownloadMedia,
+            tokens,
+        ),
+        text("Desktop tray notifications arrive with the tray slice (ADR 0012 phase 2).")
+            .size(12)
+            .color(tokens.muted),
+    ]
+    .spacing(4)
+    .width(Fill)
+    .into()
+}
+
+fn settings_advanced_page<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message> {
+    let renderer_label = match app.preferences.renderer {
+        tg_app::persist::RendererPref::Auto => "Renderer: Auto (restart)",
+        tg_app::persist::RendererPref::Wgpu => "Renderer: wgpu (restart)",
+        tg_app::persist::RendererPref::TinySkia => "Renderer: tiny-skia (restart)",
+    };
+    let storage_label = match app.preferences.storage_limit {
+        tg_app::persist::StorageLimit::MiB500 => "Files cache: 500 MiB",
+        tg_app::persist::StorageLimit::Gib1 => "Files cache: 1 GiB",
+        tg_app::persist::StorageLimit::Gib2 => "Files cache: 2 GiB",
+        tg_app::persist::StorageLimit::Gib5 => "Files cache: 5 GiB",
+    };
+    let storage_size = text(match app.storage_bytes {
+        Some(bytes) => format!("Files on disk: {}", format_bytes(bytes)),
+        None => "Files on disk: …".to_owned(),
+    })
+    .size(12)
+    .color(tokens.muted);
+    column![
+        section_label("Connection", tokens),
+        nav_row(
+            "settings_download__light",
+            "file-down",
+            "Connection type",
+            Some(route_short(app).to_owned()),
+            Message::OpenSettingsPage(SettingsPage::Proxy),
+            tokens,
+        ),
+        section_label("Data and storage", tokens),
+        setting_button(storage_label, Message::CycleStorageLimit, tokens),
+        storage_size,
+        setting_button(renderer_label, Message::CycleRenderer, tokens),
+        setting_button(
+            "Clear cache",
+            Message::Action(UserAction::ClearCache),
+            tokens,
+        ),
+    ]
+    .spacing(4)
+    .width(Fill)
+    .into()
+}
+
+/// Parse a proxy form port (form field 1).
+fn parse_proxy_port(raw: &str) -> Option<u16> {
+    let port: u16 = raw.trim().parse().ok()?;
+    (port >= 1).then_some(port)
+}
+
+/// Validate the proxy form into a creation spec.
+fn build_proxy_spec(app: &App) -> Result<tg_app::model::ProxySpec, String> {
+    let host = app.proxy_host.trim().to_owned();
+    if host.is_empty() {
+        return Err("Enter the proxy host".into());
+    }
+    let Some(port) = parse_proxy_port(&app.proxy_port) else {
+        return Err("Enter a valid port (1-65535)".into());
+    };
+    if app.proxy_socks {
+        Ok(tg_app::model::ProxySpec {
+            kind: tg_app::model::ProxySpecKind::Socks5,
+            host,
+            port,
+            secret: String::new(),
+            username: app.proxy_username.clone(),
+            password: app.proxy_password.clone(),
+        })
+    } else {
+        let secret = app.proxy_secret.trim().to_owned();
+        if secret.is_empty() {
+            return Err("Enter the MTProto secret".into());
+        }
+        if !secret.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Err("MTProto secret must be hexadecimal".into());
+        }
+        Ok(tg_app::model::ProxySpec {
+            kind: tg_app::model::ProxySpecKind::Mtproto,
+            host,
+            port,
+            secret,
+            username: String::new(),
+            password: String::new(),
+        })
+    }
+}
+
+fn proxy_field<'a>(
+    placeholder: &'static str,
+    value: &'a str,
+    field: u8,
+    tokens: &ThemeTokens,
+) -> Element<'a, Message> {
+    text_input(placeholder, value)
+        .on_input(move |v| Message::ProxyFormEdited { field, value: v })
+        .padding(8)
+        .width(Fill)
+        .style(Tokens::ghost_input(
+            tokens.muted,
+            tokens.text,
+            tokens.accent,
+        ))
+        .into()
+}
+
+fn settings_proxy_page<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message> {
+    let mut body = column![
+        text("Registered proxies apply immediately on top of the startup route (Direct / MTProto / SOCKS bridge).")
+            .size(12)
+            .color(tokens.muted),
+        setting_button(
+            "Disable proxy",
+            Message::Action(UserAction::DisableProxies),
+            tokens,
+        ),
+    ]
+    .spacing(6)
+    .width(Fill);
+    for proxy in &app.state.proxies {
+        let dot = if proxy.enabled {
+            text("●").size(13).color(tokens.link)
+        } else {
+            text("○").size(13).color(tokens.muted)
+        };
+        let status = if proxy.enabled {
+            text("online").size(12).color(tokens.link)
+        } else {
+            text("disabled").size(12).color(tokens.muted)
+        };
+        let toggle_label: &'static str = if proxy.enabled { "Disable" } else { "Enable" };
+        body = body.push(
+            row![
+                dot,
+                column![
+                    text(format!("{} {}:{}", proxy.kind, proxy.host, proxy.port))
+                        .size(13)
+                        .color(tokens.text),
+                    status,
+                ]
+                .spacing(0),
+                Space::new().width(Fill),
+                button(text(toggle_label).size(12).color(tokens.link))
+                    .on_press(Message::Action(UserAction::SetProxyEnabled {
+                        id: proxy.id,
+                        enabled: !proxy.enabled,
+                    }))
+                    .style(Tokens::flat_button(tokens.window_bg, tokens.link)),
+                button(text("Remove").size(12).color(tokens.danger))
+                    .on_press(Message::Action(UserAction::RemoveProxy { id: proxy.id }))
+                    .style(Tokens::flat_button(tokens.window_bg, tokens.danger)),
+            ]
+            .spacing(10)
+            .padding([6, 10])
+            .align_y(iced::alignment::Vertical::Center),
+        );
+    }
+    if app.proxy_error.is_none() && app.state.proxies.is_empty() {
+        body = body.push(
+            text("No proxies registered yet.")
+                .size(12)
+                .color(tokens.muted),
+        );
+    }
+    body = body
+        .push(
+            container(Space::new().height(1).width(Fill))
+                .style(Tokens::panel(tokens.divider))
+                .padding([6, 0]),
+        )
+        .push(section_label("Add proxy", tokens))
+        .push(toggle_row(
+            "Use SOCKS5 (off = MTProto)",
+            app.proxy_socks,
+            Message::ProxyKindToggle,
+            tokens,
+        ))
+        .push(proxy_field("Host (127.0.0.1)", &app.proxy_host, 0, tokens))
+        .push(proxy_field(
+            "Port (1080 / 1443)",
+            &app.proxy_port,
+            1,
+            tokens,
+        ));
+    if app.proxy_socks {
+        body = body
+            .push(proxy_field(
+                "Username (optional)",
+                &app.proxy_username,
+                3,
+                tokens,
+            ))
+            .push(proxy_field(
+                "Password (optional)",
+                &app.proxy_password,
+                4,
+                tokens,
+            ));
+    } else {
+        body = body.push(proxy_field(
+            "MTProto secret (hex)",
+            &app.proxy_secret,
+            2,
+            tokens,
+        ));
+    }
+    if let Some(error) = &app.proxy_error {
+        body = body.push(text(error.clone()).size(12).color(tokens.danger));
+    }
+    body = body.push(setting_button("Add proxy", Message::ProxyAddSubmit, tokens));
+    body.into()
 }
 
 /// Boolean setting row: label left, pill toggle right (ported
@@ -3527,6 +3952,55 @@ mod tests {
         let _ = update(&mut app, Message::StartForward { chat: 10, id: 7 });
         let _ = update(&mut app, Message::CancelForward);
         assert_eq!(app.forwarding, None);
+    }
+
+    #[test]
+    fn settings_pages_navigate_and_build() {
+        let tokens = ThemeTokens::default();
+        let mut app = App::default();
+        for page in [
+            SettingsPage::Root,
+            SettingsPage::Chat,
+            SettingsPage::Notifications,
+            SettingsPage::Advanced,
+            SettingsPage::Proxy,
+        ] {
+            app.settings_page = page;
+            let _ = settings_panel(&app, &tokens);
+        }
+        app.settings_page = SettingsPage::Root;
+        let _ = update(&mut app, Message::OpenSettingsPage(SettingsPage::Advanced));
+        assert_eq!(app.settings_page, SettingsPage::Advanced);
+        let _ = update(&mut app, Message::SettingsBack);
+        assert_eq!(app.settings_page, SettingsPage::Root);
+        let _ = update(&mut app, Message::ToggleSettings);
+        assert!(app.settings_open);
+        assert_eq!(app.settings_page, SettingsPage::Root, "open resets to root");
+    }
+
+    #[test]
+    fn proxy_form_validation_and_spec_building() {
+        assert_eq!(parse_proxy_port("1443"), Some(1443));
+        assert_eq!(parse_proxy_port(" 1080 "), Some(1080));
+        assert_eq!(parse_proxy_port("0"), None);
+        assert_eq!(parse_proxy_port("65536"), None);
+        assert_eq!(parse_proxy_port("abc"), None);
+
+        let mut app = App::default();
+        assert!(build_proxy_spec(&app).is_err(), "empty host rejected");
+        app.proxy_host = "127.0.0.1".into();
+        app.proxy_port = "1443".into();
+        assert!(build_proxy_spec(&app).is_err(), "empty secret rejected");
+        app.proxy_secret = "zz".into();
+        assert!(build_proxy_spec(&app).is_err(), "non-hex secret rejected");
+        app.proxy_secret = "aabbcc".into();
+        let spec = build_proxy_spec(&app).expect("valid mtproto spec");
+        assert_eq!(spec.host, "127.0.0.1");
+        assert_eq!(spec.port, 1443);
+        app.proxy_socks = true;
+        app.proxy_username = "u".into();
+        let spec = build_proxy_spec(&app).expect("valid socks spec");
+        assert_eq!(spec.username, "u");
     }
 
     #[test]

@@ -42,7 +42,8 @@ call.
 | `set_log_verbosity_level` | Errors-only TDLib logging (1), set before the first state request. |
 | `get_authorization_state` | Kicks the update stream; response deliberately discarded. |
 | `set_tdlib_parameters` | Applies DB/files dirs + api_id/api_hash + `use_test_dc` (`TdClient::configure`; test-DC opt-in via `TG_TD_USE_TEST_DC=1` in tg-app startup, paired with the separate `tdlib-test` directory — see MANUAL_TESTS). |
-| `add_proxy` | Registers proxy before first connection: SOCKS5 (`ProxyTypeSocks5`, local bridge) or MTProto (`ProxyTypeMtproto`, native, hex secret). Only after parameters. |
+| `add_proxy` | Registers proxy before first connection: SOCKS5 (`ProxyTypeSocks5`, local bridge) or MTProto (`ProxyTypeMtproto`, native, hex secret). Only after parameters. Also the Settings proxy page add-form (via `td_core::call`, enabled immediately). |
+| `get_proxies` / `edit_proxy` / `remove_proxy` | Settings proxy page list + per-row enable/disable (`edit_proxy` re-sends the registered object with the new flag) + remove; `disable_proxy` backs the page's Disable-proxy row. Mapped through `map_proxy` (credentials dropped before reaching the UI model). |
 | `disable_proxy` | Direct route: clears any proxy left on the shared client by a previous session, so Direct does not silently stay proxied. |
 | `get_option` | Reads `version` for the pinned-version gate (runtime tdjson version vs pinned 1.8.61; mismatch hard-fails unless `TG_RS_ALLOW_TD_VERSION_MISMATCH=1`). |
 | `set_authentication_phone_number` | Submit phone; answer raced in `next_step`, state arrives as update. |
@@ -138,7 +139,7 @@ before use (the pinned-version rule above).
 | `pin_chat_message` / `unpin_chat_message` | 12248 / 12251 | Pin actions in the message menu |
 | `delete_chat_history` | 10822 | Header ⋮ "Clear history" (confirm modal; destructive — owner-live only) |
 | `delete_chat` | 10827 | Header ⋮ "Delete chat" (confirm modal; destructive) |
-| `get_proxies` / `edit_proxy` / `remove_proxy` | 14848 / 14836 / 14845 | Proxy settings modal (Advanced page); `add_proxy`/`disable_proxy` already used |
+| ~~`get_proxies` / `edit_proxy` / `remove_proxy`~~ | 14848 / 14836 / 14845 | **Used** since port 2.4 (Settings proxy page) |
 | `set_option` | 14307 | Future option-driven settings (`get_option` already used for the version gate) |
 | `get_message_thread` / `get_message_thread_history` | 10565 / 10816 | Thread view (Phase C) |
 | `get_installed_backgrounds` | 14201 | Wallpaper picker (only if a light/custom background ever lands) |
