@@ -427,6 +427,26 @@ impl<C: TgClient> Worker<C> {
             UserAction::AddProxy { spec } => {
                 self.proxy_op(self.client.add_proxy(spec).await).await;
             }
+            UserAction::CreateFolder { spec } => {
+                if self.client.create_folder(spec).await.is_ok() {
+                    self.refresh_folders().await;
+                }
+            }
+            UserAction::EditFolder { server_id, spec } => {
+                if self.client.edit_folder(server_id, spec).await.is_ok() {
+                    self.refresh_folders().await;
+                }
+            }
+            UserAction::DeleteFolder { server_id } => {
+                if self.client.delete_folder(server_id).await.is_ok() {
+                    self.refresh_folders().await;
+                }
+            }
+            UserAction::ReorderFolders { server_ids } => {
+                if self.client.reorder_folders(server_ids).await.is_ok() {
+                    self.refresh_folders().await;
+                }
+            }
             UserAction::SetMuted { chat, muted } => match self.client.mute(chat, muted).await {
                 Ok(()) => {
                     if let Some(mut found) = self.state.chats.iter().find(|c| c.id == chat).cloned()
@@ -695,6 +715,13 @@ impl<C: TgClient> Worker<C> {
 
     async fn select_chat(&mut self, id: i64) {
         self.select_chat_with_timing(id, None).await;
+    }
+
+    /// Reload the full folder list into State (folder mutations).
+    async fn refresh_folders(&mut self) {
+        if let Ok(folders) = self.client.folders().await {
+            self.apply(Delta::Folders(folders));
+        }
     }
 
     /// Reload the registered proxy list into State.

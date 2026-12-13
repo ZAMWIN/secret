@@ -499,6 +499,46 @@ async fn fetch_one_folder(
     })
 }
 
+/// Fetch one folder definition by its info (create/edit follow-up).
+async fn fetch_folder_info(
+    client: &TdClient,
+    info: tdlib_rs::types::ChatFolderInfo,
+) -> Result<Folder> {
+    let semaphore = Arc::new(tokio::sync::Semaphore::new(1));
+    fetch_one_folder(client.clone(), info, semaphore)
+        .await
+        .ok_or_else(|| anyhow::anyhow!("folder definition unavailable after save"))
+}
+
+/// Build the TDLib `ChatFolder` object for create/edit requests.
+fn folder_spec_to_td(spec: &crate::model::FolderSpec) -> tdlib_rs::types::ChatFolder {
+    tdlib_rs::types::ChatFolder {
+        name: tdlib_rs::types::ChatFolderName {
+            text: tdlib_rs::types::FormattedText {
+                text: spec.title.clone(),
+                entities: Vec::new(),
+            },
+            animate_custom_emoji: false,
+        },
+        icon: (!spec.icon_name.is_empty()).then(|| tdlib_rs::types::ChatFolderIcon {
+            name: spec.icon_name.clone(),
+        }),
+        color_id: spec.color_id,
+        is_shareable: false,
+        pinned_chat_ids: spec.pinned_chat_ids.clone(),
+        included_chat_ids: spec.included_chat_ids.clone(),
+        excluded_chat_ids: spec.excluded_chat_ids.clone(),
+        exclude_muted: spec.exclude_muted,
+        exclude_read: spec.exclude_read,
+        exclude_archived: spec.exclude_archived,
+        include_contacts: spec.include_contacts,
+        include_non_contacts: spec.include_non_contacts,
+        include_bots: spec.include_bots,
+        include_groups: spec.include_groups,
+        include_channels: spec.include_channels,
+    }
+}
+
 /// Folder list with the built-in All/Archived rows plus one entry per
 /// server folder, fetched with bounded concurrency (order preserved).
 /// A folder whose definition cannot be fetched is skipped with a warning
@@ -717,6 +757,44 @@ impl TgClient for TdTg {
 
     async fn delete_chat(&self, chat_id: ChatId) -> Result<()> {
         td_core::call(tdlib_rs::functions::delete_chat(chat_id, self.client.id())).await
+    }
+
+    async fn create_folder(&self, spec: crate::model::FolderSpec) -> Result<Folder> {
+        let tdlib_rs::enums::ChatFolderInfo::ChatFolderInfo(info) = td_core::call(
+            tdlib_rs::functions::create_chat_folder(folder_spec_to_td(&spec), self.client.id()),
+        )
+        .await?;
+        fetch_folder_info(&self.client, info).await
+    }
+
+    async fn edit_folder(&self, server_id: i32, spec: crate::model::FolderSpec) -> Result<Folder> {
+        let tdlib_rs::enums::ChatFolderInfo::ChatFolderInfo(info) =
+            td_core::call(tdlib_rs::functions::edit_chat_folder(
+                server_id,
+                folder_spec_to_td(&spec),
+                self.client.id(),
+            ))
+            .await?;
+        fetch_folder_info(&self.client, info).await
+    }
+
+    async fn delete_folder(&self, server_id: i32) -> Result<()> {
+        td_core::call(tdlib_rs::functions::delete_chat_folder(
+            server_id,
+            Vec::new(),
+            self.client.id(),
+        ))
+        .await
+    }
+
+    async fn reorder_folders(&self, server_ids: Vec<i32>) -> Result<()> {
+        // Main list stays first (non-Premium position rule).
+        td_core::call(tdlib_rs::functions::reorder_chat_folders(
+            server_ids,
+            0,
+            self.client.id(),
+        ))
+        .await
     }
 
     async fn folders(&self) -> Result<Vec<Folder>> {
@@ -2083,6 +2161,40 @@ mod tests {
         assert_eq!(folder_icon_name("Bots"), "folders_folders_bots");
         assert_eq!(folder_icon_name("Cat"), "folders_folders_cat");
         assert_eq!(folder_icon_name(""), "folders_folders_");
+    }
+
+    #[test]
+    fn folder_spec_builds_td_folder_object() {
+        let spec = crate::model::FolderSpec {
+            title: "Work".into(),
+            icon_name: "Work".into(),
+            color_id: -1,
+            pinned_chat_ids: vec![5],
+            included_chat_ids: vec![6],
+            excluded_chat_ids: vec![7],
+            exclude_muted: true,
+            exclude_read: false,
+            exclude_archived: false,
+            include_contacts: false,
+            include_non_contacts: false,
+            include_bots: false,
+            include_groups: true,
+            include_channels: false,
+        };
+        let folder = super::folder_spec_to_td(&spec);
+        assert_eq!(folder.name.text.text, "Work");
+        assert_eq!(
+            folder.icon.as_ref().map(|icon| icon.name.as_str()),
+            Some("Work")
+        );
+        assert_eq!(folder.pinned_chat_ids, vec![5]);
+        assert!(folder.exclude_muted);
+        assert!(folder.include_groups);
+        let blank = super::folder_spec_to_td(&crate::model::FolderSpec {
+            icon_name: String::new(),
+            ..spec.clone()
+        });
+        assert!(blank.icon.is_none(), "empty icon name stays null");
     }
 
     #[test]

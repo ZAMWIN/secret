@@ -259,6 +259,26 @@ pub struct ProxySpec {
     pub password: String,
 }
 
+/// Folder create/edit request (Settings folders manager, Track 3).
+/// `icon_name` is the TDLib server icon name ("Group", "Bots", …).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FolderSpec {
+    pub title: String,
+    pub icon_name: String,
+    pub color_id: i32,
+    pub pinned_chat_ids: Vec<i64>,
+    pub included_chat_ids: Vec<i64>,
+    pub excluded_chat_ids: Vec<i64>,
+    pub exclude_muted: bool,
+    pub exclude_read: bool,
+    pub exclude_archived: bool,
+    pub include_contacts: bool,
+    pub include_non_contacts: bool,
+    pub include_bots: bool,
+    pub include_groups: bool,
+    pub include_channels: bool,
+}
+
 /// Reply reference shown above a bubble.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reply {

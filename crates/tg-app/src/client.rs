@@ -202,6 +202,44 @@ pub trait TgClient: Send + Sync + 'static {
             "deleting chats is not supported on this backend"
         )))
     }
+    /// Create a custom folder (default: unsupported).
+    fn create_folder(
+        &self,
+        spec: crate::model::FolderSpec,
+    ) -> impl Future<Output = anyhow::Result<Folder>> + Send {
+        let _ = spec;
+        std::future::ready(Err(anyhow::anyhow!(
+            "folder management is not supported on this backend"
+        )))
+    }
+    /// Edit a custom folder (default: unsupported).
+    fn edit_folder(
+        &self,
+        server_id: i32,
+        spec: crate::model::FolderSpec,
+    ) -> impl Future<Output = anyhow::Result<Folder>> + Send {
+        let _ = (server_id, spec);
+        std::future::ready(Err(anyhow::anyhow!(
+            "folder management is not supported on this backend"
+        )))
+    }
+    /// Delete a custom folder (default: unsupported).
+    fn delete_folder(&self, server_id: i32) -> impl Future<Output = anyhow::Result<()>> + Send {
+        let _ = server_id;
+        std::future::ready(Err(anyhow::anyhow!(
+            "folder management is not supported on this backend"
+        )))
+    }
+    /// Reorder custom folders (default: unsupported).
+    fn reorder_folders(
+        &self,
+        server_ids: Vec<i32>,
+    ) -> impl Future<Output = anyhow::Result<()>> + Send {
+        let _ = server_ids;
+        std::future::ready(Err(anyhow::anyhow!(
+            "folder management is not supported on this backend"
+        )))
+    }
     fn history(
         &self,
         chat_id: ChatId,

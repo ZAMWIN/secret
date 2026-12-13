@@ -101,6 +101,23 @@ pub enum UserAction {
     DeleteChat {
         chat: ChatId,
     },
+    /// Create a custom chat folder.
+    CreateFolder {
+        spec: crate::model::FolderSpec,
+    },
+    /// Edit a custom chat folder by server id.
+    EditFolder {
+        server_id: i32,
+        spec: crate::model::FolderSpec,
+    },
+    /// Delete a custom chat folder (chats stay in All).
+    DeleteFolder {
+        server_id: i32,
+    },
+    /// Reorder custom folders (server ids in new order).
+    ReorderFolders {
+        server_ids: Vec<i32>,
+    },
     /// Reload the registered proxy list into State.
     RefreshProxies,
     /// Enable or disable one registered proxy.
