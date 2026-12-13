@@ -228,6 +228,37 @@ pub struct Chat {
     pub server_folders: Vec<i64>,
 }
 
+/// One registered proxy server for the Settings proxy page.
+/// Credentials are deliberately not carried here.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProxyInfo {
+    pub id: i32,
+    /// Display kind: "MTProto", "SOCKS5" or "HTTP".
+    pub kind: String,
+    pub host: String,
+    pub port: u16,
+    pub enabled: bool,
+}
+
+/// Proxy creation request from the Settings proxy page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProxySpecKind {
+    Mtproto,
+    Socks5,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProxySpec {
+    pub kind: ProxySpecKind,
+    pub host: String,
+    pub port: u16,
+    /// MTProto hex secret (Mtproto kind only).
+    pub secret: String,
+    /// SOCKS5 credentials (Socks5 kind only; may be empty).
+    pub username: String,
+    pub password: String,
+}
+
 /// Reply reference shown above a bubble.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reply {

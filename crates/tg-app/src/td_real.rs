@@ -643,6 +643,46 @@ impl TgClient for TdTg {
         .await
     }
 
+    async fn proxies(&self) -> Result<Vec<crate::model::ProxyInfo>> {
+        let tdlib_rs::enums::AddedProxies::AddedProxies(added) =
+            td_core::call(tdlib_rs::functions::get_proxies(self.client.id())).await?;
+        Ok(added.proxies.iter().map(map_proxy).collect())
+    }
+
+    async fn add_proxy(&self, spec: crate::model::ProxySpec) -> Result<()> {
+        td_core::call(tdlib_rs::functions::add_proxy(
+            proxy_spec_to_td(&spec),
+            true,
+            self.client.id(),
+        ))
+        .await
+        .map(|_| ())
+    }
+
+    async fn set_proxy_enabled(&self, id: i32, enabled: bool) -> Result<()> {
+        let tdlib_rs::enums::AddedProxies::AddedProxies(added) =
+            td_core::call(tdlib_rs::functions::get_proxies(self.client.id())).await?;
+        let Some(found) = added.proxies.iter().find(|proxy| proxy.id == id) else {
+            return Err(anyhow::anyhow!("proxy no longer registered"));
+        };
+        td_core::call(tdlib_rs::functions::edit_proxy(
+            id,
+            found.proxy.clone(),
+            enabled,
+            self.client.id(),
+        ))
+        .await
+        .map(|_| ())
+    }
+
+    async fn disable_proxies(&self) -> Result<()> {
+        td_core::call(tdlib_rs::functions::disable_proxy(self.client.id())).await
+    }
+
+    async fn remove_proxy(&self, id: i32) -> Result<()> {
+        td_core::call(tdlib_rs::functions::remove_proxy(id, self.client.id())).await
+    }
+
     async fn folders(&self) -> Result<Vec<Folder>> {
         let infos = self
             .bridge
@@ -1403,6 +1443,45 @@ fn map_me_fields(first_name: &str, last_name: &str, username: &str, phone: &str)
     }
 }
 
+/// Map one registered proxy for the Settings page; credentials are
+/// deliberately dropped (the page never renders secrets).
+fn map_proxy(added: &tdlib_rs::types::AddedProxy) -> crate::model::ProxyInfo {
+    let kind = match &added.proxy.r#type {
+        tdlib_rs::enums::ProxyType::Mtproto(_) => "MTProto",
+        tdlib_rs::enums::ProxyType::Socks5(_) => "SOCKS5",
+        tdlib_rs::enums::ProxyType::Http(_) => "HTTP",
+    };
+    crate::model::ProxyInfo {
+        id: added.id,
+        kind: kind.to_owned(),
+        host: added.proxy.server.clone(),
+        port: u16::try_from(added.proxy.port).unwrap_or(0),
+        enabled: added.is_enabled,
+    }
+}
+
+/// Build the TDLib proxy object for a Settings-page add request.
+fn proxy_spec_to_td(spec: &crate::model::ProxySpec) -> tdlib_rs::types::Proxy {
+    let r#type = match spec.kind {
+        crate::model::ProxySpecKind::Mtproto => {
+            tdlib_rs::enums::ProxyType::Mtproto(tdlib_rs::types::ProxyTypeMtproto {
+                secret: spec.secret.clone(),
+            })
+        }
+        crate::model::ProxySpecKind::Socks5 => {
+            tdlib_rs::enums::ProxyType::Socks5(tdlib_rs::types::ProxyTypeSocks5 {
+                username: spec.username.clone(),
+                password: spec.password.clone(),
+            })
+        }
+    };
+    tdlib_rs::types::Proxy {
+        server: spec.host.clone(),
+        port: i32::from(spec.port),
+        r#type,
+    }
+}
+
 /// Append ids not already present, preserving first-seen order.
 fn extend_unique(ids: &mut Vec<i64>, more: Vec<i64>) {
     let mut seen: std::collections::HashSet<i64> = ids.iter().copied().collect();
@@ -1967,6 +2046,44 @@ mod tests {
         assert_eq!(folder_icon_name("Bots"), "folders_folders_bots");
         assert_eq!(folder_icon_name("Cat"), "folders_folders_cat");
         assert_eq!(folder_icon_name(""), "folders_folders_");
+    }
+
+    #[test]
+    fn proxy_mapping_drops_credentials_and_builds_specs() {
+        let added = tdlib_rs::types::AddedProxy {
+            id: 7,
+            last_used_date: 0,
+            is_enabled: true,
+            proxy: tdlib_rs::types::Proxy {
+                server: "127.0.0.1".into(),
+                port: 1443,
+                r#type: tdlib_rs::enums::ProxyType::Mtproto(tdlib_rs::types::ProxyTypeMtproto {
+                    secret: "ddsecret".into(),
+                }),
+            },
+        };
+        let info = super::map_proxy(&added);
+        assert_eq!(info.id, 7);
+        assert_eq!(info.kind, "MTProto");
+        assert_eq!(info.host, "127.0.0.1");
+        assert_eq!(info.port, 1443);
+        assert!(info.enabled);
+
+        let spec = crate::model::ProxySpec {
+            kind: crate::model::ProxySpecKind::Socks5,
+            host: "localhost".into(),
+            port: 1080,
+            secret: String::new(),
+            username: "u".into(),
+            password: "p".into(),
+        };
+        let td_proxy = super::proxy_spec_to_td(&spec);
+        assert_eq!(td_proxy.server, "localhost");
+        assert_eq!(td_proxy.port, 1080);
+        assert!(matches!(
+            td_proxy.r#type,
+            tdlib_rs::enums::ProxyType::Socks5(ref socks) if socks.username == "u"
+        ));
     }
 
     #[test]

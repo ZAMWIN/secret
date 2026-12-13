@@ -191,6 +191,8 @@ pub enum Delta {
     Profile(Option<Profile>),
     /// The signed-in account (bootstrap `getMe` on the TDLib path).
     Me(Me),
+    /// Registered proxies refreshed for the Settings proxy page.
+    Proxies(Vec<crate::model::ProxyInfo>),
     /// Pinned message for a chat refreshed (`None` = no pin).
     PinnedMessage {
         chat_id: ChatId,

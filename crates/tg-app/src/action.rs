@@ -88,6 +88,23 @@ pub enum UserAction {
         chat: ChatId,
         id: MsgId,
     },
+    /// Reload the registered proxy list into State.
+    RefreshProxies,
+    /// Enable or disable one registered proxy.
+    SetProxyEnabled {
+        id: i32,
+        enabled: bool,
+    },
+    /// Disable every registered proxy (direct connection).
+    DisableProxies,
+    /// Remove one registered proxy.
+    RemoveProxy {
+        id: i32,
+    },
+    /// Register a new proxy (MTProto secret or SOCKS5 credentials).
+    AddProxy {
+        spec: crate::model::ProxySpec,
+    },
     /// Advance the server read cursor to the newest loaded message.
     MarkRead {
         chat: ChatId,

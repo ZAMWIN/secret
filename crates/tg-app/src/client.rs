@@ -139,6 +139,44 @@ pub trait TgClient: Send + Sync + 'static {
             "unpinning is not supported on this backend"
         )))
     }
+    /// Registered proxies for the Settings proxy page (default: none).
+    fn proxies(&self) -> impl Future<Output = anyhow::Result<Vec<crate::model::ProxyInfo>>> + Send {
+        std::future::ready(Ok(Vec::new()))
+    }
+    /// Register a proxy and enable it (default: unsupported).
+    fn add_proxy(
+        &self,
+        spec: crate::model::ProxySpec,
+    ) -> impl Future<Output = anyhow::Result<()>> + Send {
+        let _ = spec;
+        std::future::ready(Err(anyhow::anyhow!(
+            "proxy management is not supported on this backend"
+        )))
+    }
+    /// Enable/disable one registered proxy (default: unsupported).
+    fn set_proxy_enabled(
+        &self,
+        id: i32,
+        enabled: bool,
+    ) -> impl Future<Output = anyhow::Result<()>> + Send {
+        let _ = (id, enabled);
+        std::future::ready(Err(anyhow::anyhow!(
+            "proxy management is not supported on this backend"
+        )))
+    }
+    /// Disable every registered proxy (default: unsupported).
+    fn disable_proxies(&self) -> impl Future<Output = anyhow::Result<()>> + Send {
+        std::future::ready(Err(anyhow::anyhow!(
+            "proxy management is not supported on this backend"
+        )))
+    }
+    /// Remove one registered proxy (default: unsupported).
+    fn remove_proxy(&self, id: i32) -> impl Future<Output = anyhow::Result<()>> + Send {
+        let _ = id;
+        std::future::ready(Err(anyhow::anyhow!(
+            "proxy management is not supported on this backend"
+        )))
+    }
     fn history(
         &self,
         chat_id: ChatId,

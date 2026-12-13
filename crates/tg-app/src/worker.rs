@@ -1,4 +1,4 @@
-﻿//! The single writer of application state.
+//! The single writer of application state.
 //!
 //! [`Worker::run`] owns a [`State`] and drains queued [`UserAction`]s before
 //! live protocol events (`tokio::select!` is `biased`). It never holds a lock
@@ -371,6 +371,22 @@ impl<C: TgClient> Worker<C> {
                     self.refresh_pinned(chat).await;
                 }
             }
+            UserAction::RefreshProxies => {
+                self.refresh_proxies().await;
+            }
+            UserAction::SetProxyEnabled { id, enabled } => {
+                self.proxy_op(self.client.set_proxy_enabled(id, enabled).await)
+                    .await;
+            }
+            UserAction::DisableProxies => {
+                self.proxy_op(self.client.disable_proxies().await).await;
+            }
+            UserAction::RemoveProxy { id } => {
+                self.proxy_op(self.client.remove_proxy(id).await).await;
+            }
+            UserAction::AddProxy { spec } => {
+                self.proxy_op(self.client.add_proxy(spec).await).await;
+            }
             UserAction::SetMuted { chat, muted } => match self.client.mute(chat, muted).await {
                 Ok(()) => {
                     if let Some(mut found) = self.state.chats.iter().find(|c| c.id == chat).cloned()
@@ -594,6 +610,7 @@ impl<C: TgClient> Worker<C> {
         if let Ok(Some(me)) = self.client.me().await {
             self.apply(Delta::Me(me));
         }
+        self.refresh_proxies().await;
         if let Ok(stickers) = self.client.stickers().await {
             self.apply(Delta::Stickers(stickers));
         }
@@ -638,6 +655,27 @@ impl<C: TgClient> Worker<C> {
 
     async fn select_chat(&mut self, id: i64) {
         self.select_chat_with_timing(id, None).await;
+    }
+
+    /// Reload the registered proxy list into State.
+    async fn refresh_proxies(&mut self) {
+        if let Ok(proxies) = self.client.proxies().await {
+            self.apply(Delta::Proxies(proxies));
+        }
+    }
+
+    /// Run a proxy mutation, refresh the list on success and surface
+    /// a sanitized status error on failure.
+    async fn proxy_op(&mut self, result: anyhow::Result<()>) {
+        match result {
+            Ok(()) => self.refresh_proxies().await,
+            Err(error) => {
+                if !is_ignored_error(&error) {
+                    let reason = tg_core::tg::errors::sanitize_error_text(&format!("{error:#}"));
+                    self.apply(Delta::Status(Status::Error(format!("Proxy: {reason}"))));
+                }
+            }
+        }
     }
 
     /// Refetch the chat's pinned message into State (pin/unpin follow-up).

@@ -77,6 +77,8 @@ pub struct State {
     /// Currently pinned message of the selected chat (bar + menu state).
     pub pinned_message: Option<Message>,
     pub pinned_chat: Option<ChatId>,
+    /// Registered proxies for the Settings proxy page.
+    pub proxies: Vec<crate::model::ProxyInfo>,
     pub settings: Settings,
     pub status: Status,
     pub loading: bool,
@@ -118,6 +120,7 @@ impl Default for State {
             me: None,
             pinned_message: None,
             pinned_chat: None,
+            proxies: Vec::new(),
             loading: false,
             emoji_open: false,
             history_cap: HISTORY_CAP,
@@ -401,6 +404,7 @@ impl State {
             }
             Delta::Profile(profile) => self.profile = profile,
             Delta::Me(me) => self.me = Some(me),
+            Delta::Proxies(proxies) => self.proxies = proxies,
             Delta::PinnedMessage { chat_id, message } => {
                 self.pinned_chat = Some(chat_id);
                 self.pinned_message = message;
