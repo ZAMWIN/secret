@@ -1,0 +1,103 @@
+# TDLIB_RS_VENDOR — vendored tdlib-rs: current state
+
+State after the lib-session-1 hardening pass (2026-12-13/14 +04:00;
+per-slice evidence journal: [lib/PROGRESS.md](lib/PROGRESS.md)).
+This note is the main-tree home for the library's current state;
+`vendor/README.md` remains the patch list of record and
+[lib/DESIGN.md](lib/DESIGN.md) the provenance/design record.
+
+## What it is
+
+- `vendor/tdlib-rs/` — a **private** vendored copy of tdlib-rs,
+  version **`1.4.0+td1.8.61.tg.1`** (base 1.4.0 satisfies td-core's
+  `version = "1.4"`; build metadata names the pin), loaded via
+  `[patch.crates-io]` in the root `Cargo.toml`. Not a public fork:
+  nothing is published, no git dependency.
+- tdjson pinned at **1.8.61**, SHA-256-verified download
+  (`tdjson.sha256`, windows-x86_64 entry), cached under
+  `%LOCALAPPDATA%\tg-rs\td-cache`. Runtime version gate lives in
+  td-core (unchanged). Vitlav's 1.8.71 default download path is
+  **not** enabled.
+- Licence MIT OR Apache-2.0 (upstream + vitlav content, same terms;
+  texts in `vendor/tdlib-rs/LICENSE-*`).
+
+## Layout
+
+| Path | Role |
+|---|---|
+| `build.rs` | Schema selection, pinned+verified download, API generation, fallible-shape guard, regen pin check |
+| `src/lib.rs` | `create_client` / `receive` / `execute`, `@extra` observer plumbing, compile-pin test |
+| `src/tdjson.rs` | FFI: `td_create_client_id`, `td_send`, `td_receive`, `td_execute` |
+| `src/observer.rs` | `@extra` request/response matching (poison-recovering lock) |
+| `src/build.rs` | `tdlib_rs::build::build` entry used by `crates/td-core/build.rs` (second download path, same SHA pin since L0) |
+| `src/local_tdlib.rs`, `src/external_libs.rs` | Installed-TDLib detection; static-link dependency modes (vitlav) |
+| `tdlib-rs-gen/`, `tdlib-rs-parser/` | Vendored generator crates (path build-deps), locally patched |
+| `tl/api.tl` == `tl/api_1.8.61.tl` | Pinned schema (gift doc-fix applied) |
+| `tl/api_1.8.71.tl` | Bundled upgrade candidate (unused by the pin) |
+| `tl/generated.sha256` | Regen pin for the generated API (bots-only-api off) |
+
+The vendored crate is its own workspace root
+(`[workspace] members = [".", "tdlib-rs-gen", "tdlib-rs-parser"]`);
+it is **not** a member of the tg-rs workspace — library gates run
+inside `vendor/tdlib-rs/` (see [lib/TESTING.md](lib/TESTING.md)).
+
+## Hardening included (L0–L4)
+
+1. **Gift**: `gift.background` restored as `Option<_>` via the
+   "may be null" doc-fix (vitlav `1ce743a` pattern on 1.8.61);
+   tdjson 1.8.61 omitting the key parses as `None`.
+2. **Fallible codegen**: generated functions map decode failures to
+   typed `types::Error` (code −1, function name + position only);
+   no `from_value(...).unwrap()` in generated output (build guard
+   fails on regression). Scheme drift is a failed request, not a
+   panic; `td_core::call` stays as containment.
+3. **Drift-tolerant updates**: `Update` has an `Unknown(Value)`
+   variant — unknown `@type` or mismatched known payloads are
+   preserved raw and round-trip. Other enums unchanged on purpose
+   (client binds them with irrefutable `let`; a variant there is
+   breaking). Generated structs default missing **builtin** fields
+   (`#[serde(default)]`); extra fields ignored; mistyped → `Err`.
+4. **Schema-of-installed**: generation schema selected by
+   `TDLIB_RS_TL_FILE` > installed TDLib's `tl_schema`/bundled
+   `api_<version>.tl` > pinned `api.tl`; download path warns on
+   override (vitlav `0272eff`+`30969b5`+`f3bc555`).
+5. **Download**: `TDLIB_RS_DOWNLOAD_URL` may override the base URL
+   in both paths; the SHA-256 pin still applies to the result
+   (mismatch fatal); URL tag is the constant `1.4.0`, never the
+   crate version string.
+6. **Regen pin**: deterministic generation from `api_1.8.61.tl` is
+   hash-pinned; drift fails the build (update pin only with an
+   intentional, reviewed generator/schema change, same commit).
+7. **`build-script` feature**: build-dependencies link only the
+   `build` module (no API, no tdjson) — client adoption pending.
+8. **Static wiring**: external-libs modes, C++ stdlib detection,
+   `libzs.lib`, `Mswsock` ported (vitlav); actually linking static
+   artifacts remains Manual-pending (owner-built tdjson).
+9. **`td_execute`**: additive `tdlib_rs::execute(client_id, Value)`
+   for synchronous local queries, bypassing the async observer.
+
+## Compatibility
+
+The client-used surface (52 functions / 56 types / 38 enums, exact
+list in [lib/COMPATIBILITY.md](lib/COMPATIBILITY.md)) is
+source-compatible and pinned by a compile test in
+`vendor/tdlib-rs/src/lib.rs`. Breaking changes require a proposal,
+not a silent client edit. `crates.io` latest remains 1.4.0 — there
+is no registry update to apply (see TDLIB_RS_REVIEW addendum).
+
+## Deferred / OWNER DECISION
+
+- **zip 9** (vitlav `6b06864`): needs a root `Cargo.lock` slice;
+  exact patch in [lib/DESIGN.md](lib/DESIGN.md).
+- **tdjson 1.8.71 upgrade**: owner slice; recorded windows-x86_64
+  sha256 `72b8ff565a39fc6d831d62f82528189ba6cf3b27caf71353ef6c5a14e154d714`
+  (re-verify from two downloads before pinning); `updateMessageViews`
+  does **not** exist in `api_1.8.71.tl`.
+- **Static single-exe** (PACK-1): wiring done, artifacts/compare is
+  owner work.
+- **Root `Cargo.lock`** regenerated by cargo during the pass is
+  unstaged — commit it with the next client slice that touches the
+  vendor tree.
+
+Manual-pending (owner, live tdjson): unknown-update handling,
+`td_execute` local query, static-link attempt.

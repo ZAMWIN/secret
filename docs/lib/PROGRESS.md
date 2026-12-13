@@ -287,3 +287,11 @@ Final gate state (per-slice runs above; code unchanged since L4):
 
 Manual-pending (owner live checks): real-tdjson smoke of unknown
 update handling, `td_execute` local query, static-link attempt.
+
+## 2026-12-14 +04:00 — owner-directed promotion to main docs
+
+The owner lifted the session's write boundary for documentation:
+current library state documented at `docs/TDLIB_RS_VENDOR.md`
+(main tree) and this pass recorded in the main `docs/PROGRESS.md`
+as a separate improvement entry. Code scope unchanged (no client
+code touched by this promotion).
