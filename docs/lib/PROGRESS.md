@@ -119,3 +119,42 @@ Manual-pending: live unknown-update behaviour against a real tdjson
 binary (owner). Note: `Update::Unknown` reaches the client's
 existing wildcard arm and is discarded there — adoption (logging /
 counting) is a client proposal in the handoff.
+
+## 2026-12-13 +04:00 — L2 fallible codegen
+
+- `tdlib-rs-gen/src/functions.rs`: generated epilogue now maps decode
+  failures to typed `types::Error` (function name + serde position
+  only) on both branches — same shape the old post-process produced.
+- `build.rs`: line-based post-process removed; `assert_generated_fallible`
+  guard fails the build if `from_value(response).unwrap()` sites
+  return or decode-error sites disappear. Guard tests replace the
+  transform tests (fallible sample passes; unwrap sample and empty
+  sample panic with the named messages).
+- `metadata.rs`: vitlav `878169c` ported by content (bare-type
+  recursion detection + its tests); `defs_with_type` no longer
+  panics on an unknown type name.
+- `rustifier.rs`: one generator-side `unwrap()` (variant-name first
+  char) made graceful. Remaining generator unwraps are in tests or
+  provably-guarded parser spots.
+- Verified in generated output: 0 `from_value(response).unwrap()`
+  sites, 1384 decode-error sites.
+
+Library gates (vendor dir):
+
+- `cargo test -p tdlib-rs-gen -p tdlib-rs-parser` → exit 0.
+- `cargo test --features download-tdlib` → exit 0.
+- `cargo clippy --all-targets --features download-tdlib,bots-only-api
+  -- -D warnings` → exit 0.
+- `cargo fmt --all -- --check` vendor → 0; root → 0.
+
+Downstream gates (root):
+
+- `cargo test --all` → exit 0.
+- `tools/check-doc-links.ps1` → exit 0.
+- `cargo run -- --mock --smoke` → exit 0.
+- `cargo clippy -p td-core -p tg-app --all-targets -- -D warnings` →
+  exit 101, same baseline (126 error lines, all tg-core);
+  **zero lint locations in td-core/tg-app/vendor**.
+
+Manual-pending: none new. `td_core::call` remains as belt-and-braces
+panic containment in the client (unchanged, by design).

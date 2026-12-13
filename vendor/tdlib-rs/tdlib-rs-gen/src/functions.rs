@@ -9,6 +9,11 @@
 // except according to those terms.
 
 //! Code to generate Rust's `fn`'s from TL definitions.
+//!
+//! Local patch (lib-session-1, L2 fallible codegen): generated
+//! functions map decode failures to a typed `types::Error`
+//! (`code: -1`, function name + position only — never the payload)
+//! instead of `unwrap()`-panicking on schema drift.
 
 use crate::metadata::Metadata;
 use crate::rustifier;
@@ -102,6 +107,7 @@ fn write_function<W: Write>(
     writeln!(file, "        }});")?;
 
     // Send request
+    let fn_name = rustifier::definitions::function_name(def);
     writeln!(
         file,
         "        let response = send_request(client_id, request).await;"
@@ -109,7 +115,7 @@ fn write_function<W: Write>(
     writeln!(file, "        if response[\"@type\"] == \"error\" {{")?;
     writeln!(
         file,
-        "            return Err(serde_json::from_value(response).unwrap())"
+        "            return Err(serde_json::from_value(response).unwrap_or_else(|error| crate::types::Error {{ code: -1, message: format!(\"decode failure in {fn_name} at line {{}} column {{}}\", error.line(), error.column()) }}))"
     )?;
     writeln!(file, "        }}")?;
 
@@ -118,7 +124,7 @@ fn write_function<W: Write>(
     } else {
         writeln!(
             file,
-            "        Ok(serde_json::from_value(response).unwrap())"
+            "        serde_json::from_value(response).map_err(|error| crate::types::Error {{ code: -1, message: format!(\"decode failure in {fn_name} at line {{}} column {{}}\", error.line(), error.column()) }})"
         )?;
     }
 

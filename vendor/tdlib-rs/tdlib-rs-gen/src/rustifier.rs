@@ -115,7 +115,11 @@ pub mod definitions {
 
         let variant = if name.starts_with(&ty_name) && name.len() > ty_name.len() {
             let variant_name = &name[ty_name.len()..];
-            if variant_name.chars().next().unwrap().is_ascii_lowercase() {
+            if variant_name
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_lowercase())
+            {
                 &name
             } else {
                 variant_name

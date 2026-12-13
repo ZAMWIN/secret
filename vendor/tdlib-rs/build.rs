@@ -45,49 +45,23 @@ const DOWNLOAD_RELEASE_TAG: &str = "1.4.0";
 /// The version of the TDLib library.
 const TDLIB_VERSION: &str = "1.8.61";
 
-/// Replace the generated `from_value(response).unwrap()` calls with
-/// decode errors. Schema drift between the generated types and the
-/// tdjson binary (e.g. the 2026-12 `gift.background` incident) must
-/// surface as one request's `Err`, not a panic in the caller. The
-/// transform is intentionally line-based over the generator's stable
-/// two-line epilogue per function; zero replacements means the
-/// generator changed shape and the build fails loudly instead of
-/// silently losing the hardening.
-fn harden_generated_code(source: &str) -> String {
-    let mut out = String::with_capacity(source.len());
-    let mut current_fn = String::new();
-    let mut replacements = 0usize;
-    for line in source.lines() {
-        let trimmed = line.trim_start();
-        if let Some(rest) = trimmed.strip_prefix("pub async fn ")
-            && let Some(name) = rest.split('(').next()
-        {
-            current_fn = name.trim().to_owned();
-        }
-        if line.contains("return Err(serde_json::from_value(response).unwrap())") {
-            let indent = &line[..line.len() - trimmed.len()];
-            out.push_str(&format!(
-                "{indent}return Err(serde_json::from_value(response).unwrap_or_else(|error| crate::types::Error {{ code: -1, message: format!(\"decode failure in {current_fn} at line {{}} column {{}}\", error.line(), error.column()) }}))\n"
-            ));
-            replacements += 1;
-            continue;
-        }
-        if trimmed == "Ok(serde_json::from_value(response).unwrap())" {
-            let indent = &line[..line.len() - trimmed.len()];
-            out.push_str(&format!(
-                "{indent}serde_json::from_value(response).map_err(|error| crate::types::Error {{ code: -1, message: format!(\"decode failure in {current_fn} at line {{}} column {{}}\", error.line(), error.column()) }})\n"
-            ));
-            replacements += 1;
-            continue;
-        }
-        out.push_str(line);
-        out.push('\n');
-    }
+/// Guard (lib-session-1, L2): the vendored generator now emits
+/// fallible decode handling directly, so the old line-based
+/// post-process is gone. This guard fails the build loudly if the
+/// generated shape regresses: any `from_value(response).unwrap()`
+/// site, or no decode-error sites at all. Schema drift between the
+/// generated types and the tdjson binary (e.g. the 2026-12
+/// `gift.background` incident) must surface as one request's `Err`,
+/// not a panic in the caller.
+fn assert_generated_fallible(source: &str) {
     assert!(
-        replacements > 0,
-        "generated code changed shape: no from_value unwrap sites to harden"
+        !source.contains("from_value(response).unwrap()"),
+        "generated code regressed: from_value unwrap sites are back (generator changed shape)"
     );
-    out
+    assert!(
+        source.contains("decode failure in "),
+        "generated code changed shape: no decode-error sites found"
+    );
 }
 
 /// Load the type language definitions from a certain file.
@@ -620,17 +594,18 @@ fn main() -> std::io::Result<()> {
     file.flush()?;
     drop(file);
 
-    // Local patch (TDRS-2): decode failures become typed errors.
+    // Local patch (TDRS-2, lib-session-1 L2): the generator emits
+    // typed decode errors itself; verify the shape held.
     let generated_path = Path::new(&out_dir).join("generated.rs");
     let source = std::fs::read_to_string(&generated_path)?;
-    std::fs::write(&generated_path, harden_generated_code(&source))?;
+    assert_generated_fallible(&source);
 
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{harden_generated_code, parse_sha256_file, sha256_hex};
+    use super::{assert_generated_fallible, parse_sha256_file, sha256_hex};
 
     #[test]
     fn sha256_matches_known_vectors() {
@@ -667,29 +642,38 @@ mod tests {
     }
 ";
 
+    /// The sample after the vendored generator's fallible epilogue:
+    /// decode failures carry the function name and the serde
+    /// position only (never the error Display, which can quote the
+    /// offending payload value).
+    const FALLIBLE_SAMPLE: &str = "\
+    pub async fn get_chat(chat_id: i64, client_id: i32) -> Result<crate::enums::Chat, crate::types::Error> {
+        let response = send_request(client_id, request).await;
+        if response[\"@type\"] == \"error\" {
+            return Err(serde_json::from_value(response).unwrap_or_else(|error| crate::types::Error { code: -1, message: format!(\"decode failure in get_chat at line {} column {}\", error.line(), error.column()) }))
+        }
+        serde_json::from_value(response).map_err(|error| crate::types::Error { code: -1, message: format!(\"decode failure in get_chat at line {} column {}\", error.line(), error.column()) })
+    }
+";
+
     #[test]
-    fn generated_unwraps_become_decode_errors_with_the_function_name() {
-        let hardened = harden_generated_code(SAMPLE);
-        assert!(
-            hardened.contains("decode failure in get_chat"),
-            "{hardened}"
-        );
-        assert!(
-            !hardened.contains("from_value(response).unwrap()"),
-            "{hardened}"
-        );
-        assert!(hardened.contains(".map_err(|error|"), "{hardened}");
-        assert!(hardened.contains("unwrap_or_else(|error|"), "{hardened}");
-        // The message must never interpolate the serde error's Display
-        // (it can quote the offending payload value): position only.
-        assert!(hardened.contains("error.line()"), "{hardened}");
-        assert!(hardened.contains("error.column()"), "{hardened}");
-        assert!(!hardened.contains("{error}"), "{hardened}");
+    fn fallible_shape_passes_the_guard() {
+        assert!(FALLIBLE_SAMPLE.contains("decode failure in get_chat"));
+        assert!(FALLIBLE_SAMPLE.contains("error.line()"));
+        assert!(FALLIBLE_SAMPLE.contains("error.column()"));
+        assert!(!FALLIBLE_SAMPLE.contains("{error}"));
+        assert_generated_fallible(FALLIBLE_SAMPLE);
+    }
+
+    #[test]
+    #[should_panic(expected = "generated code regressed")]
+    fn unwrap_sites_fail_the_build() {
+        assert_generated_fallible(SAMPLE);
     }
 
     #[test]
     #[should_panic(expected = "generated code changed shape")]
-    fn missing_unwrap_sites_fail_the_build() {
-        harden_generated_code("pub async fn f() {}\n");
+    fn missing_decode_sites_fail_the_build() {
+        assert_generated_fallible("pub async fn f() {}\n");
     }
 }

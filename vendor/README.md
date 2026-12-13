@@ -22,11 +22,14 @@ vitlav contributions carry the same terms).
 2. `build.rs`: `cargo:rerun-if-changed=tl/api.tl` so schema edits
    regenerate types instead of reusing stale output.
 
-3. `build.rs` post-processes the generated code: every
-   `serde_json::from_value(response).unwrap()` becomes a typed decode
-   error (`decode failure in <fn>: ...`), so future schema drift is a
-   failed request, not a panic. Zero replacements fails the build
-   loudly (generator shape changed).
+3. Fallible generated code (since lib-session-1 L2): the vendored
+   generator (`tdlib-rs-gen/src/functions.rs`) emits typed decode
+   errors (`decode failure in <fn> at line.. column..`, position
+   only) instead of `from_value(...).unwrap()`, so future schema
+   drift is a failed request, not a panic. `build.rs` no longer
+   post-processes; a guard fails the build if unwrap sites return
+   or decode-error sites disappear. (Previously a line-based
+   post-process in `build.rs` did the same transform.)
 4. Runtime hardening (`src/lib.rs`, `src/observer.rs`): malformed
    tdjson lines and responses without a numeric `@client_id`/`@extra`
    are logged by class and skipped; a poisoned observer lock recovers
