@@ -59,17 +59,16 @@ pub struct UpdateStream {
 impl UpdateStream {
     /// Next update for this client, skipping the other clients' updates.
     ///
-    /// A lagging subscriber only misses updates; the stream stays open until
-    /// the forwarding thread ends.
+    /// A lagging subscriber gets one `Err(Lagged(_))` instead of a
+    /// silent skip: dropped updates are unrecoverable from the stream,
+    /// so the caller must resync (refetch) rather than trust partial
+    /// state. The stream itself stays open after a lag; it ends only
+    /// when the forwarding thread ends (`Err(Closed)`).
     pub async fn recv(&mut self) -> Result<Update, broadcast::error::RecvError> {
         loop {
             match self.updates.recv().await {
                 Ok((update, client)) if client == self.client_id => return Ok(update),
                 Ok(_) => continue,
-                Err(broadcast::error::RecvError::Lagged(skipped)) => {
-                    tracing::warn!(skipped, "TDLib update stream lagged; updates dropped");
-                    continue;
-                }
                 Err(error) => return Err(error),
             }
         }

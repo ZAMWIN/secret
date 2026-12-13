@@ -221,12 +221,26 @@ impl LiveBridge {
         let client = client.clone();
         let mut updates = client.subscribe();
         tokio::spawn(async move {
-            while let Ok(update) = updates.recv().await {
-                bridge.handle(update, &client).await;
+            loop {
+                match updates.recv().await {
+                    Ok(update) => bridge.handle(update, &client).await,
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
+                        // Updates were dropped below the worker's own
+                        // broadcast layer, so the worker cannot see this
+                        // lag itself. Say so explicitly: it resyncs
+                        // dialogs/folders/open chat from the client.
+                        tracing::warn!(skipped, "TDLib update stream lagged; requesting resync");
+                        bridge.emit(LiveEvent::Resync);
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                        // Stream closed (forwarding thread died or client
+                        // dropped): surface it instead of freezing
+                        // silently in "online".
+                        bridge.emit(LiveEvent::Disconnected("update stream ended".into()));
+                        break;
+                    }
+                }
             }
-            // Stream closed (forwarding thread died or client dropped):
-            // surface it instead of freezing silently in "online".
-            bridge.emit(LiveEvent::Disconnected("update stream ended".into()));
         });
     }
 

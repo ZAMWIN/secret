@@ -141,7 +141,7 @@ impl<C: TgClient> Worker<C> {
                 event = self.live.recv() => match event {
                     Ok(event) => self.live_event(event).await,
                     Err(broadcast::error::RecvError::Lagged(skipped)) => {
-                        tracing::warn!(skipped, "live stream lagged; refetching open chat");
+                        tracing::warn!(skipped, "live stream lagged; resyncing dialogs and open chat");
                         self.recover_after_lag().await;
                     }
                     Err(broadcast::error::RecvError::Closed) => break,
@@ -1175,11 +1175,23 @@ impl<C: TgClient> Worker<C> {
         }
     }
 
-    /// Recover after the live broadcast dropped events: refetch the open
-    /// chat's newest page and merge it over the loaded window instead of
-    /// trying to replay what was skipped. Dialog rows refresh on their
-    /// next position/last-message update or bootstrap.
+    /// Recover after the live stream dropped events: refetch dialogs
+    /// and folders (their previews/order are exactly what dropped
+    /// position/last-message updates corrupt — owner production report
+    /// 2026-12-13: rows froze at the Friday bootstrap snapshot), then
+    /// the open chat's newest page, instead of trying to replay what
+    /// was skipped.
     async fn recover_after_lag(&mut self) {
+        match self.client.chats().await {
+            Ok(chats) => {
+                self.apply(Delta::Chats(chats.into_iter().take(DIALOG_CAP).collect()));
+                self.publish_unread();
+            }
+            Err(error) => self.report_status_error(&error),
+        }
+        if let Ok(folders) = self.client.folders().await {
+            self.apply(Delta::Folders(folders));
+        }
         let Some(chat) = self.state.selected else {
             return;
         };
@@ -1424,6 +1436,7 @@ impl<C: TgClient> Worker<C> {
                 }
             }
             LiveEvent::ChatUpsert(chat) => self.apply(Delta::ChatUpsert(chat)),
+            LiveEvent::Resync => self.recover_after_lag().await,
             LiveEvent::Folders(folders) => self.apply(Delta::Folders(folders)),
             LiveEvent::SendFailed { random_id, error } => {
                 let found = self
@@ -2571,6 +2584,84 @@ mod tests {
         assert_eq!(mock.media_requests(), vec![(10, vec![1]), (10, vec![3])]);
     }
 
+    fn stale_chat_10() -> crate::model::Chat {
+        crate::model::Chat {
+            id: 10,
+            title: "Ada".into(),
+            kind: crate::model::ChatKind::Private,
+            is_contact: false,
+            is_bot: false,
+            initials: "A".into(),
+            color: 0x5288c1,
+            avatar: None,
+            preview: Preview::Text("friday stale".into()),
+            preview_outgoing: false,
+            preview_read: false,
+            verified: false,
+            date: 1,
+            unread: 0,
+            pinned: false,
+            order: 0,
+            muted: false,
+            archived: false,
+            unread_mark: false,
+            online: false,
+            draft: String::new(),
+            folders: vec![0],
+            server_folders: Vec::new(),
+            has_photo: true,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_lagged_live_stream_refetches_dialog_rows_not_only_the_open_chat() {
+        // Owner production report (2026-12-13): after days offline the
+        // startup sync burst overflows the broadcast buffer; dropped
+        // position/last-message updates left every row at its Friday
+        // bootstrap preview. Lag recovery must refetch the dialog list
+        // itself, even when no chat is selected.
+        let mock = MockTg::new();
+        let live = mock.subscribe();
+        let (_actions, action_rx) = mpsc::unbounded_channel();
+        let (delta_tx, _deltas) = mpsc::unbounded_channel();
+        let mut worker = Worker::new(mock, live, action_rx, delta_tx);
+        worker.state.apply(Delta::Chats(vec![stale_chat_10()]));
+
+        worker.recover_after_lag().await;
+
+        let row = worker
+            .state
+            .chats
+            .iter()
+            .find(|chat| chat.id == 10)
+            .expect("chat 10 still listed");
+        assert_eq!(row.preview, Preview::Text("See you tomorrow".into()));
+        assert!(row.date > 1, "fresh date, got {}", row.date);
+    }
+
+    #[tokio::test]
+    async fn a_resync_live_event_refetches_dialog_rows() {
+        // The bridge emits Resync when the td-core layer (below the
+        // worker's own broadcast) drops updates; the worker must treat
+        // it exactly like a local broadcast lag.
+        let mock = MockTg::new();
+        let live = mock.subscribe();
+        let (_actions, action_rx) = mpsc::unbounded_channel();
+        let (delta_tx, _deltas) = mpsc::unbounded_channel();
+        let mut worker = Worker::new(mock, live, action_rx, delta_tx);
+        worker.state.apply(Delta::Chats(vec![stale_chat_10()]));
+
+        worker.live_event(LiveEvent::Resync).await;
+
+        let row = worker
+            .state
+            .chats
+            .iter()
+            .find(|chat| chat.id == 10)
+            .expect("chat 10 still listed");
+        assert_eq!(row.preview, Preview::Text("See you tomorrow".into()));
+    }
+
     #[tokio::test]
     async fn a_lagged_live_stream_refetches_the_open_chat_history() {
         let mock = MockTg::new();
@@ -2579,7 +2670,8 @@ mod tests {
         let (delta_tx, _deltas) = mpsc::unbounded_channel();
         let mut worker = Worker::new(mock, live, action_rx, delta_tx);
 
-        // Nothing selected: recovery is a no-op, not a panic.
+        // Nothing selected: recovery still runs (dialog refetch) and
+        // must not panic.
         worker.recover_after_lag().await;
 
         worker.state.apply(Delta::Selected(Some(10)));

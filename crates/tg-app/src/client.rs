@@ -25,6 +25,10 @@ pub struct Acknowledgement {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LiveEvent {
     Disconnected(String),
+    /// The transport layer dropped updates (broadcast lag), so live
+    /// state may be stale: the worker resyncs dialogs, folders and the
+    /// open chat instead of trusting the partial stream.
+    Resync,
     /// A later page of dialogs finished loading after the first one.
     DialogPage(Vec<Chat>),
     NewMessage(Message),

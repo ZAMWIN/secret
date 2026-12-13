@@ -48,8 +48,11 @@ the seam for Worker/UI is the same `TgClient` trait.
   tiebreak); the archive is its own list, never merged into main order.
 - `openChat`/`closeChat` are paired on history loads (previous chat closed
   before the new one opens).
-- Broadcast lag is logged and recovered by refetching the open chat, not
-  by pts-style math.
+- Broadcast lag is logged and recovered by refetching dialogs, folders
+  and the open chat (`recover_after_lag`), not by pts-style math. The
+  td-core layer surfaces its own lag as `Err(Lagged)` (never a silent
+  skip); the bridge forwards it as `LiveEvent::Resync` so both buffer
+  layers trigger the same recovery.
 - Search results are relevance-bound by query epoch and selection epoch;
   stale results (including A→B→A) are dropped.
 
@@ -127,11 +130,12 @@ same per-file pattern. Candidate for revisit — not decided by agents.
   broadcast has no replay); TdTg bootstraps folder waits 5 s. A deferred
   subscribe loses the post-authorization `updateChatFolders` burst on
   fast session restore.
-- **Broadcast lag recovery is partial:** both buffers are 256. td-core
-  `UpdateStream::recv` drops lagged updates with a warning; the Worker's
-  lag recovery refetches only the open chat's newest page — dialog rows
-  refresh on their next position/last-message update or bootstrap
-  (owner production-freeze report 2026-12-13, T20, unconfirmed).
+- **Broadcast lag recovery:** both buffers are 256. td-core
+  `UpdateStream::recv` returns `Err(Lagged)` once instead of skipping
+  silently; the bridge emits `LiveEvent::Resync`; the Worker's lag
+  recovery refetches dialogs + folders + the open chat's newest page
+  (owner production-freeze report 2026-12-13, T20 — reproduced in
+  mock tests; owner live confirmation Manual-pending).
 - **Theme:** the active theme is thread-local (`set_active_theme`);
   toggling bumps `feed_revision` so `lazy`-built feed rows rebuild with
   the new palette. Day `chat_bg` is a flat pixel — no wallpaper.
