@@ -60,6 +60,7 @@ call.
 | `get_chat` | Chat snapshot (title, type, photo, unread); also sender-name resolution in `td_live`. |
 | `get_user` / `get_user_full_info` | User row + profile bio for private chats. |
 | `get_chat_folder` | One custom folder's title/rules. |
+| `create_chat_folder` / `edit_chat_folder` / `delete_chat_folder` / `reorder_chat_folders` | Folders manager (Settings → Chat Folders, rail Edit): create/edit return `ChatFolderInfo` then refetch the definition; delete passes empty leave-list (chats stay in All); reorder uses main-list position 0 (non-Premium). Built via pure `folder_spec_to_td`. |
 | `get_me` | Signed-in account snapshot (name/username/phone) at bootstrap → `Delta::Me` for the drawer cover and Settings root (port plan 0.2); frozen grammers path returns `None` via the trait default. |
 | `get_chat_history` | One history page (from-message + limit). |
 | `search_messages` | Global message search. |
@@ -136,7 +137,7 @@ before use (the pinned-version rule above).
 
 | Call (snake_case) | TL line | Planned use |
 | --- | --- | --- |
-| `create_chat_folder` / `edit_chat_folder` / `delete_chat_folder` / `reorder_chat_folders` | 12054 / 12057 / 12060 / 12069 | Folders management window (rail Edit) |
+| ~~`create_chat_folder` / `edit_chat_folder` / `delete_chat_folder` / `reorder_chat_folders`~~ | 12054 / 12057 / 12060 / 12069 | **Used** since port 3 (folders manager) |
 | `get_chat_folder_chat_count` | 12066 | Folder row counts in the rail/manager |
 | `get_chat_pinned_message` | generated fns | Pinned-message bar under the chat header |
 | `pin_chat_message` / `unpin_chat_message` | 12248 / 12251 | Pin actions in the message menu |

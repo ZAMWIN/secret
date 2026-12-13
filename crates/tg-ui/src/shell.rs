@@ -40,7 +40,20 @@ use crate::theme::{ThemeTokens, ThemeTokens as Tokens};
 enum ConfirmAction {
     ClearHistory(i64),
     DeleteChat(i64),
+    DeleteFolder(i32),
 }
+
+/// Folder icon choices for the form: (server icon name, td glyph base).
+const FOLDER_ICON_CHOICES: [(&str, &str); 8] = [
+    ("All", "folders_folders_all"),
+    ("Groups", "folders_folders_group"),
+    ("Channels", "folders_folders_channels"),
+    ("Bots", "folders_folders_bots"),
+    ("Cat", "folders_folders_cat"),
+    ("Favorite", "folders_folders_favorite"),
+    ("Book", "folders_folders_book"),
+    ("Custom", "folders_folders_custom"),
+];
 
 /// All application state owned by Iced.
 pub struct App {
@@ -95,6 +108,18 @@ pub struct App {
     proxy_password: String,
     proxy_socks: bool,
     proxy_error: Option<String>,
+    /// Folder form state (Track 3): title input.
+    folder_form_title: String,
+    /// Index into FOLDER_ICON_CHOICES.
+    folder_form_icon: usize,
+    /// Server id being edited; `None` = creating a new folder.
+    folder_editing: Option<i32>,
+    /// Include/exclude flags (contacts, non-contacts, bots, groups,
+    /// channels, exclude muted, exclude read, exclude archived).
+    folder_flags: [bool; 8],
+    /// Chats ticked as folder pins in the form.
+    folder_pinned: Vec<i64>,
+    folder_error: Option<String>,
     /// Measured TDLib files-directory size (bytes), refreshed on open.
     storage_bytes: Option<u64>,
     /// Active composer panel tab; reset to Emoji when the panel closes.
@@ -236,6 +261,12 @@ impl Default for App {
             proxy_password: String::new(),
             proxy_socks: false,
             proxy_error: None,
+            folder_form_title: String::new(),
+            folder_form_icon: 0,
+            folder_editing: None,
+            folder_flags: [false; 8],
+            folder_pinned: Vec::new(),
+            folder_error: None,
             storage_bytes: None,
             emoji_tab: composer::EmojiTab::Emoji,
             drawer_open: false,
@@ -890,6 +921,9 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
                 Some(ConfirmAction::DeleteChat(chat)) => {
                     send(app, UserAction::DeleteChat { chat });
                 }
+                Some(ConfirmAction::DeleteFolder(server_id)) => {
+                    send(app, UserAction::DeleteFolder { server_id });
+                }
                 None => {}
             }
             Task::none()
@@ -1088,6 +1122,103 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             app.proxy_error = None;
             Task::none()
         }
+        Message::FoldersNew => {
+            reset_folder_form(app);
+            Task::none()
+        }
+        Message::FolderFormCancel => {
+            reset_folder_form(app);
+            Task::none()
+        }
+        Message::FoldersEdit { folder_id } => {
+            if let Some(folder) = app.state.folders.iter().find(|f| f.id == folder_id) {
+                app.folder_editing = Some((folder_id - 1000) as i32);
+                app.folder_form_title = folder.title.clone();
+                app.folder_form_icon = FOLDER_ICON_CHOICES
+                    .iter()
+                    .position(|(_, td)| *td == folder.icon)
+                    .unwrap_or(0);
+                app.folder_flags = [
+                    folder.contacts,
+                    folder.non_contacts,
+                    folder.bots,
+                    folder.groups,
+                    folder.broadcasts,
+                    folder.exclude_muted,
+                    folder.exclude_read,
+                    folder.exclude_archived,
+                ];
+                app.folder_pinned = folder.include_peers.clone();
+                app.folder_error = None;
+            }
+            Task::none()
+        }
+        Message::FolderTitleEdited(value) => {
+            app.folder_form_title = value;
+            app.folder_error = None;
+            Task::none()
+        }
+        Message::FolderIconCycle { dir } => {
+            let len = FOLDER_ICON_CHOICES.len() as i64;
+            let next = (app.folder_form_icon as i64 + i64::from(dir)).rem_euclid(len);
+            app.folder_form_icon = next as usize;
+            Task::none()
+        }
+        Message::FolderBoolToggle(index) => {
+            if let Some(flag) = app.folder_flags.get_mut(index as usize) {
+                *flag = !*flag;
+            }
+            Task::none()
+        }
+        Message::FolderPinToggle(chat_id) => {
+            if let Some(pos) = app.folder_pinned.iter().position(|id| *id == chat_id) {
+                app.folder_pinned.remove(pos);
+            } else {
+                app.folder_pinned.push(chat_id);
+            }
+            Task::none()
+        }
+        Message::FolderMove { folder_id, dir } => {
+            let mut custom: Vec<i64> = app
+                .state
+                .folders
+                .iter()
+                .filter(|folder| folder.id >= 1000)
+                .map(|folder| folder.id)
+                .collect();
+            if let Some(pos) = custom.iter().position(|id| *id == folder_id) {
+                let target = pos as i64 + i64::from(dir);
+                if target >= 0 && (target as usize) < custom.len() {
+                    custom.swap(pos, target as usize);
+                    let server_ids: Vec<i32> = custom.iter().map(|id| (id - 1000) as i32).collect();
+                    send(app, UserAction::ReorderFolders { server_ids });
+                }
+            }
+            Task::none()
+        }
+        Message::FolderSave => {
+            match build_folder_spec(app) {
+                Ok(spec) => {
+                    let editing = app.folder_editing;
+                    reset_folder_form(app);
+                    match editing {
+                        Some(server_id) => {
+                            send(app, UserAction::EditFolder { server_id, spec });
+                        }
+                        None => {
+                            send(app, UserAction::CreateFolder { spec });
+                        }
+                    }
+                }
+                Err(error) => app.folder_error = Some(error),
+            }
+            Task::none()
+        }
+        Message::ConfirmDeleteFolder { server_id } => {
+            app.confirm = Some(ConfirmAction::DeleteFolder(server_id));
+            app.menu = None;
+            Task::none()
+        }
         Message::ProxyAddSubmit => {
             match build_proxy_spec(app) {
                 Ok(spec) => {
@@ -1105,8 +1236,14 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::EditFolders => {
-            app.notice = "Folder editing is not available yet".into();
-            app.notice_since = Some(Instant::now());
+            // Rail Edit opens the Settings modal on the Folders page
+            // (tdesktop folder settings live there too).
+            app.drawer_open = false;
+            app.about_open = false;
+            app.menu = None;
+            app.emoji_close();
+            app.settings_open = true;
+            app.settings_page = SettingsPage::Folders;
             Task::none()
         }
         Message::CycleStorageLimit => {
@@ -2068,6 +2205,12 @@ fn settings_panel<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message
             true,
             settings_proxy_page(app, tokens),
         ),
+        SettingsPage::Folders => settings_card(
+            tokens,
+            "Chat Folders",
+            true,
+            settings_folders_page(app, tokens),
+        ),
     }
 }
 
@@ -2221,6 +2364,21 @@ fn settings_root<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message>
             tokens,
         ))
         .push(nav_row(
+            "settings_folders__light",
+            "folder",
+            "Chat Folders",
+            Some(
+                app.state
+                    .folders
+                    .iter()
+                    .filter(|folder| folder.id >= 1000)
+                    .count()
+                    .to_string(),
+            ),
+            Message::OpenSettingsPage(SettingsPage::Folders),
+            tokens,
+        ))
+        .push(nav_row(
             "menu_info__light",
             "info",
             "About",
@@ -2345,6 +2503,43 @@ fn settings_advanced_page<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a,
     .into()
 }
 
+/// Reset the folder form to a fresh create state.
+fn reset_folder_form(app: &mut App) {
+    app.folder_form_title.clear();
+    app.folder_form_icon = 7; // Custom
+    app.folder_editing = None;
+    app.folder_flags = [false; 8];
+    app.folder_pinned.clear();
+    app.folder_error = None;
+}
+
+/// Validate the folder form into a creation/edit spec. Title limit
+/// 1–12 chars comes from the TDLib ChatFolderName contract.
+fn build_folder_spec(app: &App) -> Result<tg_app::model::FolderSpec, String> {
+    let title = app.folder_form_title.trim().to_owned();
+    let chars = title.chars().count();
+    if chars == 0 || chars > 12 {
+        return Err("Folder name must be 1–12 characters".into());
+    }
+    let f = &app.folder_flags;
+    Ok(tg_app::model::FolderSpec {
+        title,
+        icon_name: FOLDER_ICON_CHOICES[app.folder_form_icon].0.to_owned(),
+        color_id: -1,
+        pinned_chat_ids: app.folder_pinned.clone(),
+        included_chat_ids: Vec::new(),
+        excluded_chat_ids: Vec::new(),
+        include_contacts: f[0],
+        include_non_contacts: f[1],
+        include_bots: f[2],
+        include_groups: f[3],
+        include_channels: f[4],
+        exclude_muted: f[5],
+        exclude_read: f[6],
+        exclude_archived: f[7],
+    })
+}
+
 /// Parse a proxy form port (form field 1).
 fn parse_proxy_port(raw: &str) -> Option<u16> {
     let port: u16 = raw.trim().parse().ok()?;
@@ -2386,6 +2581,162 @@ fn build_proxy_spec(app: &App) -> Result<tg_app::model::ProxySpec, String> {
             password: String::new(),
         })
     }
+}
+
+fn settings_folders_page<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message> {
+    const FLAG_LABELS: [&str; 8] = [
+        "Contacts",
+        "Non-contacts",
+        "Bots",
+        "Groups",
+        "Channels",
+        "Exclude muted",
+        "Exclude read",
+        "Exclude archived",
+    ];
+    let custom: Vec<&tg_app::model::Folder> = app
+        .state
+        .folders
+        .iter()
+        .filter(|folder| folder.id >= 1000)
+        .collect();
+    let mut body = column![section_label("My folders", tokens)]
+        .spacing(4)
+        .width(Fill);
+    if custom.is_empty() {
+        body = body.push(text("No custom folders yet.").size(13).color(tokens.muted));
+    }
+    for folder in &custom {
+        let server_id = (folder.id - 1000) as i32;
+        let glyph: Element<'a, Message> =
+            crate::icons::td_icon(&format!("{}__light", folder.icon), 22)
+                .map(|img| img.into())
+                .unwrap_or_else(|| crate::icons::icon("folder", 20).into());
+        body = body.push(
+            row![
+                glyph,
+                text(folder.title.clone()).size(14).color(tokens.text),
+                Space::new().width(Fill),
+                button(text("↑").size(13).color(tokens.muted))
+                    .on_press(Message::FolderMove {
+                        folder_id: folder.id,
+                        dir: -1,
+                    })
+                    .style(Tokens::flat_button(tokens.window_bg, tokens.muted)),
+                button(text("↓").size(13).color(tokens.muted))
+                    .on_press(Message::FolderMove {
+                        folder_id: folder.id,
+                        dir: 1,
+                    })
+                    .style(Tokens::flat_button(tokens.window_bg, tokens.muted)),
+                button(text("Edit").size(13).color(tokens.link))
+                    .on_press(Message::FoldersEdit {
+                        folder_id: folder.id,
+                    })
+                    .style(Tokens::flat_button(tokens.window_bg, tokens.link)),
+                button(text("Delete").size(13).color(tokens.danger))
+                    .on_press(Message::ConfirmDeleteFolder { server_id })
+                    .style(Tokens::flat_button(tokens.window_bg, tokens.danger)),
+            ]
+            .spacing(8)
+            .padding([6, 10])
+            .align_y(iced::alignment::Vertical::Center),
+        );
+    }
+    body = body
+        .push(
+            container(Space::new().height(1).width(Fill))
+                .style(Tokens::panel(tokens.divider))
+                .padding([6, 0]),
+        )
+        .push(section_label(
+            if app.folder_editing.is_some() {
+                "Edit folder"
+            } else {
+                "New folder"
+            },
+            tokens,
+        ))
+        .push(
+            text_input("Folder name (1-12 chars)", &app.folder_form_title)
+                .on_input(Message::FolderTitleEdited)
+                .padding(8)
+                .width(Fill)
+                .style(Tokens::ghost_input(
+                    tokens.muted,
+                    tokens.text,
+                    tokens.accent,
+                )),
+        );
+    let (server_name, td_base) = FOLDER_ICON_CHOICES[app.folder_form_icon];
+    body = body.push(
+        row![
+            button(text("‹").size(18).color(tokens.muted))
+                .on_press(Message::FolderIconCycle { dir: -1 })
+                .style(Tokens::flat_button(tokens.window_bg, tokens.muted)),
+            crate::icons::td_icon(&format!("{td_base}__light"), 24)
+                .map(Element::from)
+                .unwrap_or_else(|| crate::icons::icon("folder", 22).into()),
+            text(server_name).size(13).color(tokens.muted),
+            button(text("›").size(18).color(tokens.muted))
+                .on_press(Message::FolderIconCycle { dir: 1 })
+                .style(Tokens::flat_button(tokens.window_bg, tokens.muted)),
+        ]
+        .spacing(10)
+        .padding([4, 10])
+        .align_y(iced::alignment::Vertical::Center),
+    );
+    for (index, label) in FLAG_LABELS.iter().enumerate() {
+        body = body.push(toggle_row(
+            label,
+            app.folder_flags[index],
+            Message::FolderBoolToggle(index as u8),
+            tokens,
+        ));
+    }
+    body = body.push(section_label("Pinned chats", tokens));
+    let mut picker = column![].spacing(2).width(Fill);
+    for chat in app.state.chats.iter().take(40) {
+        let checked = app.folder_pinned.contains(&chat.id);
+        picker = picker.push(
+            row![
+                crate::controls::checkbox(checked, Message::FolderPinToggle(chat.id), tokens,),
+                text(chat.title.clone()).size(13).color(tokens.text),
+            ]
+            .spacing(10)
+            .padding([3, 10])
+            .align_y(iced::alignment::Vertical::Center),
+        );
+    }
+    body = body.push(
+        scrollable(picker)
+            .height(150)
+            .width(Fill)
+            .style(Tokens::themed_scrollbar),
+    );
+    if let Some(error) = &app.folder_error {
+        body = body.push(text(error.clone()).size(12).color(tokens.danger));
+    }
+    body = body.push(
+        row![
+            button(text("Cancel").size(14).color(tokens.link))
+                .on_press(Message::FolderFormCancel)
+                .style(Tokens::flat_button(tokens.window_bg, tokens.link)),
+            Space::new().width(Fill),
+            button(text("Save folder").size(14).color(tokens.link))
+                .on_press(Message::FolderSave)
+                .style(Tokens::flat_button(tokens.window_bg, tokens.link)),
+        ]
+        .width(Fill)
+        .padding([6, 10]),
+    );
+    // The page can exceed the card height with the chat picker:
+    // let the whole body scroll inside the modal.
+    scrollable(body)
+        .height(520)
+        .width(Fill)
+        .style(Tokens::themed_scrollbar)
+        .into()
 }
 
 fn proxy_field<'a>(
@@ -2855,6 +3206,11 @@ fn confirm_card<'a>(app: &'a App, tokens: &ThemeTokens) -> Option<Element<'a, Me
             "Delete chat?",
             "This chat will be deleted for everyone. This cannot be undone.",
             "Delete chat",
+        ),
+        ConfirmAction::DeleteFolder(_) => (
+            "Delete folder?",
+            "The folder will be deleted. Chats inside it stay in All chats.",
+            "Delete folder",
         ),
     };
     let card = column![
@@ -4182,6 +4538,30 @@ mod tests {
     }
 
     #[test]
+    fn folders_page_builds_and_edit_opens_it() {
+        let tokens = ThemeTokens::default();
+        let mut app = App::default();
+        app.settings_page = SettingsPage::Folders;
+        let _ = settings_panel(&app, &tokens);
+        let _ = update(&mut app, Message::EditFolders);
+        assert!(app.settings_open);
+        assert_eq!(app.settings_page, SettingsPage::Folders);
+
+        // Validation: empty and overlong titles rejected, valid builds.
+        assert!(build_folder_spec(&app).is_err());
+        app.folder_form_title = "TooLongNameHere".into();
+        assert!(build_folder_spec(&app).is_err(), "12-char TDLib limit");
+        app.folder_form_title = "Work".into();
+        app.folder_flags[3] = true;
+        app.folder_pinned = vec![42];
+        let spec = build_folder_spec(&app).expect("valid folder spec");
+        assert_eq!(spec.title, "Work");
+        assert!(spec.include_groups);
+        assert_eq!(spec.pinned_chat_ids, vec![42]);
+        assert!(!spec.icon_name.is_empty());
+    }
+
+    #[test]
     fn proxy_form_validation_and_spec_building() {
         assert_eq!(parse_proxy_port("1443"), Some(1443));
         assert_eq!(parse_proxy_port(" 1080 "), Some(1080));
@@ -4263,8 +4643,9 @@ mod tests {
 
         app.notice.clear();
         let _ = update(&mut app, Message::EditFolders);
-        assert_eq!(app.notice, "Folder editing is not available yet");
-        assert!(app.notice_since.is_some());
+        assert!(app.settings_open, "rail Edit opens the folders page");
+        assert_eq!(app.settings_page, SettingsPage::Folders);
+        assert!(app.notice.is_empty(), "no more not-available notice");
     }
 
     #[test]

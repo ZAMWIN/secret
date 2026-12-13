@@ -26,6 +26,7 @@ pub enum SettingsPage {
     Notifications,
     Advanced,
     Proxy,
+    Folders,
 }
 
 /// Application message.
@@ -162,6 +163,26 @@ pub enum Message {
     ConfirmClearHistory { chat: i64 },
     /// Ask to confirm deleting a chat (modal box).
     ConfirmDeleteChat { chat: i64 },
+    /// Ask to confirm deleting a custom folder (modal box).
+    ConfirmDeleteFolder { server_id: i32 },
+    /// Start a fresh folder form.
+    FoldersNew,
+    /// Edit a custom folder by app folder id (form prefill).
+    FoldersEdit { folder_id: i64 },
+    /// Folder form title edited.
+    FolderTitleEdited(String),
+    /// Cycle the folder icon choice (-1/+1).
+    FolderIconCycle { dir: i8 },
+    /// Toggle a folder form flag by index (see settings_folders_page).
+    FolderBoolToggle(u8),
+    /// Toggle a chat in the form's pinned list.
+    FolderPinToggle(i64),
+    /// Move a folder up/down in the list order.
+    FolderMove { folder_id: i64, dir: i8 },
+    /// Submit the folder form (create or edit).
+    FolderSave,
+    /// Reset the folder form.
+    FolderFormCancel,
     /// Confirm the pending destructive modal action.
     ConfirmYes,
     /// Cancel the pending destructive modal action.
