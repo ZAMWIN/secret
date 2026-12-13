@@ -108,6 +108,25 @@ pub(crate) async fn send_request(client_id: i32, mut request: Value) -> Value {
     }
 }
 
+/// Run a synchronous local TDLib query (`td_execute`) and return its
+/// direct JSON response. This bypasses the async `@extra` observer:
+/// use it only for local-only methods that answer immediately and
+/// synchronously (e.g. `getTextEntities`). An error payload is
+/// returned as-is; `None` means no usable response (malformed JSON
+/// or a null pointer from tdjson). Additive API (lib-session-1, L4);
+/// generated typed functions remain the async path.
+#[cfg(not(feature = "build-script"))]
+pub fn execute(client_id: i32, request: Value) -> Option<Value> {
+    let text = tdjson::execute(client_id, &request.to_string())?;
+    match parse_response_json(&text) {
+        Ok(value) => Some(value),
+        Err(class) => {
+            log::warn!("dropping td_execute response: {class}");
+            None
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{client_id_of, parse_response_json};
@@ -287,6 +306,7 @@ mod tests {
         pin::<fn() -> i32>();
         let _ = super::create_client;
         let _ = super::receive;
+        let _ = super::execute;
     }
 
     const GIFT_NO_BACKGROUND: &str = r#"{"@type":"gift","id":"1","publisher_chat_id":0,"sticker":{"@type":"sticker","id":"2","set_id":"3","width":512,"height":512,"emoji":"x","format":{"@type":"stickerFormatTgs"},"full_type":{"@type":"stickerFullTypeCustomEmoji","custom_emoji_id":"2","needs_repainting":false},"thumbnail":null,"sticker":{"@type":"file","id":4,"size":1,"expected_size":1,"local":{"@type":"localFile","path":"","can_be_downloaded":true,"can_be_deleted":false,"is_downloading_active":false,"is_downloading_completed":false,"download_offset":0,"downloaded_prefix_size":0,"downloaded_size":0},"remote":{"@type":"remoteFile","id":"","unique_id":"","is_uploading_active":false,"is_uploading_completed":false,"uploaded_size":0}}},"star_count":25,"default_sell_star_count":21,"upgrade_star_count":0,"upgrade_variant_count":0,"has_colors":false,"is_for_birthday":true,"is_premium":false,"next_send_date":0,"first_send_date":0,"last_send_date":0}"#;

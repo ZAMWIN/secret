@@ -194,3 +194,33 @@ Downstream gates (root):
   lint locations in td-core/tg-app/vendor.
 
 Manual-pending: none new.
+
+## 2026-12-14 +04:00 — L4 additive td_execute
+
+- `src/tdjson.rs`: `td_execute` FFI + `execute()` (interior NUL →
+  `None` before any FFI call; null response → `None`). The old
+  `CString::new(...).unwrap()` in `send()` became a logged drop.
+- `src/lib.rs`: public `execute(client_id, Value) -> Option<Value>`
+  — synchronous local queries bypassing the async observer; error
+  payloads returned as-is. Pinned in the compile-pin test.
+- New tests: NUL rejection without FFI; compile-pin covers `execute`.
+
+Library gates (vendor dir):
+
+- `cargo test --features download-tdlib` → exit 0.
+- `cargo clippy --all-targets --features download-tdlib,bots-only-api
+  -- -D warnings` → exit 0 (one `items_after_test_module` in the new
+  test placement fixed; no allows added).
+- `cargo fmt --all -- --check` vendor → 0; root → 0.
+
+Downstream gates (root):
+
+- `cargo test --all` → exit 0.
+- `tools/check-doc-links.ps1` → exit 0.
+- `cargo run -- --mock --smoke` → exit 0.
+- `cargo clippy -p td-core -p tg-app --all-targets -- -D warnings` →
+  exit 101, same baseline (126 error lines, all tg-core); zero
+  lint locations in td-core/tg-app/vendor.
+
+Manual-pending: live `td_execute` against a real tdjson (owner);
+client adoption is a proposal in the handoff.
