@@ -239,7 +239,11 @@ impl LiveBridge {
         &self,
         wait: std::time::Duration,
     ) -> Vec<tdlib_rs::types::ChatFolderInfo> {
-        if self.folders.lock().await.is_empty() {
+        // Block-scoped: a guard in an `if` condition lives for the whole
+        // block (edition 2021), which would hold the folders lock across
+        // the wait and stall the bridge loop's ChatFolders handler.
+        let empty = { self.folders.lock().await.is_empty() };
+        if empty {
             let _ = tokio::time::timeout(wait, self.folders_ready.notified()).await;
         }
         self.folders.lock().await.clone()
