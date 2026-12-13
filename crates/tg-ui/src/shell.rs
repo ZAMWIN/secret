@@ -120,6 +120,9 @@ pub struct App {
     /// Chats ticked as folder pins in the form.
     folder_pinned: Vec<i64>,
     folder_error: Option<String>,
+    /// Installed tray icon (Windows, real mode; ADR 0012 phase 2).
+    tray: Option<std::sync::Arc<crate::tray::TrayShared>>,
+    window_focused: bool,
     /// Measured TDLib files-directory size (bytes), refreshed on open.
     storage_bytes: Option<u64>,
     /// Active composer panel tab; reset to Emoji when the panel closes.
@@ -233,7 +236,8 @@ impl Default for App {
             Mode::Real
         };
         let smoke = mode == Mode::Mock && args.iter().any(|arg| arg == "--smoke");
-        Self {
+        #[allow(unused_mut)]
+        let mut this = Self {
             mode,
             smoke,
             proxy_route: tg_app::td_real::configured_proxy_route(),
@@ -269,6 +273,8 @@ impl Default for App {
             folder_flags: [false; 8],
             folder_pinned: Vec::new(),
             folder_error: None,
+            tray: None,
+            window_focused: true,
             storage_bytes: None,
             emoji_tab: composer::EmojiTab::Emoji,
             drawer_open: false,
@@ -316,7 +322,14 @@ impl Default for App {
             pending_delete: None,
             notice: String::new(),
             notice_since: None,
+        };
+        // Tray icon in real mode only (never in tests/mock smoke):
+        // ADR 0012 phase 2, live-verified by the owner.
+        #[cfg(not(test))]
+        if mode == Mode::Real {
+            this.tray = crate::tray::install();
         }
+        this
     }
 }
 
@@ -532,7 +545,42 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             let qr_poll = matches!(&delta, Delta::Login(LoginStep::QrCode(_)));
             let restore_draft = matches!(&delta, Delta::Selected(_))
                 || matches!(&delta, Delta::Editing(None) if app.state.editing.is_some());
+            // Tray balloon for incoming messages outside the focused
+            // selected chat (ADR 0012 phase 2; muted chats skipped).
+            let balloon = match &delta {
+                Delta::MessageUpsert(message)
+                    if !message.outgoing
+                        && app.tray.is_some()
+                        && (!app.window_focused || app.state.selected != Some(message.chat_id))
+                        && !app
+                            .state
+                            .chats
+                            .iter()
+                            .find(|chat| chat.id == message.chat_id)
+                            .is_some_and(|chat| chat.muted) =>
+                {
+                    let title = app
+                        .state
+                        .chats
+                        .iter()
+                        .find(|chat| chat.id == message.chat_id)
+                        .map(|chat| chat.title.clone())
+                        .filter(|title| !title.is_empty())
+                        .unwrap_or_else(|| "Telegram".into());
+                    let snippet: String = message
+                        .text
+                        .chars()
+                        .map(|c| if c == '\n' { ' ' } else { c })
+                        .take(100)
+                        .collect();
+                    Some((title, snippet))
+                }
+                _ => None,
+            };
             app.state.apply(delta);
+            if let (Some(tray), Some((title, snippet))) = (&app.tray, &balloon) {
+                tray.show_balloon(title, snippet);
+            }
             if qr_poll {
                 // QR login advances only when the phone confirms; keep
                 // polling the sign-in state until it leaves the QR step.
@@ -898,6 +946,14 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             app.profile_open = false;
             Task::none()
         }
+        Message::WindowFocus(focused) => {
+            app.window_focused = focused;
+            Task::none()
+        }
+        Message::TrayClicked => iced::window::oldest().then(|id| match id {
+            Some(id) => iced::window::minimize(id, false),
+            None => Task::none(),
+        }),
         Message::DismissPinnedBar => {
             if let (Some(chat), Some(message)) = (app.state.pinned_chat, &app.state.pinned_message)
             {
@@ -3825,6 +3881,12 @@ fn login_view(app: &App) -> Element<'_, Message> {
 pub fn subscription(app: &App) -> Subscription<Message> {
     let mut subscriptions = vec![
         Subscription::run_with(app.connection_attempt, worker_stream),
+        Subscription::run_with("tray-events", |_| crate::tray::events_stream()),
+        iced::window::events().filter_map(|(_, event)| match event {
+            iced::window::Event::Focused => Some(Message::WindowFocus(true)),
+            iced::window::Event::Unfocused => Some(Message::WindowFocus(false)),
+            _ => None,
+        }),
         keyboard::listen().map(Message::KeyEvent),
         iced::window::close_requests().map(Message::CloseRequested),
         iced::window::resize_events().map(|(_, size)| Message::Resized(size)),
@@ -4577,8 +4639,10 @@ mod tests {
     #[test]
     fn folders_page_builds_and_edit_opens_it() {
         let tokens = ThemeTokens::default();
-        let mut app = App::default();
-        app.settings_page = SettingsPage::Folders;
+        let mut app = App {
+            settings_page: SettingsPage::Folders,
+            ..App::default()
+        };
         let _ = settings_panel(&app, &tokens);
         let _ = update(&mut app, Message::EditFolders);
         assert!(app.settings_open);

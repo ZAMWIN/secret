@@ -17,3 +17,4 @@ pub mod shell;
 pub mod sidebar;
 pub mod taskbar;
 pub mod theme;
+pub mod tray;

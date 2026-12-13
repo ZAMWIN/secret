@@ -19,13 +19,15 @@ Iced shell and rendering of app snapshots; converts UI input into `UserAction`.
 - `src/sidebar.rs`
 - `src/taskbar.rs`
 - `src/theme.rs`
+- `src/tray.rs`
+- `src/icons_td_generated.rs`
 
 ## Where new code goes
 - Chat/feed/sidebar rendering: `src/feed.rs` and `src/sidebar.rs`.
 - Input and shell state mapping: `src/composer.rs`, `src/message.rs`, and `src/shell.rs`.
 - Shared visual tokens and assets: `src/theme.rs` and `src/icons.rs`.
 - Shared modal controls (toggle/checkbox/slider): `src/controls.rs`; tinted tdesktop icon table is generated (`src/icons_td_generated.rs`, via `tools/generate-td-icons.ps1`).
-- Windows integration: platform-specific code in the existing UI modules.
+- Windows integration: platform-specific code in the existing UI modules; tray icon/balloons in `src/tray.rs` (Windows-gated unsafe with `// SAFETY:` per block).
 
 ## Invariants
 - Views render `State`; callbacks emit `Message`/`UserAction` and do no I/O, decoding, or network calls ([../../AGENTS.md](../../AGENTS.md), Architecture).

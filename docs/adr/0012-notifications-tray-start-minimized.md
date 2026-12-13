@@ -27,7 +27,16 @@ dependency, no unsafe code. Rationale for env-only: it matches the
 existing runtime-env configuration style (proxy, test DC) and avoids
 persisting a surprising "always start minimized" default.
 
-**Phase 2 (follow-up slice, owner-verified live): tray + balloons.**
+**Phase 2 (implemented 2026-12-13, owner live verification pending
+per the owner's "do all tracks, I will look later" direction):
+tray + balloons.** Implementation as designed below, with the
+tokio-mpsc bridge chosen over interaction-free: `tray.rs` message
+thread forwards clicks via `tokio::sync::mpsc` consumed by the
+shell subscription (`TrayClicked` unminimizes), focus comes from
+iced window events, and muted chats are skipped client-side (ADR
+open point resolved conservatively). Unverified live: icon
+appearance/click restore/balloon rendering on the owner's machine —
+tracked Manual-pending in PROGRESS.md.
 Design, to be implemented only with a live verification loop on the
 owner's machine (test DC is sufficient — mock smoke cannot exercise
 Win32 tray state):

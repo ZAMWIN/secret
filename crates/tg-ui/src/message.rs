@@ -189,6 +189,10 @@ pub enum Message {
     ConfirmNo,
     /// Toggle the interface theme (dark night <-> day-blue).
     ToggleTheme,
+    /// Window focus changed (balloon gating).
+    WindowFocus(bool),
+    /// Tray icon clicked: restore the window.
+    TrayClicked,
     /// Toggle the in-chat search panel.
     ToggleSearch,
     /// Scroll the feed to the newest message.
