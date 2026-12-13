@@ -1311,7 +1311,18 @@ impl<C: TgClient> Worker<C> {
         static APPLIED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let n = APPLIED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
         if n.is_multiple_of(500) {
-            tracing::info!(applied = n, "[T20PROBE] worker live events applied");
+            tracing::info!(
+                applied = n,
+                newest_date = self
+                    .state
+                    .chats
+                    .iter()
+                    .map(|chat| chat.date)
+                    .max()
+                    .unwrap_or(0),
+                top_date = self.state.chats.first().map_or(0, |chat| chat.date),
+                "[T20PROBE] worker live events applied"
+            );
         }
         match event {
             LiveEvent::Disconnected(error) => self.apply(Delta::Status(Status::Error(error))),

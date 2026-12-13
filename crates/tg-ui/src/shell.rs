@@ -579,6 +579,23 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
                 _ => None,
             };
             app.state.apply(delta);
+            // [T20PROBE] temporary; remove after the freeze diagnosis.
+            {
+                static DELTAS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+                let n = DELTAS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                if n.is_multiple_of(500) {
+                    eprintln!(
+                        "[T20PROBE] shell deltas applied n={n} newest_date={} top_date={}",
+                        app.state
+                            .chats
+                            .iter()
+                            .map(|chat| chat.date)
+                            .max()
+                            .unwrap_or(0),
+                        app.state.chats.first().map_or(0, |chat| chat.date)
+                    );
+                }
+            }
             if let (Some(tray), Some((title, snippet))) = (&app.tray, &balloon) {
                 tray.show_balloon(title, snippet);
             }

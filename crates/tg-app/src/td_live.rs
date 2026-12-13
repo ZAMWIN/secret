@@ -549,11 +549,20 @@ impl LiveBridge {
             Ok(tdlib_rs::enums::Chat::Chat(chat)) => {
                 // [T20PROBE] temporary; remove with the other probes.
                 static EMITTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+                static BATCH_MAX_DATE: std::sync::atomic::AtomicI64 =
+                    std::sync::atomic::AtomicI64::new(0);
+                let mapped = crate::td_real::map_chat(&chat);
+                BATCH_MAX_DATE.fetch_max(mapped.date, std::sync::atomic::Ordering::Relaxed);
                 let n = EMITTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
                 if n.is_multiple_of(500) {
-                    tracing::info!(emitted = n, "[T20PROBE] chat upserts emitted");
+                    let batch_max = BATCH_MAX_DATE.swap(0, std::sync::atomic::Ordering::Relaxed);
+                    tracing::info!(
+                        emitted = n,
+                        batch_max_date = batch_max,
+                        "[T20PROBE] chat upserts emitted"
+                    );
                 }
-                self.emit(LiveEvent::ChatUpsert(crate::td_real::map_chat(&chat)));
+                self.emit(LiveEvent::ChatUpsert(mapped));
             }
             Err(error) => {
                 tracing::warn!(class = error_class(&error), "chat upsert fetch failed");
