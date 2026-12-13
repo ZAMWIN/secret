@@ -9,6 +9,12 @@ Owner direction 2026-12-12: Phase B/C and ADR 0012 phase 2 (tray) are
 **skipped for now**; design rework comes next. This file is the written
 plan — no code changes until the owner says «погнали».
 
+> **Superseded (2026-12-13):** the owner directed "do all tracks, I
+> will look later" — the port Tracks 0–4, light theme and tray phase 2
+> are implemented (see status lines at «Proposed slices» and the
+> corrected port plan). The 2026-12-12 deferral above is historical;
+> live verification is Manual-pending (T14–T19, plus T20).
+
 ## Owner screenshots — the exact target (2026-12-12, test/prod account)
 
 Owner's own Telegram Desktop 7.5.3 x64, Night Mode, interface scale
@@ -79,9 +85,17 @@ copies, when present, live in `docs/design-refs/` and are gitignored
 - **Geometry**: dialog row 62 px / avatar 46 px
   (`layout-core::DIALOG_ROW_HEIGHT`, tdesktop `dialogsRowHeight`);
   bubbles max 430 / min 160, padding 11×8 (`ui/chat/chat.style`);
-  group avatar 34 px; header 56 px; rail 60 px (configurable).
+  group avatar 34 px; header block with peer avatar 42; rail 72 px
+  default (configurable, tdesktop `windowFiltersWidth`).
 
 ## Gaps — why it does not yet read as "that Telegram"
+
+> **Historical (2026-12-12):** the numbered list below was written
+> before the port tracks. Items 2, 3, 6, 7, 8, 9, 10 landed via
+> Tracks 0–2 (selected-row highlight, 72 px rail, search pill, header
+> avatar block, right-docked profile, drawer restyle, verified badge +
+> preview ticks); item 4's tail landed (0.4), shadow remains partial.
+> Current remaining gaps are listed at the end of this section.
 
 Ordered by visual weight. Each row: tdesktop → tg-rs today → file.
 
@@ -187,6 +201,11 @@ Explicitly **not** in this rework (owner said skip phases): tray/ADR
 0012 phase 2, animated stickers, voice/video surfaces, stories/topics
 bars, light theme, theme editor. Those return after parity.
 
+> Superseded 2026-12-13: tray phase 2 and light theme landed under the
+> owner's all-tracks direction (live Manual-pending). Animated
+> stickers/in-app playback still need a dep-policy decision; theme
+> editor remains Phase C.
+
 ## Decisions
 
 - Folders: **keep left rail** (owner, 2026-12-12) — also the 7.5.3
@@ -197,8 +216,10 @@ bars, light theme, theme editor. Those return after parity.
   (doodle pick superseded; revisit only for a future light theme).
 
 Open: none for design facts — owner night open-chat shot is in
-`reference/` (owner-6). Slice order in «Proposed slices» is ready
-to execute on owner «погнали».
+`reference/` (owner-6). The slice order in «Proposed slices» and the
+corrected port plan were executed 2026-12-13 (Tracks 0–4 in code);
+owner live verification (T14–T20) and screenshot diffs are
+Manual-pending. Remaining visual gaps are listed after the port plan.
 
 ## Can the tdesktop design be imported wholesale?
 
@@ -408,8 +429,25 @@ confirmations in-box, live verification Manual-pending on test DC.
 Emoji sprite data port (`Resources/emoji` sets), media viewer and
 animated stickers (Phase B), light theme via the P2 generator
 (`day-blue` palette becomes nearly free), stories/topics/multi-
-account/widgets from Phase C. Tray/notifications (ADR 0012 phase 2)
-remain owner-gated live Win32 work.
+account/widgets from Phase C. Light theme and tray/notifications
+(ADR 0012 phase 2) were implemented 2026-12-13 under the owner's
+all-tracks direction; live verification Manual-pending.
+
+### Remaining visual gaps (2026-12-13, current)
+
+- Bubble tail: protruding tip fidelity pending owner screenshot diff.
+- Verified badge for groups/channels needs full-info calls (today:
+  user path only).
+- Shared-media section in the profile dock (honest-empty until media
+  surfaces exist).
+- Message-menu dropdown port (Track 1.4) partial — menu is a backed
+  subset beside the header, not the anchored dropdown.
+- Service pills in the feed.
+- Day-theme wallpaper (flat color today; optional, owner decision).
+- Saved Messages monoforum sub-chats/preview («Open Chat» bar) and the
+  global-search tabbed surface from the owner's 7.5.3 spec are not
+  ported (current: flat Saved chat; merged Ctrl+F search — fidelity
+  unverified, see PORTING.md).
 
 Estimate honesty: Tracks 0–2 are the daily-driver surface and are
 measured in slices, not a big-bang rewrite; each lands with tests

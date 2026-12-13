@@ -306,6 +306,15 @@ Owner-requested re-check of the vendored pin and upstream state.
   `get_message_available_reactions`, `request_qr_code_authentication`
   and `get_option`. Folder-list pulls reuse `load_chats`/`get_chats`
   with `ChatList::Folder` arguments (no new function names).
+  **Recount 2026-12-13 (docs-polish-3, same grep): 47 distinct** —
+  the port slices added proxy management (`get_proxies`/`add_proxy`/
+  `edit_proxy`/`remove_proxy`/`disable_proxy`), pinned messages
+  (`get_chat_pinned_message`/`pin_chat_message`/`unpin_chat_message`),
+  folder CRUD (`create_chat_folder`/`edit_chat_folder`/
+  `delete_chat_folder`/`reorder_chat_folders`), block
+  (`set_message_sender_block_list`) and history/chat deletion
+  (`delete_chat_history`/`delete_chat`). §1's 35 remains the dated
+  baseline; this addendum is the current count.
 - **Still open from §6:** the B/C/D decision itself (the tree has
   since implemented most of B's build/runtime items ad hoc),
   `cargo build --release --timings` for compile-cost attribution,

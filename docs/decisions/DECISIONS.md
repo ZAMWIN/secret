@@ -33,7 +33,7 @@
 | A/Iced S4 | Feed virtualisation | Full 10k-row build; exact measured heights | Height cache keyed by `(id,width,scale)` plus an index window with three-row overscan. Heights are estimated once from wrapped line counts. A real renderer pass is required for pixel-exact row heights (Manual-pending). |
 | A/Iced S0 | Real-account wiring in phase A | Wire grammers directly into the new worker during the night run | Keep the proven adapter behaviour in the frozen Slint tree and run the Iced shell against `MockTg` for the whole automated acceptance. The owner verifies visuals in the morning; live-account wiring is an explicit phase A limitation recorded in `../FINAL_REPORT.md`, never a silent stub. |
 | Scroll fix | Keep a stable scroll extent for dialogs and variable-height bubbles | Estimated bubble heights with spacer rows; measured layout | Virtualize fixed-height dialogs with spacers that account for every row. Let Iced measure the open history and reuse its rows between changes; the bottom anchor preserves position when older pages are prepended and resets to the latest message when switching chats. |
-| FP3-4 | Prevent real-world Unicode dialog labels from wrapping | Character-count truncation; renderer-specific font measurement | Keep rows at the shared 68 px layout-core height, disable wrapping and truncate to a width budget. Iced view construction has no active renderer measurement, so widths use a Unicode-aware estimate and require visual confirmation (Manual-pending). |
+| FP3-4 | Prevent real-world Unicode dialog labels from wrapping | Character-count truncation; renderer-specific font measurement | Keep rows at the shared layout-core height (68 px then; 62 px since the 2026-12-13 design port), disable wrapping and truncate to a width budget. Iced view construction has no active renderer measurement, so widths use a Unicode-aware estimate and require visual confirmation (Manual-pending). |
 | FP3-2/3 | Connect live media and profile photos to Iced without leaking protocol types or stalling startup | Pass Grammers messages through app models; decode in the UI; eagerly fetch every dialog avatar | Keep opaque download handles in the `tg-core` boundary, cap raw handles at 1,000 FIFO entries, normalize previews off-thread, and request a bounded overscan window from feed scrolling. Reuse the shared on-disk LRU and preserve media aspect ratio. Request chat and group-sender avatars only for visible rows/messages, cache sender references in a bounded FIFO, and cap concurrent avatar downloads at three. Cool down failed preview retries for 30 seconds; retain initials as fallback. Full-size lightbox promotion remains separate work. |
 | Photo viewer | Let people inspect received photos without allocating unbounded decoded images or blocking the UI | Render the raw full-size file directly; download only the feed thumbnail | Open a layered dark viewer immediately with the feed preview, download the highest Telegram photo size in the background, and decode off-thread to the existing 1,440 px Lightbox class with bounded input/allocation and queue slots. Escape, close control, and backdrop dismiss it. |
 | Stabilization | Recover from login and transport errors and finish queued draft writes | Fall back to fixture data; let every edit write independently | Keep the current credential screen after a rejected submission and start a fresh real worker on reconnect. Write one draft snapshot at a time, atomically replace the file, and drain the newest queued snapshot before closing the window. |
@@ -80,3 +80,18 @@
 
 No OWNER DECISIONs remain open from the docs-polish-2 list. New ones
 arising in slices are recorded here when the owner settles them.
+
+## OWNER DECISIONs open (recorded 2026-12-13, docs-polish-3)
+
+| Question | Proposed (agent) | Why open |
+| --- | --- | --- |
+| Consolidate Windows unsafe into one `windows` module | Revisit now that tray added a fourth site (links/mem/taskbar/tray) | Deferred 2026-12-12 "until tray adds surface" — tray has landed; consolidation is churn without a forcing slice, so the owner decides |
+| Self-built tdjson upgrade (review option C) | Only if a pinned-schema gap forces it | crates.io tdlib-rs latest = vendored 1.4.0; upgrade path is a self-built tdjson 1.8.61+ (supply-chain + build burden) |
+| Dep policy for Phase B playback | Decide per-crate like `qrcode` (audio playback, Lottie/tgs decode) | Allowed-stack whitelist has no audio/Lottie crates; animated stickers + in-app voice/video playback are blocked on this |
+| Emoji sprite port go/no-go | Defer — system-font emoji renders today | Sprite slicing is data work with low visual delta (DESIGN Track 4) |
+| Light-theme wallpaper | Optional; flat color today | Owner screenshots prove flat night bg; day doodle/nebula is a taste call, not a parity gap |
+
+Remaining visual gaps (not decisions, tracked in DESIGN.md):
+protruding bubble-tail tip, groups/channels verified badge (full-info
+calls), shared-media profile section, message-menu dropdown port
+(Track 1.4), service pills, day wallpaper.

@@ -25,7 +25,8 @@ See [FEATURES.md](docs/FEATURES.md) for Auto / Manual-pending verification,
 [MVP.md](docs/MVP.md) for release gates, [ROADMAP.md](docs/ROADMAP.md) for
 phases and the v0.1 finish list, [ARCHITECTURE.md](docs/ARCHITECTURE.md),
 and [DESIGN.md](docs/DESIGN.md) for visual-parity references and gaps
-(owner-directed design rework, 2026-12-12; phases/tray skipped until parity).
+(owner-directed design rework 2026-12-12; port Tracks 0–4 + light
+theme + tray implemented 2026-12-13, live checks Manual-pending).
 
 ## Setup
 

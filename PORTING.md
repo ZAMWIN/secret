@@ -30,8 +30,18 @@ drift — a newer tdjson sending the field is fine, serde ignores it).
 | `crates/tg-app/src/td_live.rs` | `Update` variants → `LiveEvent` (new/edited/deleted, send succeeded/failed via ack registry + early-ack buffer, positions, reactions, interaction-info views, typing, presence, file completion) | Live bridge; detached fetches log by error class |
 | `crates/tg-app/src/td_markup.rs` | `FormattedText` entity ↔ app markup projection (UTF-16 offsets) — no `td_execute` in tdlib-rs | Markup conversion in Rust |
 
-`getMessageAvailableReactions` exists in the pinned schema but is **unused**
-(RX-4 open; chips toggle existing reactions, rollback covers rejections).
+`getMessageAvailableReactions` is used by the RX-4 picker precheck
+(FINISH-1 item 4; rejection rolls back with a toast, live error codes
+Manual-pending). Port-slice calls added 2026-12-13 (all typed, via
+`td_core::call`, cookbook rows in the same commits): `getMe`
+(own-profile cover), `getChatPinnedMessage`/`pinChatMessage`/
+`unpinChatMessage` (pinned bar, 2.3a), `getProxies`/`addProxy`/
+`editProxy`/`disableProxy`/`removeProxy` (proxy manager, 2.4a),
+`createChatFolder`/`editChatFolder`/`deleteChatFolder`/
+`reorderChatFolders` (folders manager, Track 3),
+`setMessageSenderBlockList` (block/unblock, 2.5),
+`deleteChatHistory`/`deleteChat` (confirm-box destructive actions,
+2.6).
 
 | tg-rs module | Source | Port |
 | --- | --- | --- |
@@ -71,3 +81,18 @@ port plan»; [docs/ROADMAP.md](docs/ROADMAP.md) records the same
 order for status. Every port slice adds a row above (or in the
 module tables) in the same commit, with the upstream path and
 function named here.
+
+Recorded port slices (evidence in PROGRESS.md; live checks
+Manual-pending T14–T19):
+
+| Slice | Upstream source | tg-rs surface |
+| --- | --- | --- |
+| 0.1 palette generator | `lib_ui/ui/colors.palette` + `Telegram/Resources/night.tdesktop-theme` / `day-blue.tdesktop-theme` | `tools/generate-theme-tokens.ps1` → `theme.rs` `ThemeTokens` (dark + day); values pinned by tests |
+| 0.2 own profile | TDLib `getMe` (api.tl pinned schema) | `Delta::Me`/`State.me`, drawer cover |
+| 0.3 tinted icons | `Telegram/Resources/icons/**` luminance masks | `tools/generate-td-icons.ps1` → `assets/icons-td/` (alpha from luminance), loaded via `from_bytes` |
+| 0.4 bubble tail | `ui/chat/chat_style.style` `historyBubbleTail*` | tinted overlay at group-last corners in `feed.rs` |
+| Track 1 controls | `lib_ui/ui/widgets/checkbox.*`, settings toggles/sliders | `crates/tg-ui/src/controls.rs` (pill toggle, checkbox, percent slider) |
+| Track 2 screens | `window/window_main_menu.*`, `dialogs/*`, `history/*`, `settings/sections/*`, `info/profile/*`, `boxes/*` | drawer, dialogs, pinned bar, multi-page Settings, proxy page, profile dock, confirm boxes, About card |
+| Track 3 folders | `settings/settings_folders.*`, chat-filter tabs | Settings → Chat Folders CRUD page |
+| Track 4a light theme | `day-blue.tdesktop-theme` via `colors.palette` aliases | `ThemeTokens::day()`, `ThemePref` (dark default) |
+| Track 4b tray | ADR 0012 phase 2 Win32 tray behaviour (no tdesktop code) | `crates/tg-ui/src/tray.rs`, balloons, `show_tray_icon` preference |

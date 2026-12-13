@@ -21,7 +21,7 @@ graph. The vault config ignores `reference/`, `target/`, `.agents/` and
 - [Audit](AUDIT.md) — TIDY-1 findings A01–A22.
 - [Cleanup report](CLEANUP_REPORT.md) — repository cleanup evidence.
 - [Final report](FINAL_REPORT.md) — Phase A delivery notes.
-- [Manual tests](MANUAL_TESTS.md) — the original checklist (owner no longer uses it).
+- [Manual tests](MANUAL_TESTS.md) — owner-live checklist (T1–T20, test-DC/QR sections, device matrix).
 - [Verification](verification.md) — early protocol verification.
 - [Rust review](rust-review-report.md) — review of the legacy Slint tree.
 - [Porting](PORTING-details.md) · [provenance](../PORTING.md) — what came from Telegram Desktop and how.
@@ -33,7 +33,7 @@ graph. The vault config ignores `reference/`, `target/`, `.agents/` and
 
 ## Memory / storage / audit evidence
 
-- [Memory](MEMORY.md) — canonical metric vocabulary, measurements, open budget decision.
+- [Memory](MEMORY.md) — canonical metric vocabulary, measurements, settled budget (≤200 MB Private after-scroll).
 - [Storage](STORAGE.md) — STOR-1 analysis + implemented STOR-2 policy.
 - [Status](STATUS.md) — audit-table sync, vendor patch record, ignored tests.
 - [tdlib-rs review](TDLIB_RS_REVIEW.md) — vendored-crate review and A/B/C/D options (B-lite taken).

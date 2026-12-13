@@ -71,6 +71,12 @@ tg-rs is a keyboard-first native Telegram client for Windows. Read
    `cargo clippy --all-targets --all-features -- -D warnings`,
    `cargo test --all` before each commit. Run `gitleaks protect --staged`
    after staging and `gitleaks git .` at delivery. Keep commits local.
+   **Capture exit codes without a pipe** (PowerShell pipelines mask
+   failures — the clippy test-lints lesson): redirect to a file or read
+   `$LASTEXITCODE` before any `Select-Object`. When `just` is absent
+   from PATH, run its recipes' underlying tools directly (e.g.
+   `tools/check-doc-links.ps1`) and record the gap; do not fix the tool
+   in a docs-only slice.
 4. Never read `.env*` or real session files. Credentials come from runtime
    dotenvy/environment, never from code, tests or logs. Do not exercise real
    Telegram accounts in automated checks. Only `--mock` is allowed for smoke.
@@ -91,6 +97,16 @@ tg-rs is a keyboard-first native Telegram client for Windows. Read
 - Persisted JSON: new fields get #[serde(default)]; keep a version field; old files must still load.
 - Commits: one plain subject line, no assistant trailers, no backup branches before history rewrites.
 - Process levels: trivial (UI-only) / normal (tests first) / risky (tg-core, read state, session: the owner reviews the diff).
+- Honesty rule: only functionality backed by code (and, for design
+  ports, a PORTING.md row + value-pinning test + owner screenshot diff
+  in the same commit) gets doc rows. Unbacked surfaces stay out of
+  FEATURES/provenance tables — no claiming a port that is not built.
+- Invariants that must not regress are recorded in
+  [ARCHITECTURE.md](docs/ARCHITECTURE.md) §«Invariants» (bridge
+  subscribe timing, theme thread-local + `feed_revision`, icon
+  `from_bytes` + luminance alpha, tray thread, test-DC guard, QR
+  no-log rule, pinned-message next-select semantics). A change that
+  alters one updates that section in the same commit.
 
 ## Docs and process conventions
 
