@@ -72,6 +72,8 @@ pub struct Settings {
     pub storage_limit: crate::persist::StorageLimit,
     /// Interface theme (dark night vs day-blue), applied at startup.
     pub theme: crate::persist::ThemePref,
+    /// Tray icon visibility (ADR 0012 phase 2).
+    pub show_tray_icon: bool,
 }
 
 impl Default for Settings {
@@ -86,6 +88,7 @@ impl Default for Settings {
             renderer: crate::persist::RendererPref::default(),
             storage_limit: crate::persist::StorageLimit::default(),
             theme: crate::persist::ThemePref::default(),
+            show_tray_icon: true,
         }
     }
 }

@@ -227,7 +227,13 @@ fn dialog_row(
     // verified badge after the name, preview ticks before the date,
     // bot glyph before the name.
     let ticks = preview_tick(chat.preview_outgoing, chat.preview_read);
-    let ticks_width = ticks.map_or(0, |mark| measure_text(mark, 13));
+    // layout_core's width estimate prices '✓' at ~0, which overlapped
+    // the date in owner screenshots — fixed metrics at 13px instead.
+    let ticks_width = match ticks {
+        Some("✓✓") => 16,
+        Some(_) => 8,
+        None => 0,
+    };
     let verified_width = if chat.verified { 18 } else { 0 };
     let bot_width = if chat.is_bot { 18 } else { 0 };
     let gaps = 4 * (u32::from(chat.verified) + u32::from(chat.is_bot) + u32::from(ticks.is_some()));

@@ -62,12 +62,28 @@ $manifest = @(
 
 function Tint-Bitmap([System.Drawing.Bitmap]$src, [System.Drawing.Color]$tint, [bool]$flip) {
     $w = $src.Width; $h = $src.Height
+    # tdesktop icon PNGs are luminance masks: fully opaque, glyph
+    # encoded as white-on-black luminance (alpha would tint the
+    # whole square — the owner-screenshot white-box bug). When the
+    # source is (near-)fully opaque, derive alpha from luminance;
+    # genuinely transparent sources keep their alpha channel.
+    $opaque = 0
+    for ($y = 0; $y -lt $h; $y++) {
+        for ($x = 0; $x -lt $w; $x++) {
+            if ($src.GetPixel($x, $y).A -eq 255) { $opaque++ }
+        }
+    }
+    $useLuminance = ($opaque -gt 0.9 * $w * $h)
     $dst = New-Object System.Drawing.Bitmap($w, $h, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
     for ($y = 0; $y -lt $h; $y++) {
         for ($x = 0; $x -lt $w; $x++) {
             $sx = if ($flip) { $w - 1 - $x } else { $x }
             $p = $src.GetPixel($sx, $y)
-            $c = [System.Drawing.Color]::FromArgb($p.A, $tint.R, $tint.G, $tint.B)
+            $alpha = $p.A
+            if ($useLuminance) {
+                $alpha = [int](0.2126 * $p.R + 0.7152 * $p.G + 0.0722 * $p.B)
+            }
+            $c = [System.Drawing.Color]::FromArgb($alpha, $tint.R, $tint.G, $tint.B)
             $dst.SetPixel($x, $y, $c)
         }
     }

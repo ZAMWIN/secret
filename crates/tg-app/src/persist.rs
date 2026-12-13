@@ -10,6 +10,10 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+fn default_true() -> bool {
+    true
+}
+
 /// Window geometry with the tdesktop minimum enforced on load.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -136,6 +140,9 @@ pub struct Preferences {
     /// Older files predate this and load as `Dark`.
     #[serde(default)]
     pub theme: ThemePref,
+    /// Older files predate this and load as `true` (tray on).
+    #[serde(default = "default_true")]
+    pub show_tray_icon: bool,
     pub window: WindowGeometry,
 }
 
@@ -152,6 +159,7 @@ impl Default for Preferences {
             renderer: RendererPref::default(),
             storage_limit: StorageLimit::default(),
             theme: ThemePref::default(),
+            show_tray_icon: true,
             window: WindowGeometry::default(),
         }
     }

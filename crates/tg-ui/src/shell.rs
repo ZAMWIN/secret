@@ -228,6 +228,7 @@ impl Default for App {
         state.settings.renderer = preferences.renderer;
         state.settings.storage_limit = preferences.storage_limit;
         state.settings.theme = preferences.theme;
+        state.settings.show_tray_icon = preferences.show_tray_icon;
         crate::theme::set_active_theme(preferences.theme == persist::ThemePref::Light);
         let args: Vec<String> = std::env::args().collect();
         let mode = if args.iter().any(|arg| arg == "--mock") {
@@ -326,7 +327,7 @@ impl Default for App {
         // Tray icon in real mode only (never in tests/mock smoke):
         // ADR 0012 phase 2, live-verified by the owner.
         #[cfg(not(test))]
-        if mode == Mode::Real {
+        if mode == Mode::Real && this.preferences.show_tray_icon {
             this.tray = crate::tray::install();
         }
         this
@@ -1169,7 +1170,30 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             app.state.settings.theme = theme;
             app.dirty_preferences = true;
             crate::theme::set_active_theme(theme == persist::ThemePref::Light);
+            // The feed rows are built behind iced `lazy` keyed on the
+            // revision; without a bump they keep the old palette
+            // (owner light-theme screenshot: dark bubbles on white).
+            app.feed_revision = app.feed_revision.wrapping_add(1);
             Task::none()
+        }
+        Message::ToggleTrayIcon => {
+            let on = !app.preferences.show_tray_icon;
+            app.preferences.show_tray_icon = on;
+            app.state.settings.show_tray_icon = on;
+            app.dirty_preferences = true;
+            #[cfg(not(test))]
+            if on {
+                if app.tray.is_none() && app.mode == Mode::Real {
+                    app.tray = crate::tray::install();
+                }
+            } else if let Some(tray) = app.tray.take() {
+                tray.remove();
+            }
+            Task::none()
+        }
+        Message::ProfileMessage => {
+            app.profile_open = false;
+            operation::focus(composer::input_id())
         }
         Message::SettingsBack => {
             app.settings_page = SettingsPage::Root;
@@ -2466,11 +2490,7 @@ fn settings_root<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message>
             Message::ToggleAbout,
             tokens,
         ))
-        .push(
-            container(Space::new().height(1).width(Fill))
-                .style(Tokens::panel(tokens.divider))
-                .padding([6, 0]),
-        )
+        .push(container(Space::new().height(1).width(Fill)).style(Tokens::panel(tokens.divider)))
         .push(setting_button(
             "Log out",
             Message::Action(UserAction::Logout),
@@ -2531,9 +2551,12 @@ fn settings_notifications_page<'a>(app: &'a App, tokens: &ThemeTokens) -> Elemen
             Message::ToggleAutoDownloadMedia,
             tokens,
         ),
-        text("Desktop tray notifications arrive with the tray slice (ADR 0012 phase 2).")
-            .size(12)
-            .color(tokens.muted),
+        toggle_row(
+            "Tray notifications",
+            app.preferences.show_tray_icon,
+            Message::ToggleTrayIcon,
+            tokens,
+        ),
     ]
     .spacing(4)
     .width(Fill)
@@ -2568,6 +2591,18 @@ fn settings_advanced_page<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a,
             Message::OpenSettingsPage(SettingsPage::Proxy),
             tokens,
         ),
+        section_label("System integration", tokens),
+        row![
+            crate::controls::checkbox(
+                app.preferences.show_tray_icon,
+                Message::ToggleTrayIcon,
+                tokens,
+            ),
+            text("Show tray icon").size(14).color(tokens.text),
+        ]
+        .spacing(12)
+        .padding([6, 10])
+        .align_y(iced::alignment::Vertical::Center),
         section_label("Data and storage", tokens),
         setting_button(storage_label, Message::CycleStorageLimit, tokens),
         storage_size,
@@ -2724,11 +2759,7 @@ fn settings_folders_page<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, 
         );
     }
     body = body
-        .push(
-            container(Space::new().height(1).width(Fill))
-                .style(Tokens::panel(tokens.divider))
-                .padding([6, 0]),
-        )
+        .push(container(Space::new().height(1).width(Fill)).style(Tokens::panel(tokens.divider)))
         .push(section_label(
             if app.folder_editing.is_some() {
                 "Edit folder"
@@ -2896,11 +2927,7 @@ fn settings_proxy_page<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Me
         );
     }
     body = body
-        .push(
-            container(Space::new().height(1).width(Fill))
-                .style(Tokens::panel(tokens.divider))
-                .padding([6, 0]),
-        )
+        .push(container(Space::new().height(1).width(Fill)).style(Tokens::panel(tokens.divider)))
         .push(section_label("Add proxy", tokens))
         .push(toggle_row(
             "Use SOCKS5 (off = MTProto)",
@@ -3121,7 +3148,7 @@ fn drawer_panel<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message> 
             .push(
                 container(Space::new().height(1).width(Fill))
                     .style(Tokens::panel(tokens.divider))
-                    .padding([6, 16]),
+                    .padding([0, 16]),
             );
     }
     // Original main-menu order for the backed subset: folders first,
@@ -3293,14 +3320,55 @@ fn confirm_card<'a>(app: &'a App, tokens: &ThemeTokens) -> Option<Element<'a, Me
             "Delete folder",
         ),
     };
+    // Leading avatar/glyph next to the title (tdesktop confirm boxes
+    // show the target's avatar there — video frame at 0:27).
+    let avatar: Element<'a, Message> = match app.confirm {
+        Some(ConfirmAction::DeleteFolder(server_id)) => {
+            let glyph: Element<'a, Message> = app
+                .state
+                .folders
+                .iter()
+                .find(|folder| folder.id == i64::from(server_id) + 1000)
+                .and_then(|folder| crate::icons::td_icon(&format!("{}__light", folder.icon), 24))
+                .map(|img| img.into())
+                .unwrap_or_else(|| crate::icons::icon("folder", 22).into());
+            container(glyph)
+                .center(40)
+                .style(Tokens::avatar(tokens.accent))
+                .into()
+        }
+        Some(ConfirmAction::ClearHistory(chat_id) | ConfirmAction::DeleteChat(chat_id)) => {
+            match app.state.chats.iter().find(|chat| chat.id == chat_id) {
+                Some(chat) if chat.kind == tg_app::model::ChatKind::Saved => container(
+                    crate::icons::td_icon("menu_saved_messages__light", 22)
+                        .map(Element::from)
+                        .unwrap_or_else(|| crate::icons::icon("book-bookmark", 22).into()),
+                )
+                .center(40)
+                .style(Tokens::avatar(tokens.accent))
+                .into(),
+                Some(chat) => container(text(chat.initials.clone()).size(16).color(tokens.text))
+                    .center(40)
+                    .style(Tokens::avatar(crate::theme::rgb(chat.color)))
+                    .into(),
+                None => Space::new().width(40).into(),
+            }
+        }
+        None => Space::new().width(40).into(),
+    };
     let card = column![
-        text(title)
-            .font(iced::Font {
-                weight: iced::font::Weight::Semibold,
-                ..iced::Font::default()
-            })
-            .size(16)
-            .color(tokens.text),
+        row![
+            avatar,
+            text(title)
+                .font(iced::Font {
+                    weight: iced::font::Weight::Semibold,
+                    ..iced::Font::default()
+                })
+                .size(16)
+                .color(tokens.text),
+        ]
+        .spacing(12)
+        .align_y(iced::alignment::Vertical::Center),
         text(body).size(13).color(tokens.muted),
         row![
             Space::new().width(Fill),
@@ -3394,6 +3462,14 @@ fn profile_panel<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message>
                     )
                     .center_x(Fill),
                 );
+            body = body.push(
+                container(
+                    button(text("Message").size(14).color(tokens.link))
+                        .on_press(Message::ProfileMessage)
+                        .style(Tokens::flat_button(tokens.window_bg, tokens.link)),
+                )
+                .center_x(Fill),
+            );
             if !profile.username.is_empty() {
                 body = body.push(info_row(
                     "settings_user__muted",
@@ -3427,8 +3503,7 @@ fn profile_panel<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message>
             body = body
                 .push(
                     container(Space::new().height(1).width(Fill))
-                        .style(Tokens::panel(tokens.divider))
-                        .padding([8, 0]),
+                        .style(Tokens::panel(tokens.divider)),
                 )
                 .push(
                     row![

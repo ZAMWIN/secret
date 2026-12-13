@@ -189,6 +189,10 @@ pub enum Message {
     ConfirmNo,
     /// Toggle the interface theme (dark night <-> day-blue).
     ToggleTheme,
+    /// Toggle the tray icon (install/remove live).
+    ToggleTrayIcon,
+    /// Profile panel Message button: close dock, focus composer.
+    ProfileMessage,
     /// Window focus changed (balloon gating).
     WindowFocus(bool),
     /// Tray icon clicked: restore the window.

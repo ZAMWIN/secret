@@ -41,6 +41,11 @@ impl EmojiTab {
     }
 }
 
+/// Composer input id (profile Message button focuses it).
+pub fn input_id() -> iced::widget::Id {
+    iced::widget::Id::new("composer-input")
+}
+
 /// Render the composer from local draft state.
 pub fn view<'a>(state: &'a State, min_height: u16, tab: EmojiTab) -> Element<'a, Message> {
     let tokens = ThemeTokens::default();
@@ -48,6 +53,7 @@ pub fn view<'a>(state: &'a State, min_height: u16, tab: EmojiTab) -> Element<'a,
     let submit = send_action(state).map(Message::Action);
     let enter_submit = submit_action(state).map(Message::Action);
     let input = text_input("Write a message...", &state.draft)
+        .id(input_id())
         .on_input(Message::ComposerInput)
         .on_submit_maybe(enter_submit)
         .padding([6, 4])
