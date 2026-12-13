@@ -69,7 +69,13 @@ tg-rs is a keyboard-first native Telegram client for Windows. Read
    runtime code; return errors and handle expected failure paths.
 3. Run `cargo fmt --all`, `cargo fmt --all -- --check`,
    `cargo clippy --all-targets --all-features -- -D warnings`,
-   `cargo test --all` before each commit. Run `gitleaks protect --staged`
+   `cargo test --all` before each commit. Run clippy regularly beyond
+   commit gates too (at least weekly on the working tree, without
+   `-D warnings` when only counting/reporting, exit code still
+   captured) so lint drift is noticed before it compounds; likewise
+   clean build artifacts regularly (`cargo clean` in `vendor/tdlib-rs`
+   first — its `target/` is tens of GiB; scan disk sizes when free
+   space on the build drive drops). Run `gitleaks protect --staged`
    after staging and `gitleaks git .` at delivery. Keep commits local.
    **Capture exit codes without a pipe** (PowerShell pipelines mask
    failures — the clippy test-lints lesson): redirect to a file or read
