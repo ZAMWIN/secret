@@ -62,6 +62,14 @@ vitlav contributions carry the same terms).
     stdlib detection, `libzs.lib`) + `Mswsock` on Windows.
     Deferred: zip 9 (`6b06864`) — needs a root `Cargo.lock` update,
     proposed as a client slice (see `docs/lib/DESIGN.md`).
+11. Deterministic regen pin (lib-session-1 L3): `tl/generated.sha256`
+    pins the SHA-256 of the generated API for `tl/api_1.8.61.tl`
+    (bots-only-api off); `build.rs` fails the build on drift, and a
+    build-script test regenerates twice asserting determinism + pin.
+    Update the pin only with an intentional, reviewed
+    generator/schema change. Crate version is `1.4.0+td1.8.61.tg.1`
+    (base satisfies the client's `1.4` requirement; the download URL
+    tag stays the constant `1.4.0`).
 7. Runtime version gate lives in td-core (not here): the sign-in
    session compares TDLib's `version` option against the pinned
    schema version and refuses to start on mismatch unless

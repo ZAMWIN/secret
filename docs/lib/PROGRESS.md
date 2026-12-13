@@ -158,3 +158,39 @@ Downstream gates (root):
 
 Manual-pending: none new. `td_core::call` remains as belt-and-braces
 panic containment in the client (unchanged, by design).
+
+## 2026-12-14 +04:00 — L3 deterministic regen + version metadata
+
+- `tl/generated.sha256`: pin for generated output from
+  `tl/api_1.8.61.tl` (bots-only-api off). Value taken from the
+  client-configuration build output, then verified by regeneration.
+- `build.rs`: `assert_generated_pinned` runs after generation
+  (skipped for `TDLIB_RS_TL_FILE` overrides, other schemas, and
+  bots-only-api). SHA helpers ungated from `download-tdlib` to
+  `not(build-script)`.
+- Build-script test `regen_from_pinned_schema_is_deterministic_and_pinned`:
+  generates twice from the pinned schema, asserts byte equality,
+  fallible shape, and the pin hash.
+- Crate version `1.4.0+td1.8.61.tg.1` (satisfies the client's
+  `version = "1.4"`; download URL tag stays the constant `1.4.0`).
+  Root `Cargo.lock` regenerated locally by cargo (unstaged here —
+  client commits it with the handoff proposals).
+
+Library gates (vendor dir):
+
+- `cargo test --features download-tdlib` → exit 0 (incl. regen pin test).
+- `cargo clippy --all-targets --features download-tdlib,bots-only-api
+  -- -D warnings` → exit 0.
+- `cargo fmt --all -- --check` vendor → 0; root → 0.
+
+Downstream gates (root):
+
+- `cargo test --all` → exit 0.
+- `tools/check-doc-links.ps1` → exit 0.
+- `cargo run -- --mock --smoke` → exit 0 (first attempt interrupted
+  by the user; rerun green).
+- `cargo clippy -p td-core -p tg-app --all-targets -- -D warnings` →
+  exit 101, same baseline (126 error lines, all tg-core); zero
+  lint locations in td-core/tg-app/vendor.
+
+Manual-pending: none new.

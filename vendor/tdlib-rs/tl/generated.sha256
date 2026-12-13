@@ -1,0 +1,7 @@
+# Pinned SHA-256 of the generated API for tl/api_1.8.61.tl with
+# bots-only-api off (the client configuration). lib-session-1 L3:
+# deterministic-regen pin — see build.rs (assert_generated_pinned)
+# and docs/lib/TESTING.md. Update only together with an intentional
+# generator/schema change, in the same commit, after re-checking
+# that the diff is the intended one.
+bfe0334458a24070a8c6e72d2565aae6ac8095447e9f38f8d44f4a08ae8c79c2  generated.rs

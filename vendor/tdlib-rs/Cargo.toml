@@ -12,7 +12,12 @@
 [package]
 edition = "2024"
 name = "tdlib-rs"
-version = "1.4.0"
+# Base 1.4.0 (satisfies the client's `version = "1.4"` requirement)
+# plus local metadata: vendored tree for tdjson 1.8.61, round tg.1
+# (lib-session-1 L3; see docs/lib/DESIGN.md). The download URL tag
+# stays the constant 1.4.0 (DOWNLOAD_RELEASE_TAG), so this string
+# never leaks into a URL.
+version = "1.4.0+td1.8.61.tg.1"
 authors = [
     "Federico Bruzzone <federico.bruzzone.i@gmail.com>",
     "Andrea Longoni",

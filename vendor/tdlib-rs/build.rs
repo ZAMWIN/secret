@@ -64,6 +64,40 @@ fn assert_generated_fallible(source: &str) {
     );
 }
 
+/// Regen pin (lib-session-1, L3): generation from the pinned schema
+/// must be deterministic and byte-identical to the committed pin in
+/// `tl/generated.sha256` (bots-only-api off, the client
+/// configuration). An intentional generator/schema change updates
+/// the pin in the same commit after the diff is reviewed. Only
+/// enforced for the pinned schema without `TDLIB_RS_TL_FILE`
+/// override and without bots-only-api (a different configuration
+/// legitimately generates different code).
+#[cfg(not(feature = "build-script"))]
+fn assert_generated_pinned(source: &str, tl_file: &str) {
+    if cfg!(feature = "bots-only-api")
+        || env::var("TDLIB_RS_TL_FILE").is_ok()
+        || !matches!(tl_file, "tl/api.tl" | "tl/api_1.8.61.tl")
+    {
+        return;
+    }
+    let pin_path = Path::new(&env::var("CARGO_MANIFEST_DIR").unwrap()).join("tl/generated.sha256");
+    let contents = std::fs::read_to_string(&pin_path).unwrap_or_else(|error| {
+        panic!(
+            "generated-output pin not readable at {}: {error}",
+            pin_path.display()
+        )
+    });
+    let expected = parse_sha256_file(&contents, "generated.rs")
+        .unwrap_or_else(|| panic!("no generated.rs entry in {}", pin_path.display()));
+    let actual = sha256_hex(source.as_bytes());
+    assert!(
+        actual == expected,
+        "generated output drifted from the committed pin in tl/generated.sha256 \
+         (got {actual}, pinned {expected}); if this change is intentional, \
+         review the generated diff and update the pin in the same commit"
+    );
+}
+
 /// Load the type language definitions from a certain file.
 /// Parse errors will be printed to `stderr`, and only the
 /// valid results will be returned.
@@ -282,7 +316,7 @@ fn generic_build(lib_version: &str) {
     println!("cargo:rustc-link-arg=-Wl,-rpath,{lib_dir}");
 }
 
-#[cfg(feature = "download-tdlib")]
+#[cfg(not(feature = "build-script"))]
 fn sha256_hex(data: &[u8]) -> String {
     const K: [u32; 64] = [
         0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
@@ -354,7 +388,7 @@ fn sha256_hex(data: &[u8]) -> String {
     h.iter().map(|word| format!("{word:08x}")).collect()
 }
 
-#[cfg(feature = "download-tdlib")]
+#[cfg(not(feature = "build-script"))]
 fn parse_sha256_file(contents: &str, zip_name: &str) -> Option<String> {
     contents.lines().find_map(|line| {
         let mut fields = line.split_whitespace();
@@ -599,6 +633,7 @@ fn main() -> std::io::Result<()> {
     let generated_path = Path::new(&out_dir).join("generated.rs");
     let source = std::fs::read_to_string(&generated_path)?;
     assert_generated_fallible(&source);
+    assert_generated_pinned(&source, &tl_file);
 
     Ok(())
 }
@@ -675,5 +710,32 @@ mod tests {
     #[should_panic(expected = "generated code changed shape")]
     fn missing_decode_sites_fail_the_build() {
         assert_generated_fallible("pub async fn f() {}\n");
+    }
+
+    /// L3: generation from the pinned schema is deterministic and
+    /// matches the committed pin in tl/generated.sha256.
+    #[test]
+    fn regen_from_pinned_schema_is_deterministic_and_pinned() {
+        use super::{generate_rust_code, load_tl, sha256_hex};
+        use std::path::Path;
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let tl = root.join("tl/api_1.8.61.tl");
+        let definitions = load_tl(tl.to_str().expect("utf8 path")).expect("pinned schema parses");
+        let mut first = Vec::new();
+        let mut second = Vec::new();
+        generate_rust_code(&mut first, &definitions, false).expect("generation succeeds");
+        generate_rust_code(&mut second, &definitions, false).expect("generation succeeds");
+        assert_eq!(first, second, "generation is not deterministic");
+        let source = String::from_utf8(first).expect("generated code is utf8");
+        super::assert_generated_fallible(&source);
+        let pin =
+            std::fs::read_to_string(root.join("tl/generated.sha256")).expect("pin file readable");
+        let expected = super::parse_sha256_file(&pin, "generated.rs")
+            .expect("pin file has a generated.rs entry");
+        assert_eq!(
+            sha256_hex(source.as_bytes()),
+            expected,
+            "generated output drifted from tl/generated.sha256"
+        );
     }
 }
