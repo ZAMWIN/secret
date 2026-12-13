@@ -662,14 +662,7 @@ impl<C: TgClient> Worker<C> {
             }
         };
         self.apply(Delta::Status(Status::Online));
-        let chats: Vec<_> = chats.into_iter().take(DIALOG_CAP).collect();
-        // [T20PROBE] temporary; remove after the freeze diagnosis.
-        tracing::info!(
-            n = chats.len(),
-            newest_date = chats.iter().map(|chat| chat.date).max().unwrap_or(0),
-            "[T20PROBE] bootstrap chats snapshot"
-        );
-        self.apply(Delta::Chats(chats));
+        self.apply(Delta::Chats(chats.into_iter().take(DIALOG_CAP).collect()));
         self.publish_unread();
         if let Ok(folders) = self.client.folders().await {
             self.apply(Delta::Folders(folders));
@@ -1307,23 +1300,6 @@ impl<C: TgClient> Worker<C> {
     }
 
     async fn live_event(&mut self, event: LiveEvent) {
-        // [T20PROBE] temporary; remove after the freeze diagnosis.
-        static APPLIED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let n = APPLIED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-        if n.is_multiple_of(500) {
-            tracing::info!(
-                applied = n,
-                newest_date = self
-                    .state
-                    .chats
-                    .iter()
-                    .map(|chat| chat.date)
-                    .max()
-                    .unwrap_or(0),
-                top_date = self.state.chats.first().map_or(0, |chat| chat.date),
-                "[T20PROBE] worker live events applied"
-            );
-        }
         match event {
             LiveEvent::Disconnected(error) => self.apply(Delta::Status(Status::Error(error))),
             LiveEvent::DialogPage(chats) => {
@@ -1367,6 +1343,24 @@ impl<C: TgClient> Worker<C> {
                         None => Preview::Text(message.text.clone()),
                     };
                     found.date = message.date;
+                    // A new message also moves the chat up: tdjson may
+                    // deliver the message without a ChatPosition update
+                    // (offline-sync arrivals), leaving the stale Friday
+                    // `order` in charge of the sort (T20 probe: fresh
+                    // dates in State, Friday chats still on top). Bump
+                    // above the other non-pinned rows; a later server
+                    // position upsert overwrites with the real order.
+                    if !found.pinned && message.date > 0 {
+                        let top = self
+                            .state
+                            .chats
+                            .iter()
+                            .filter(|row| !row.pinned)
+                            .map(|row| row.order)
+                            .max()
+                            .unwrap_or(0);
+                        found.order = top.saturating_add(1);
+                    }
                     if self.state.selected != Some(chat) && !message.outgoing {
                         found.unread = found.unread.saturating_add(1);
                     }
@@ -2684,6 +2678,85 @@ mod tests {
             .find(|chat| chat.id == 10)
             .expect("chat 10 still listed");
         assert_eq!(row.preview, Preview::Text("See you tomorrow".into()));
+    }
+
+    #[tokio::test]
+    async fn a_new_message_moves_its_chat_above_friday_ordered_rows() {
+        // T20 probe evidence (owner prod run): fresh dates reached the
+        // shell state while the top rows still showed Friday chats —
+        // the live handler refreshed preview/date but kept the stale
+        // server `order`, so the row never moved up. A new message
+        // must bump a non-pinned row above the other non-pinned rows
+        // (a following ChatPosition upsert, when tdjson sends one,
+        // overwrites this with the server order).
+        let mock = MockTg::new();
+        let live = mock.subscribe();
+        let (_actions, action_rx) = mpsc::unbounded_channel();
+        let (delta_tx, _deltas) = mpsc::unbounded_channel();
+        let mut worker = Worker::new(mock, live, action_rx, delta_tx);
+        let pinned = crate::model::Chat {
+            id: 9,
+            pinned: true,
+            order: 1_000,
+            date: 100,
+            ..stale_chat_10()
+        };
+        let mut friday_top = stale_chat_10();
+        friday_top.order = 500;
+        friday_top.date = 1_797_000_000;
+        let mut quiet = stale_chat_10();
+        quiet.id = 11;
+        quiet.order = 400;
+        quiet.date = 1_797_000_000;
+        worker
+            .state
+            .apply(Delta::Chats(vec![pinned, friday_top, quiet]));
+        assert_eq!(
+            worker
+                .state
+                .chats
+                .iter()
+                .map(|chat| chat.id)
+                .collect::<Vec<_>>(),
+            vec![9, 10, 11]
+        );
+
+        worker
+            .live_event(LiveEvent::NewMessage(Message {
+                id: 77,
+                chat_id: 11,
+                sender_id: 2,
+                sender_name: "Grace".into(),
+                sender_color: 0x5288c1,
+                text: "sunday hello".into(),
+                rich_text: None,
+                date: 1_797_200_000,
+                outgoing: false,
+                state: SendState::Sent,
+                reply: None,
+                media: None,
+                media_duration: 0,
+                author_signature: String::new(),
+                media_dimensions: None,
+                media_path: None,
+                media_image: None,
+                edited: false,
+                random_id: 0,
+                views: 0,
+                reactions: Vec::new(),
+            }))
+            .await;
+
+        let ids: Vec<i64> = worker.state.chats.iter().map(|chat| chat.id).collect();
+        assert_eq!(ids, vec![9, 11, 10], "pinned stays top, fresh chat next");
+        let row = worker
+            .state
+            .chats
+            .iter()
+            .find(|chat| chat.id == 11)
+            .expect("chat 11 listed");
+        assert_eq!(row.preview, Preview::Text("sunday hello".into()));
+        assert_eq!(row.date, 1_797_200_000);
     }
 
     #[tokio::test]
