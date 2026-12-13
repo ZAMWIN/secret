@@ -35,6 +35,13 @@ use crate::rail;
 use crate::sidebar;
 use crate::theme::{ThemeTokens, ThemeTokens as Tokens};
 
+/// Destructive action awaiting modal confirmation (port 2.6 boxes).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ConfirmAction {
+    ClearHistory(i64),
+    DeleteChat(i64),
+}
+
 /// All application state owned by Iced.
 pub struct App {
     /// Immutable snapshot supplied by the worker.
@@ -104,6 +111,8 @@ pub struct App {
     profile_open: bool,
     /// Pinned bar dismissed for `(chat, message)` until the pin changes.
     pinned_bar_dismissed: Option<(i64, i64)>,
+    /// Pending destructive confirmation (clear history / delete chat).
+    confirm: Option<ConfirmAction>,
     /// Measured tdlib db/files sizes shown in About (bytes).
     about_db_bytes: Option<u64>,
     about_files_bytes: Option<u64>,
@@ -235,6 +244,7 @@ impl Default for App {
             about_open: false,
             profile_open: false,
             pinned_bar_dismissed: None,
+            confirm: None,
             about_db_bytes: None,
             about_files_bytes: None,
             backend: if mode == Mode::Mock {
@@ -862,6 +872,32 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             }
             Task::none()
         }
+        Message::ConfirmClearHistory { chat } => {
+            app.confirm = Some(ConfirmAction::ClearHistory(chat));
+            app.menu = None;
+            Task::none()
+        }
+        Message::ConfirmDeleteChat { chat } => {
+            app.confirm = Some(ConfirmAction::DeleteChat(chat));
+            app.menu = None;
+            Task::none()
+        }
+        Message::ConfirmYes => {
+            match app.confirm.take() {
+                Some(ConfirmAction::ClearHistory(chat)) => {
+                    send(app, UserAction::ClearHistory { chat });
+                }
+                Some(ConfirmAction::DeleteChat(chat)) => {
+                    send(app, UserAction::DeleteChat { chat });
+                }
+                None => {}
+            }
+            Task::none()
+        }
+        Message::ConfirmNo => {
+            app.confirm = None;
+            Task::none()
+        }
         Message::OpenPhoto { chat, id } => {
             let Some(message) = app
                 .state
@@ -973,7 +1009,7 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
                 app.settings_open = false;
                 app.menu = None;
                 app.emoji_close();
-                let base = startup::tdlib_dir(&persist::data_dir(), app.use_test_dc);
+                let base = startup::tdlib_leaf_dir(&persist::data_dir(), app.use_test_dc);
                 let db_dir = base.join("db");
                 let files_dir = base.join("files");
                 Task::perform(
@@ -1007,7 +1043,8 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             if app.settings_open {
                 app.settings_page = SettingsPage::Root;
                 let files_dir =
-                    startup::tdlib_dir(&tg_app::persist::data_dir(), app.use_test_dc).join("files");
+                    startup::tdlib_leaf_dir(&tg_app::persist::data_dir(), app.use_test_dc)
+                        .join("files");
                 Task::perform(
                     async move {
                         tokio::task::spawn_blocking(move || measure_files_bytes(&files_dir))
@@ -1476,6 +1513,7 @@ fn key_event(app: &mut App, event: keyboard::Event) -> Task<Message> {
         app.about_open = false;
         app.drawer_open = false;
         app.profile_open = false;
+        app.confirm = None;
         app.forwarding = None;
         if app.state.editing.is_some() {
             send(app, UserAction::CancelEdit);
@@ -1610,7 +1648,23 @@ pub fn view(app: &App) -> Element<'_, Message> {
         );
     }
     if app.about_open {
-        center_stack = center_stack.push(overlay(about_panel(app, &tokens)));
+        if let Some(card) = confirm_card(app, &tokens) {
+            center_stack = center_stack.push(
+                container(card)
+                    .width(Fill)
+                    .height(Fill)
+                    .align_x(iced::alignment::Horizontal::Center)
+                    .align_y(iced::alignment::Vertical::Center),
+            );
+        }
+        // About is a centred modal card like Settings (port 2.6).
+        center_stack = center_stack.push(
+            container(about_panel(app, &tokens))
+                .width(Fill)
+                .height(Fill)
+                .align_x(iced::alignment::Horizontal::Center)
+                .align_y(iced::alignment::Vertical::Center),
+        );
     }
     if app.drawer_open {
         center_stack = center_stack.push(overlay(drawer_panel(app, &tokens)));
@@ -1952,11 +2006,17 @@ fn about_panel<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message> {
     };
     let panel = column![
         row![
-            text("About tg-rs").size(13).color(tokens.text),
+            text("About tg-rs")
+                .font(iced::Font {
+                    weight: iced::font::Weight::Semibold,
+                    ..iced::Font::default()
+                })
+                .size(17)
+                .color(tokens.text),
             Space::new().width(Fill),
-            button(text("✕").size(12).color(tokens.muted))
+            button(text("✕").size(14).color(tokens.muted))
                 .on_press(Message::ToggleAbout)
-                .style(Tokens::flat_button(tokens.header_bg, tokens.muted)),
+                .style(Tokens::flat_button(tokens.window_bg, tokens.muted)),
         ]
         .width(Fill),
         line("Version", env!("CARGO_PKG_VERSION").to_owned(), tokens),
@@ -1973,11 +2033,11 @@ fn about_panel<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message> {
         line("tdlib db size", size(app.about_db_bytes), tokens),
         line("tdlib files size", size(app.about_files_bytes), tokens),
     ]
-    .spacing(4)
-    .padding(8);
+    .spacing(6)
+    .padding(16);
     container(panel)
-        .width(Fill)
-        .style(Tokens::panel(tokens.header_bg))
+        .width(440)
+        .style(Tokens::card(tokens.window_bg, tokens.divider))
         .into()
 }
 
@@ -2782,20 +2842,76 @@ fn pinned_bar<'a>(app: &'a App, tokens: &ThemeTokens) -> Option<Element<'a, Mess
     )
 }
 
+/// Centred destructive-confirmation box (tdesktop `boxes/` modals):
+/// title, consequence text, Cancel / danger action row.
+fn confirm_card<'a>(app: &'a App, tokens: &ThemeTokens) -> Option<Element<'a, Message>> {
+    let (title, body, action_label) = match app.confirm? {
+        ConfirmAction::ClearHistory(_) => (
+            "Clear history?",
+            "All messages in this chat will be deleted for everyone. This cannot be undone.",
+            "Clear history",
+        ),
+        ConfirmAction::DeleteChat(_) => (
+            "Delete chat?",
+            "This chat will be deleted for everyone. This cannot be undone.",
+            "Delete chat",
+        ),
+    };
+    let card = column![
+        text(title)
+            .font(iced::Font {
+                weight: iced::font::Weight::Semibold,
+                ..iced::Font::default()
+            })
+            .size(16)
+            .color(tokens.text),
+        text(body).size(13).color(tokens.muted),
+        row![
+            Space::new().width(Fill),
+            button(text("Cancel").size(14).color(tokens.link))
+                .on_press(Message::ConfirmNo)
+                .style(Tokens::flat_button(tokens.window_bg, tokens.link)),
+            button(text(action_label).size(14).color(tokens.danger))
+                .on_press(Message::ConfirmYes)
+                .style(Tokens::flat_button(tokens.window_bg, tokens.danger)),
+        ]
+        .spacing(12),
+    ]
+    .spacing(12)
+    .padding(20);
+    Some(
+        container(card)
+            .width(360)
+            .style(Tokens::card(tokens.window_bg, tokens.divider))
+            .into(),
+    )
+}
+
 /// Right-docked profile column (tdesktop third column): peer data
 /// from `State.profile` when it matches the open chat, a loading
 /// line while the fetch is in flight.
 fn profile_panel<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message> {
     fn info_row<'a>(
+        td_name: &'static str,
+        fallback: &'static str,
         label: &'static str,
         value: String,
         tokens: &ThemeTokens,
     ) -> Element<'a, Message> {
-        column![
-            text(label).size(12).color(tokens.muted),
-            text(value).size(14).color(tokens.text),
+        let glyph: Element<'a, Message> = crate::icons::td_icon(td_name, 18)
+            .map(|img| img.into())
+            .unwrap_or_else(|| crate::icons::icon(fallback, 18).into());
+        row![
+            glyph,
+            column![
+                text(label).size(12).color(tokens.muted),
+                text(value).size(14).color(tokens.text),
+            ]
+            .spacing(1),
         ]
-        .spacing(1)
+        .spacing(12)
+        .padding([4, 0])
+        .align_y(iced::alignment::Vertical::Center)
         .into()
     }
     let header_row = row![
@@ -2843,14 +2959,76 @@ fn profile_panel<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message>
                     .center_x(Fill),
                 );
             if !profile.username.is_empty() {
-                body = body.push(info_row("Username", profile.username.clone(), tokens));
+                body = body.push(info_row(
+                    "settings_user__muted",
+                    "circle-user",
+                    "Username",
+                    profile.username.clone(),
+                    tokens,
+                ));
             }
             if !profile.phone.is_empty() {
-                body = body.push(info_row("Phone", profile.phone.clone(), tokens));
+                body = body.push(info_row(
+                    "menu_phone__muted",
+                    "phone",
+                    "Phone",
+                    profile.phone.clone(),
+                    tokens,
+                ));
             }
             if !profile.bio.is_empty() {
-                body = body.push(info_row("Bio", profile.bio.clone(), tokens));
+                body = body.push(info_row("", "info", "Bio", profile.bio.clone(), tokens));
             }
+            // Per-chat notification toggle + block action (ported
+            // info-profile rows; shared media lands with Phase B).
+            let chat_id = profile.chat_id;
+            let muted = app
+                .state
+                .chats
+                .iter()
+                .find(|chat| chat.id == chat_id)
+                .is_some_and(|chat| chat.muted);
+            body = body
+                .push(
+                    container(Space::new().height(1).width(Fill))
+                        .style(Tokens::panel(tokens.divider))
+                        .padding([8, 0]),
+                )
+                .push(
+                    row![
+                        text("Notifications").size(14).color(tokens.text),
+                        Space::new().width(Fill),
+                        crate::controls::toggle(
+                            !muted,
+                            Message::Action(UserAction::SetMuted {
+                                chat: chat_id,
+                                muted: !muted,
+                            }),
+                            tokens,
+                        ),
+                    ]
+                    .width(Fill)
+                    .padding([4, 0])
+                    .align_y(iced::alignment::Vertical::Center),
+                )
+                .push(
+                    button(
+                        text(if profile.blocked { "Unblock" } else { "Block" })
+                            .size(14)
+                            .color(if profile.blocked {
+                                tokens.link
+                            } else {
+                                tokens.danger
+                            }),
+                    )
+                    .width(Fill)
+                    .padding([10, 0])
+                    .on_press(Message::Action(UserAction::SetBlocked {
+                        chat: chat_id,
+                        blocked: !profile.blocked,
+                    }))
+                    .style(Tokens::flat_button(tokens.window_bg, tokens.text)),
+                );
         }
         None => {
             body = body.push(text("Loading profile…").size(13).color(tokens.muted));
@@ -3001,11 +3179,21 @@ fn chat_menu(
         message: Message,
         tokens: &ThemeTokens,
     ) -> Element<'a, Message> {
+        item_colored(td_name, icon, label, message, tokens, tokens.text)
+    }
+    fn item_colored<'a>(
+        td_name: &'static str,
+        icon: &'static str,
+        label: &'static str,
+        message: Message,
+        tokens: &ThemeTokens,
+        label_color: iced::Color,
+    ) -> Element<'a, Message> {
         let glyph: Element<'a, Message> = crate::icons::td_icon(td_name, 18)
             .map(|img| img.into())
             .unwrap_or_else(|| crate::icons::icon(icon, 18).into());
         button(
-            row![glyph, text(label).size(14).color(tokens.text)]
+            row![glyph, text(label).size(14).color(label_color)]
                 .spacing(10)
                 .align_y(iced::alignment::Vertical::Center),
         )
@@ -3069,6 +3257,21 @@ fn chat_menu(
                     muted: !muted,
                 }),
                 tokens,
+            ),
+            item(
+                "",
+                "trash",
+                "Clear history",
+                Message::ConfirmClearHistory { chat: id },
+                tokens,
+            ),
+            item_colored(
+                "menu_delete__light",
+                "trash",
+                "Delete chat",
+                Message::ConfirmDeleteChat { chat: id },
+                tokens,
+                tokens.danger,
             ),
             item("", "x", "Close", Message::CloseMenu, tokens),
         ]
@@ -4098,6 +4301,30 @@ mod tests {
     }
 
     #[test]
+    fn confirm_modal_arms_and_cancels_without_action() {
+        let mut app = App::default();
+        let _ = update(&mut app, Message::ConfirmClearHistory { chat: 5 });
+        assert_eq!(app.confirm, Some(ConfirmAction::ClearHistory(5)));
+        let _ = update(&mut app, Message::ConfirmNo);
+        assert!(app.confirm.is_none());
+        let _ = update(&mut app, Message::ConfirmDeleteChat { chat: 7 });
+        assert_eq!(app.confirm, Some(ConfirmAction::DeleteChat(7)));
+        let escape = Message::KeyEvent(keyboard::Event::KeyPressed {
+            modified_key: keyboard::Key::Named(keyboard::key::Named::Escape),
+            physical_key: keyboard::key::Physical::Unidentified(
+                keyboard::key::NativeCode::Unidentified,
+            ),
+            location: keyboard::Location::Standard,
+            key: keyboard::Key::Named(keyboard::key::Named::Escape),
+            modifiers: keyboard::Modifiers::NONE,
+            text: None,
+            repeat: false,
+        });
+        let _ = update(&mut app, escape);
+        assert!(app.confirm.is_none(), "Esc cancels the confirm modal");
+    }
+
+    #[test]
     fn pinned_bar_visibility_follows_selection_and_dismissal() {
         assert!(pinned_bar_visible(Some(1), Some(1), Some(9), None));
         assert!(!pinned_bar_visible(Some(2), Some(1), Some(9), None));
@@ -4129,6 +4356,7 @@ mod tests {
             initials: "PT".into(),
             color: 0,
             online: true,
+            blocked: false,
         });
         let _ = profile_panel(&app, &tokens);
         let _ = update(&mut app, Message::CloseProfile);

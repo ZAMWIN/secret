@@ -683,6 +683,42 @@ impl TgClient for TdTg {
         td_core::call(tdlib_rs::functions::remove_proxy(id, self.client.id())).await
     }
 
+    async fn set_blocked(&self, chat_id: ChatId, blocked: bool) -> Result<()> {
+        let tdlib_rs::enums::Chat::Chat(chat) =
+            td_core::call(tdlib_rs::functions::get_chat(chat_id, self.client.id())).await?;
+        let sender = match &chat.r#type {
+            ChatType::Private(private) => {
+                tdlib_rs::enums::MessageSender::User(tdlib_rs::types::MessageSenderUser {
+                    user_id: private.user_id,
+                })
+            }
+            _ => {
+                tdlib_rs::enums::MessageSender::Chat(tdlib_rs::types::MessageSenderChat { chat_id })
+            }
+        };
+        let list = blocked.then_some(tdlib_rs::enums::BlockList::Main);
+        td_core::call(tdlib_rs::functions::set_message_sender_block_list(
+            sender,
+            list,
+            self.client.id(),
+        ))
+        .await
+    }
+
+    async fn clear_history(&self, chat_id: ChatId) -> Result<()> {
+        td_core::call(tdlib_rs::functions::delete_chat_history(
+            chat_id,
+            false,
+            true,
+            self.client.id(),
+        ))
+        .await
+    }
+
+    async fn delete_chat(&self, chat_id: ChatId) -> Result<()> {
+        td_core::call(tdlib_rs::functions::delete_chat(chat_id, self.client.id())).await
+    }
+
     async fn folders(&self) -> Result<Vec<Folder>> {
         let infos = self
             .bridge
@@ -1009,6 +1045,7 @@ impl TgClient for TdTg {
             phone: String::new(),
             bio: String::new(),
             online: false,
+            blocked: matches!(chat.block_list, Some(tdlib_rs::enums::BlockList::Main)),
         };
         let tdlib_rs::enums::ChatType::Private(private) = chat.r#type else {
             return Ok(profile);

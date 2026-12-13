@@ -81,6 +81,9 @@ call.
 | `toggle_chat_is_pinned` | Pin/unpin in the chat list. |
 | `get_chat_pinned_message` | Current pinned message of a chat, fetched on select and after pin/unpin (400 = no pin → `None`); worker applies `Delta::PinnedMessage`. |
 | `pin_chat_message` / `unpin_chat_message` | Pin/unpin a message inside its chat (message-menu actions); no live update exists in the pinned schema, so the adapter refetches after its own change. |
+| `set_message_sender_block_list` | Block/unblock from the profile dock (`BlockList::Main` to block, `None` to unblock); sender derived from the chat type (user or chat). `Chat.block_list` in `get_chat` feeds `Profile.blocked`. |
+| `delete_chat_history` | Clear history from the header menu (confirm modal first; revoke=true). |
+| `delete_chat` | Delete a chat from the header menu (confirm modal first); worker removes the row and selects the next chat. |
 | `add_chat_to_list` | Archive/unarchive (`ChatList::Archive` / main). |
 
 ## Files and cache
@@ -137,8 +140,8 @@ before use (the pinned-version rule above).
 | `get_chat_folder_chat_count` | 12066 | Folder row counts in the rail/manager |
 | `get_chat_pinned_message` | generated fns | Pinned-message bar under the chat header |
 | `pin_chat_message` / `unpin_chat_message` | 12248 / 12251 | Pin actions in the message menu |
-| `delete_chat_history` | 10822 | Header ⋮ "Clear history" (confirm modal; destructive — owner-live only) |
-| `delete_chat` | 10827 | Header ⋮ "Delete chat" (confirm modal; destructive) |
+| ~~`delete_chat_history`~~ | 10822 | **Used** since port 2.6 (confirm modal in shell) |
+| ~~`delete_chat`~~ | 10827 | **Used** since port 2.6 (confirm modal in shell) |
 | ~~`get_proxies` / `edit_proxy` / `remove_proxy`~~ | 14848 / 14836 / 14845 | **Used** since port 2.4 (Settings proxy page) |
 | `set_option` | 14307 | Future option-driven settings (`get_option` already used for the version gate) |
 | `get_message_thread` / `get_message_thread_history` | 10565 / 10816 | Thread view (Phase C) |

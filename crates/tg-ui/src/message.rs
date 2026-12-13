@@ -158,6 +158,14 @@ pub enum Message {
     CloseProfile,
     /// Dismiss the pinned-message bar for this session (no unpin).
     DismissPinnedBar,
+    /// Ask to confirm clearing a chat's history (modal box).
+    ConfirmClearHistory { chat: i64 },
+    /// Ask to confirm deleting a chat (modal box).
+    ConfirmDeleteChat { chat: i64 },
+    /// Confirm the pending destructive modal action.
+    ConfirmYes,
+    /// Cancel the pending destructive modal action.
+    ConfirmNo,
     /// Toggle the in-chat search panel.
     ToggleSearch,
     /// Scroll the feed to the newest message.

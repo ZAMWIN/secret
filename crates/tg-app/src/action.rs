@@ -88,6 +88,19 @@ pub enum UserAction {
         chat: ChatId,
         id: MsgId,
     },
+    /// Block or unblock the peer of a private/supergroup chat.
+    SetBlocked {
+        chat: ChatId,
+        blocked: bool,
+    },
+    /// Clear a chat's history (revoke for everyone where allowed).
+    ClearHistory {
+        chat: ChatId,
+    },
+    /// Delete a chat entirely.
+    DeleteChat {
+        chat: ChatId,
+    },
     /// Reload the registered proxy list into State.
     RefreshProxies,
     /// Enable or disable one registered proxy.

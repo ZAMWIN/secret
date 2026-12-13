@@ -962,6 +962,7 @@ impl TgClient for MockTg {
                 initials: c.initials,
                 color: c.color,
                 online: c.online,
+                blocked: false,
             })
             .unwrap_or_else(|| Profile {
                 chat_id,
@@ -972,6 +973,7 @@ impl TgClient for MockTg {
                 initials: "?".into(),
                 color: 0,
                 online: false,
+                blocked: false,
             }))
     }
 

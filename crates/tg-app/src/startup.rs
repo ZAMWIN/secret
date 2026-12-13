@@ -62,8 +62,16 @@ pub fn test_dc_from(value: Option<&str>) -> bool {
 /// TDLib data directory for a data dir. Test DCs get their own tree so a
 /// test session can never share (or lock) the production database.
 pub fn tdlib_dir(data_dir: &Path, use_test_dc: bool) -> PathBuf {
+    tdlib_leaf_dir(&data_dir.join("tg-rs"), use_test_dc)
+}
+
+/// TDLib directory under an already-resolved `tg-rs` data dir
+/// (e.g. `persist::data_dir()`), without appending `tg-rs` again.
+/// Passing a `tg-rs`-suffixed dir to [`tdlib_dir`] doubled the
+/// segment and measured nonexistent paths (About showed 0 B).
+pub fn tdlib_leaf_dir(tg_rs_data_dir: &Path, use_test_dc: bool) -> PathBuf {
     let leaf = if use_test_dc { "tdlib-test" } else { "tdlib" };
-    data_dir.join("tg-rs").join(leaf)
+    tg_rs_data_dir.join(leaf)
 }
 
 /// Whether a TDLib directory is the isolated test tree (last component).
@@ -302,6 +310,20 @@ mod tests {
         let mut info = startup(Mode::Real);
         info.has_session = false;
         assert!(banner(&info).contains("phone-code-2fa"));
+    }
+
+    #[test]
+    fn leaf_dir_matches_tdlib_dir_without_doubling_tg_rs() {
+        let raw = Path::new("data");
+        assert_eq!(
+            tdlib_leaf_dir(&raw.join("tg-rs"), true),
+            tdlib_dir(raw, true),
+            "persist::data_dir() already ends in tg-rs"
+        );
+        assert_eq!(
+            tdlib_leaf_dir(&raw.join("tg-rs"), false),
+            tdlib_dir(raw, false)
+        );
     }
 
     #[test]

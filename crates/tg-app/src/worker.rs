@@ -371,6 +371,46 @@ impl<C: TgClient> Worker<C> {
                     self.refresh_pinned(chat).await;
                 }
             }
+            UserAction::SetBlocked { chat, blocked } => {
+                if self.client.set_blocked(chat, blocked).await.is_ok() {
+                    // Refresh the dock data so Block/Unblock flips in place.
+                    if let Ok(profile) = self.client.profile(chat).await {
+                        self.apply(Delta::Profile(Some(profile)));
+                    }
+                }
+            }
+            UserAction::ClearHistory { chat } => {
+                if self.client.clear_history(chat).await.is_ok() {
+                    self.apply(Delta::Messages {
+                        chat_id: chat,
+                        messages: Vec::new(),
+                        prepend: false,
+                    });
+                    self.apply(Delta::PinnedMessage {
+                        chat_id: chat,
+                        message: None,
+                    });
+                }
+            }
+            UserAction::DeleteChat { chat } => {
+                if self.client.delete_chat(chat).await.is_ok() {
+                    self.apply(Delta::ChatRemoved(chat));
+                    if self.state.selected == Some(chat) {
+                        match self.state.chats.first().map(|first| first.id) {
+                            Some(first) => {
+                                self.select_chat_with_timing(first, None).await;
+                            }
+                            None => {
+                                self.apply(Delta::Selected(None));
+                                self.apply(Delta::PinnedMessage {
+                                    chat_id: chat,
+                                    message: None,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
             UserAction::RefreshProxies => {
                 self.refresh_proxies().await;
             }

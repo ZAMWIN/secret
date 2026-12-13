@@ -1,4 +1,4 @@
-﻿//! Real Telegram adapter implementing the app-level [`TgClient`] contract.
+//! Real Telegram adapter implementing the app-level [`TgClient`] contract.
 //!
 //! Every grammers interaction is confined to this module. It keeps the
 //! `AuthSession` (and therefore the SQLite session and sender-pool runner)
@@ -1101,6 +1101,7 @@ impl TgClient for RealTg {
                 info.presence,
                 tg_core::tg::profile::Presence::OnlineUntil(_)
             ),
+            blocked: false,
         })
     }
 

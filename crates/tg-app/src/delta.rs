@@ -50,6 +50,8 @@ pub struct Profile {
     pub initials: String,
     pub color: u32,
     pub online: bool,
+    /// Peer is on the main block list (private/supergroup chats).
+    pub blocked: bool,
 }
 
 /// Persisted user preferences.

@@ -177,6 +177,31 @@ pub trait TgClient: Send + Sync + 'static {
             "proxy management is not supported on this backend"
         )))
     }
+    /// Block/unblock the peer (default: unsupported).
+    fn set_blocked(
+        &self,
+        chat_id: ChatId,
+        blocked: bool,
+    ) -> impl Future<Output = anyhow::Result<()>> + Send {
+        let _ = (chat_id, blocked);
+        std::future::ready(Err(anyhow::anyhow!(
+            "blocking is not supported on this backend"
+        )))
+    }
+    /// Clear a chat's history (default: unsupported).
+    fn clear_history(&self, chat_id: ChatId) -> impl Future<Output = anyhow::Result<()>> + Send {
+        let _ = chat_id;
+        std::future::ready(Err(anyhow::anyhow!(
+            "clearing history is not supported on this backend"
+        )))
+    }
+    /// Delete a chat entirely (default: unsupported).
+    fn delete_chat(&self, chat_id: ChatId) -> impl Future<Output = anyhow::Result<()>> + Send {
+        let _ = chat_id;
+        std::future::ready(Err(anyhow::anyhow!(
+            "deleting chats is not supported on this backend"
+        )))
+    }
     fn history(
         &self,
         chat_id: ChatId,
