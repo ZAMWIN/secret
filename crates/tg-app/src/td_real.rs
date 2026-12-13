@@ -28,6 +28,16 @@ const DIALOG_LIMIT: i32 = 1_000;
 const DIALOG_FETCH_CONCURRENCY: usize = 8;
 /// Page size for search results.
 const SEARCH_LIMIT: i32 = 50;
+/// Per-request ceiling for `getChatHistory`: the generated API states
+/// the limit "can't be greater than 100" per call. Totals above that
+/// (worker paging asks for 500) are collected by the history loop in
+/// successive pages, never by violating the per-call bound.
+const HISTORY_PAGE_MAX: usize = 100;
+
+/// The limit sent on one `getChatHistory` page for a total of `limit`.
+fn history_page_limit(limit: usize) -> i32 {
+    i32::try_from(limit.min(HISTORY_PAGE_MAX)).unwrap_or(i32::MAX)
+}
 /// Custom folders are offset past the reserved ids 0 (All) and 1 (Archived).
 pub(crate) const FOLDER_OFFSET: i64 = 1_000;
 
@@ -664,7 +674,7 @@ impl TgClient for TdTg {
     }
 
     async fn pin_message(&self, chat_id: ChatId, id: MsgId) -> Result<()> {
-        td_core::call(tdlib_rs::functions::pin_chat_message(
+        td_core::call_mutating(tdlib_rs::functions::pin_chat_message(
             chat_id,
             id,
             false,
@@ -675,7 +685,7 @@ impl TgClient for TdTg {
     }
 
     async fn unpin_message(&self, chat_id: ChatId, id: MsgId) -> Result<()> {
-        td_core::call(tdlib_rs::functions::unpin_chat_message(
+        td_core::call_mutating(tdlib_rs::functions::unpin_chat_message(
             chat_id,
             id,
             self.client.id(),
@@ -690,7 +700,7 @@ impl TgClient for TdTg {
     }
 
     async fn add_proxy(&self, spec: crate::model::ProxySpec) -> Result<()> {
-        td_core::call(tdlib_rs::functions::add_proxy(
+        td_core::call_mutating(tdlib_rs::functions::add_proxy(
             proxy_spec_to_td(&spec),
             true,
             self.client.id(),
@@ -705,7 +715,7 @@ impl TgClient for TdTg {
         let Some(found) = added.proxies.iter().find(|proxy| proxy.id == id) else {
             return Err(anyhow::anyhow!("proxy no longer registered"));
         };
-        td_core::call(tdlib_rs::functions::edit_proxy(
+        td_core::call_mutating(tdlib_rs::functions::edit_proxy(
             id,
             found.proxy.clone(),
             enabled,
@@ -716,11 +726,11 @@ impl TgClient for TdTg {
     }
 
     async fn disable_proxies(&self) -> Result<()> {
-        td_core::call(tdlib_rs::functions::disable_proxy(self.client.id())).await
+        td_core::call_mutating(tdlib_rs::functions::disable_proxy(self.client.id())).await
     }
 
     async fn remove_proxy(&self, id: i32) -> Result<()> {
-        td_core::call(tdlib_rs::functions::remove_proxy(id, self.client.id())).await
+        td_core::call_mutating(tdlib_rs::functions::remove_proxy(id, self.client.id())).await
     }
 
     async fn set_blocked(&self, chat_id: ChatId, blocked: bool) -> Result<()> {
@@ -737,7 +747,7 @@ impl TgClient for TdTg {
             }
         };
         let list = blocked.then_some(tdlib_rs::enums::BlockList::Main);
-        td_core::call(tdlib_rs::functions::set_message_sender_block_list(
+        td_core::call_mutating(tdlib_rs::functions::set_message_sender_block_list(
             sender,
             list,
             self.client.id(),
@@ -746,7 +756,7 @@ impl TgClient for TdTg {
     }
 
     async fn clear_history(&self, chat_id: ChatId) -> Result<()> {
-        td_core::call(tdlib_rs::functions::delete_chat_history(
+        td_core::call_mutating(tdlib_rs::functions::delete_chat_history(
             chat_id,
             false,
             true,
@@ -756,11 +766,11 @@ impl TgClient for TdTg {
     }
 
     async fn delete_chat(&self, chat_id: ChatId) -> Result<()> {
-        td_core::call(tdlib_rs::functions::delete_chat(chat_id, self.client.id())).await
+        td_core::call_mutating(tdlib_rs::functions::delete_chat(chat_id, self.client.id())).await
     }
 
     async fn create_folder(&self, spec: crate::model::FolderSpec) -> Result<Folder> {
-        let tdlib_rs::enums::ChatFolderInfo::ChatFolderInfo(info) = td_core::call(
+        let tdlib_rs::enums::ChatFolderInfo::ChatFolderInfo(info) = td_core::call_mutating(
             tdlib_rs::functions::create_chat_folder(folder_spec_to_td(&spec), self.client.id()),
         )
         .await?;
@@ -769,7 +779,7 @@ impl TgClient for TdTg {
 
     async fn edit_folder(&self, server_id: i32, spec: crate::model::FolderSpec) -> Result<Folder> {
         let tdlib_rs::enums::ChatFolderInfo::ChatFolderInfo(info) =
-            td_core::call(tdlib_rs::functions::edit_chat_folder(
+            td_core::call_mutating(tdlib_rs::functions::edit_chat_folder(
                 server_id,
                 folder_spec_to_td(&spec),
                 self.client.id(),
@@ -779,7 +789,7 @@ impl TgClient for TdTg {
     }
 
     async fn delete_folder(&self, server_id: i32) -> Result<()> {
-        td_core::call(tdlib_rs::functions::delete_chat_folder(
+        td_core::call_mutating(tdlib_rs::functions::delete_chat_folder(
             server_id,
             Vec::new(),
             self.client.id(),
@@ -789,7 +799,7 @@ impl TgClient for TdTg {
 
     async fn reorder_folders(&self, server_ids: Vec<i32>) -> Result<()> {
         // Main list stays first (non-Premium position rule).
-        td_core::call(tdlib_rs::functions::reorder_chat_folders(
+        td_core::call_mutating(tdlib_rs::functions::reorder_chat_folders(
             server_ids,
             0,
             self.client.id(),
@@ -846,7 +856,7 @@ impl TgClient for TdTg {
         // collected or a page adds nothing new — this is what makes the
         // first open show a full page instead of only the last rows, so
         // reopening the chat is no longer needed to see history.
-        let limit_i32 = i32::try_from(limit).unwrap_or(i32::MAX);
+        let limit_i32 = history_page_limit(limit);
         let mut raw: Vec<TdMessage> = Vec::new();
         let mut seen: std::collections::HashSet<i64> = std::collections::HashSet::new();
         let mut from = if offset_id == i64::MAX { 0 } else { offset_id };
@@ -1310,7 +1320,7 @@ impl TgClient for TdTg {
                 caption: None,
             },
         );
-        let sent = td_core::call(tdlib_rs::functions::send_message(
+        let sent = td_core::call_mutating(tdlib_rs::functions::send_message(
             chat_id,
             None,
             None,
@@ -1324,7 +1334,7 @@ impl TgClient for TdTg {
     }
 
     async fn forward(&self, from: ChatId, ids: Vec<MsgId>, to: ChatId) -> Result<Vec<Message>> {
-        let response = td_core::call(tdlib_rs::functions::forward_messages(
+        let response = td_core::call_mutating(tdlib_rs::functions::forward_messages(
             to,
             None,
             from,
@@ -1430,7 +1440,7 @@ impl TgClient for TdTg {
         let tdlib_rs::enums::Chat::Chat(chat) =
             td_core::call(tdlib_rs::functions::get_chat(chat_id, self.client.id())).await?;
         let settings = muted_settings(&chat.notification_settings, muted);
-        td_core::call(tdlib_rs::functions::set_chat_notification_settings(
+        td_core::call_mutating(tdlib_rs::functions::set_chat_notification_settings(
             chat_id,
             settings,
             self.client.id(),
@@ -1441,7 +1451,7 @@ impl TgClient for TdTg {
 
     async fn optimize_storage(&self, limit: crate::persist::StorageLimit) -> Result<i64> {
         let plan = storage_plan(limit);
-        let stats = td_core::call(tdlib_rs::functions::optimize_storage(
+        let stats = td_core::call_mutating(tdlib_rs::functions::optimize_storage(
             plan.size_bytes,
             plan.ttl_days,
             plan.count,
@@ -2153,6 +2163,18 @@ mod tests {
     use super::{
         chat_kind, content_text, extend_unique, folder_icon_name, map_me_fields, preview_of,
     };
+
+    #[test]
+    fn history_page_limit_clamps_to_the_tdlib_maximum() {
+        // Generated getChatHistory docs: limit "can't be greater than
+        // 100". Worker paging passes totals of 500 (HISTORY_CAP) for
+        // jump/load; those totals must reach tdjson only as <=100 pages.
+        assert_eq!(super::history_page_limit(500), 100);
+        assert_eq!(super::history_page_limit(101), 100);
+        assert_eq!(super::history_page_limit(100), 100);
+        assert_eq!(super::history_page_limit(30), 30);
+        assert_eq!(super::history_page_limit(1), 1);
+    }
 
     #[test]
     fn folder_icon_names_map_to_generated_bases() {

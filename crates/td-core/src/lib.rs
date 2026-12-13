@@ -10,6 +10,7 @@ pub use session::TdSession;
 
 use std::path::PathBuf;
 use std::sync::OnceLock;
+use std::time::Duration;
 
 use tdlib_rs::enums::Update;
 use tokio::sync::broadcast;
@@ -147,14 +148,45 @@ fn valid_mtproto_secret(secret: &str) -> bool {
     hex.len() == 32 && hex.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
-/// Run one typed TDLib request on its own task.
+/// Upper bound for one TDLib request. Local database calls answer in
+/// milliseconds; network-backed ones (a cold chat's history) can take
+/// seconds on a slow link, but never minutes. The bound exists because
+/// the worker awaits `history` inline: without it, a single tdjson
+/// response that never arrives wedges the worker — and every live
+/// event queued behind it — forever (owner report 2026-12-13: clicking
+/// a chat froze the client). A timeout is a recoverable error the
+/// caller surfaces; the user can simply click again.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Run one typed **read** request on its own task, time-bounded.
 ///
 /// The generated tdlib-rs functions `unwrap()` their response
 /// deserialization; when the tdjson binary is ahead of the generated
 /// schema (e.g. a new `gift.background` field), that panics inside the
 /// calling task and would kill the worker. Isolating the call turns the
-/// panic into a plain `Err` the caller can skip or surface.
+/// panic into a plain `Err` the caller can skip or surface. Reads are
+/// also time-bounded (see [`REQUEST_TIMEOUT`]): on expiry the spawned
+/// task is detached, so its eventual tdjson response is still consumed
+/// by the observer instead of leaking a dispatch entry. A timed-out
+/// read is safe to retry — it changed nothing.
+///
+/// Mutating requests must NOT use this entry point: a send that
+/// actually reached the server but times out locally would surface as
+/// an error and invite a duplicate retry. Use [`call_mutating`] for
+/// those; their confirmation arrives via tdjson send succeeded/failed
+/// events.
 pub async fn call<F, T>(future: F) -> anyhow::Result<T>
+where
+    F: std::future::Future<Output = Result<T, tdlib_rs::types::Error>> + Send + 'static,
+    T: Send + 'static,
+{
+    call_with_timeout(future, REQUEST_TIMEOUT).await
+}
+
+/// Run one typed **mutating** request on its own task, without a
+/// timeout. Panic containment is identical to [`call`]; only the
+/// clock is missing (see there for why mutations must not time out).
+pub async fn call_mutating<F, T>(future: F) -> anyhow::Result<T>
 where
     F: std::future::Future<Output = Result<T, tdlib_rs::types::Error>> + Send + 'static,
     T: Send + 'static,
@@ -166,6 +198,26 @@ where
             // No payload: a panic message could embed a tdjson response.
             tracing::warn!("TDLib request task failed");
             Err(anyhow::anyhow!("TDLib request task failed"))
+        }
+    }
+}
+
+async fn call_with_timeout<F, T>(future: F, timeout: Duration) -> anyhow::Result<T>
+where
+    F: std::future::Future<Output = Result<T, tdlib_rs::types::Error>> + Send + 'static,
+    T: Send + 'static,
+{
+    match tokio::time::timeout(timeout, tokio::spawn(future)).await {
+        Ok(Ok(Ok(value))) => Ok(value),
+        Ok(Ok(Err(error))) => Err(td_error(error)),
+        Ok(Err(_join_error)) => {
+            // No payload: a panic message could embed a tdjson response.
+            tracing::warn!("TDLib request task failed");
+            Err(anyhow::anyhow!("TDLib request task failed"))
+        }
+        Err(_elapsed) => {
+            tracing::warn!("TDLib request timed out");
+            Err(anyhow::anyhow!("TDLib request timed out"))
         }
     }
 }
@@ -401,6 +453,46 @@ mod tests {
             "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"
         ));
         assert!(!super::valid_mtproto_secret(""));
+    }
+
+    #[tokio::test]
+    async fn a_request_that_never_answers_times_out_instead_of_hanging_forever() {
+        // Owner report 2026-12-13: clicking a chat froze the client. The
+        // worker awaits history/pinned/media/avatars inline, so one
+        // tdjson response that never arrives (lost @extra dispatch, a
+        // chat still loading) wedged the whole worker — and with it every
+        // live event queued behind it. A timeout turns that into a plain
+        // error the caller can surface and retry.
+        let result: anyhow::Result<i32> = super::call_with_timeout(
+            std::future::pending::<Result<i32, tdlib_rs::types::Error>>(),
+            Duration::from_millis(50),
+        )
+        .await;
+        let error = result.expect_err("a pending request must time out");
+        assert!(format!("{error}").contains("timed out"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn call_timeouts_deliver_values_and_panics_as_errors() {
+        let value: anyhow::Result<i32> =
+            super::call_with_timeout(async { Ok(7) }, Duration::from_secs(5)).await;
+        assert_eq!(value.expect("completed request delivers"), 7);
+
+        let panicked: anyhow::Result<i32> =
+            super::call_with_timeout(async { panic!("boom") }, Duration::from_secs(5)).await;
+        assert!(panicked.is_err(), "a panic stays a plain error");
+    }
+
+    #[tokio::test]
+    async fn mutating_calls_deliver_values_and_panics_without_a_clock() {
+        // Mutations share the panic containment but must never be cut
+        // off by a timer: a server-side-successful send would look
+        // like a failure and invite a duplicate retry.
+        let value: anyhow::Result<i32> = super::call_mutating(async { Ok(9) }).await;
+        assert_eq!(value.expect("completed mutation delivers"), 9);
+
+        let panicked: anyhow::Result<i32> = super::call_mutating(async { panic!("boom") }).await;
+        assert!(panicked.is_err(), "a panic stays a plain error");
     }
 
     #[test]
