@@ -224,3 +224,66 @@ Downstream gates (root):
 
 Manual-pending: live `td_execute` against a real tdjson (owner);
 client adoption is a proposal in the handoff.
+
+## 2026-12-14 +04:00 — L5 handoff
+
+Slices (all local commits on top of the pre-pass HEAD `d9bef0e`):
+
+- `68e87ad` docs(lib): L0 inventory, docs tree, vitlav base port.
+- `cc0e28d` feat(lib): L1 vendored generator, Update catch-all,
+  builtin field defaults.
+- `5136bcf` feat(lib): L2 fallible generator, recursion, build guard.
+- `a7d8aa2` feat(lib): L3 deterministic regen pin + version metadata.
+- `d372ee0` feat(lib): L4 additive `td_execute`.
+
+Final gate state (per-slice runs above; code unchanged since L4):
+
+- Library: test 0, clippy (client feature set) 0, fmt vendor/root 0.
+- Downstream: `cargo test --all` 0, doc-links 0, mock smoke 0;
+  clippy red only in baseline `tg-core` (126 lines, zero on the td
+  surface) — pre-existing, from the client's uncommitted workspace
+  lint config + newer toolchain, not from this pass.
+- Invariants re-verified at handoff: `TDLIB_VERSION = "1.8.61"` in
+  both build paths; `tdjson.sha256` untouched
+  (`20f22651...e9de1  tdlib-1.8.61-windows-x86_64.zip`); generated
+  output 0 unwrap sites / pin green; compile-pin green.
+
+### OWNER DECISIONs (undecided, recorded not resolved)
+
+- tdjson 1.8.71 upgrade slice (proposal below).
+- Static single-exe for PACK-1: wiring ported, artifacts owner work.
+- Public fork / publishing: out of scope by instruction.
+- Dependency policy: zip 9 (below) needs a root-lock slice.
+
+### Proposals to the client (exact texts; client applies its own edits)
+
+1. Commit the regenerated root `Cargo.lock` (path-dep/version
+   metadata delta from L1/L3; currently unstaged in the tree).
+2. zip 9 slice (vitlav `6b06864`): `zip = "9"` in
+   `vendor/tdlib-rs/Cargo.toml` (dependencies + build-dependencies)
+   and `let name = file.name().unwrap().into_owned();` replacing the
+   `file.name()` uses in both download extractors; commit lock.
+3. `crates/td-core/Cargo.toml` build-dependency may add the
+   `build-script` feature (L0) so td-core's build script links no
+   tdjson; cookbook row: "`build-script` feature keeps the build
+   module only".
+4. `td_live.rs`: consider logging/counting `Update::Unknown(_)`
+   (currently discarded by the wildcard arm) at debug level.
+5. `td_execute`: `tdlib_rs::execute(client_id, json)` available for
+   local synchronous queries (e.g. `getTextEntities`) without the
+   async observer; cookbook row to add when adopted.
+6. PORTING.md row: "vendored tdlib-rs generator patches (vitlav
+   878169c recursion; local fallible codegen + Update catch-all) —
+   see vendor/README.md and docs/lib/DESIGN.md".
+7. 1.8.71 upgrade slice (owner): pin
+   `72b8ff565a39fc6d831d62f82528189ba6cf3b27caf71353ef6c5a14e154d714`
+   (windows-x86_64) for `tdlib-1.8.71-windows-x86_64.zip`, bump
+   `TDLIB_VERSION` + `PINNED_TDLIB_VERSION` + `tl/generated.sha256`,
+   regeneration uses the vendored `tl/api_1.8.71.tl`. Verified by
+   grep 2026-12-14: **no `updateMessageViews` in `api_1.8.71.tl`**
+   (nearest: `updateChatViewAsTopics`,
+   `updateMessageLiveLocationViewed`) — live view counts still ride
+   `updateMessageInteractionInfo` after the upgrade.
+
+Manual-pending (owner live checks): real-tdjson smoke of unknown
+update handling, `td_execute` local query, static-link attempt.
