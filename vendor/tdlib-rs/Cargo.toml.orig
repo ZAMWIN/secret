@@ -50,8 +50,9 @@ zip = { version = "8", optional = true }
 dirs = "6"
 
 [build-dependencies]
-tdlib-rs-gen = { workspace = true }
-tdlib-rs-parser = { workspace = true }
+# Vendored in-tree (lib-session-1): see Cargo.toml.
+tdlib-rs-gen = { version = "1.4.0", path = "tdlib-rs-gen" }
+tdlib-rs-parser = { version = "1.4.0", path = "tdlib-rs-parser" }
 system-deps = { version = "7", optional = true }
 pkg-config = { version = "0.3", optional = true }
 ureq = { version = "3", optional = true }

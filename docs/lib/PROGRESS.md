@@ -71,3 +71,51 @@ Downstream gates (root):
 Manual-pending: static-link wiring needs owner-built static tdjson
 artifacts to verify live. Blockers: zip 9 deferred (root lock is
 read-only here; exact patch in DESIGN.md).
+
+## 2026-12-13 +04:00 — L1 drift-tolerant deserialization
+
+Generator vendored in-tree (`tdlib-rs-gen`/`tdlib-rs-parser` as path
+build-deps, `vendor/tdlib-rs/tdlib-rs-gen|tdlib-rs-parser`, MIT/Apache
+texts added). Generator changes:
+
+- `enums.rs`: `Update` gains `Unknown(serde_json::Value)` via a
+  private `UpdateKnown` mirror + manual serde impls (known variants
+  unchanged, unknown/mismatched payloads preserved raw and
+  round-trip). Other enums unchanged (breaking-change argument in
+  COMPATIBILITY.md). Serialize goes through a `to_known()` helper so
+  the huge match frame is released before nested serialization.
+- `types.rs`: builtin-typed and optional fields get
+  `#[serde(default)]` (missing → zero value); enum/struct-typed
+  fields stay required.
+
+Tests (vendor `src/lib.rs`): unknown update preserved + round-trips;
+known update parses/serializes; missing builtin field defaults;
+extra field ignored; mistyped field errors without panic.
+
+Stack note: the 150-variant serde impls overflow the default thread
+stack at opt-level 0 (reproduced); at the client's dev opt-level=1
+they pass. Vendor manifest now mirrors `[profile.dev] opt-level = 1`
+(standalone builds only; downstream uses the root profile). Library
+compile at opt-level=1 took ~12 min standalone — recorded as the
+known cost of the mirror enum; not in this pass to optimize.
+
+Library gates (vendor dir):
+
+- `cargo test --features download-tdlib` → exit 0 (15 lib tests).
+- `cargo clippy --all-targets --features download-tdlib,bots-only-api
+  -- -D warnings` → exit 0 (1 lint in the new test fixed; no allows).
+- `cargo fmt --all -- --check` vendor → 0; root → 0.
+
+Downstream gates (root):
+
+- `cargo test --all` → exit 0 (includes the td-core gift regression).
+- `tools/check-doc-links.ps1` → exit 0.
+- `cargo run -- --mock --smoke` → exit 0.
+- `cargo clippy -p td-core -p tg-app --all-targets -- -D warnings` →
+  exit 101, same baseline tg-core errors as L0 (126 error lines);
+  **zero lint locations in td-core/tg-app/vendor**.
+
+Manual-pending: live unknown-update behaviour against a real tdjson
+binary (owner). Note: `Update::Unknown` reaches the client's
+existing wildcard arm and is discarded there — adoption (logging /
+counting) is a client proposal in the handoff.

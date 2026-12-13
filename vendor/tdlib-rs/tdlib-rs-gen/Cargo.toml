@@ -1,0 +1,34 @@
+# Vendored copy of crates.io tdlib-rs-gen 1.4.0 (lib-session-1).
+# Local changes: path dependency on the vendored parser and a
+# standalone [workspace] table. Generator patches land in L1/L2;
+# see ../../docs/lib/DESIGN.md (relative to repo root: docs/lib).
+[package]
+edition = "2024"
+name = "tdlib-rs-gen"
+version = "1.4.0"
+authors = [
+    "Federico Bruzzone <federico.bruzzone.i@gmail.com>",
+    "Andrea Longoni",
+]
+build = false
+description = "Rust code generator from TDLib's API definitions."
+homepage = "https://github.com/FedericoBruzzone/tdlib-rs"
+documentation = "https://docs.rs/tdlib-rs-gen"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/FedericoBruzzone/tdlib-rs"
+keywords = [
+    "tdlib",
+    "telegram",
+    "codegen",
+    "api",
+    "tdlib-rs",
+]
+resolver = "2"
+
+[lib]
+name = "tdlib_rs_gen"
+path = "src/lib.rs"
+
+[dependencies.tdlib-rs-parser]
+version = "1.4.0"
+path = "../tdlib-rs-parser"

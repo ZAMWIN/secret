@@ -302,6 +302,73 @@ mod tests {
     }
 
     #[test]
+    fn unknown_update_type_is_preserved_and_round_trips() {
+        // L1 drift tolerance: a future tdjson `@type` must not fail
+        // the update stream; it is kept verbatim and serializes back.
+        let raw = r#"{"@type":"updateBrandNewThing","x":1,"nested":{"y":[true,null]}}"#;
+        let update: crate::enums::Update =
+            serde_json::from_str(raw).expect("unknown update parses as Unknown");
+        let crate::enums::Update::Unknown(value) = update else {
+            panic!("expected Unknown, got {update:?}");
+        };
+        assert_eq!(
+            value,
+            serde_json::json!({"@type":"updateBrandNewThing","x":1,"nested":{"y":[true,null]}})
+        );
+        let back = serde_json::to_value(crate::enums::Update::Unknown(value))
+            .expect("unknown update serializes");
+        assert_eq!(
+            back,
+            serde_json::json!({"@type":"updateBrandNewThing","x":1,"nested":{"y":[true,null]}})
+        );
+    }
+
+    #[test]
+    fn known_update_still_parses_as_its_variant() {
+        let update: crate::enums::Update = serde_json::from_str(
+            r#"{"@type":"updateConnectionState","state":{"@type":"connectionStateReady"}}"#,
+        )
+        .expect("known update parses");
+        assert!(matches!(
+            update,
+            crate::enums::Update::ConnectionState(ref u)
+                if matches!(u.state, crate::enums::ConnectionState::Ready)
+        ));
+        // Serialize round-trip for a known variant goes through the tag.
+        let back = serde_json::to_string(&update).expect("known update serializes");
+        assert!(back.contains("updateConnectionState"), "{back}");
+        assert!(back.contains("connectionStateReady"), "{back}");
+    }
+
+    #[test]
+    fn missing_builtin_field_defaults_instead_of_failing() {
+        // L1: omitting a builtin (int53) field yields the zero value.
+        let without_star_count = GIFT_NO_BACKGROUND.replace(r#""star_count":25,"#, "");
+        let gift: crate::types::Gift =
+            serde_json::from_str(&without_star_count).expect("missing builtin field defaults");
+        assert_eq!(gift.star_count, 0);
+    }
+
+    #[test]
+    fn extra_unknown_fields_are_ignored() {
+        let with_extra = GIFT_NO_BACKGROUND.replace(
+            r#""first_send_date":0,"last_send_date":0}"#,
+            r#""first_send_date":0,"last_send_date":0,"brand_new_field":{"@type":"somethingNew"}}"#,
+        );
+        let gift: crate::types::Gift =
+            serde_json::from_str(&with_extra).expect("extra field ignored");
+        assert_eq!(gift.id, 1);
+    }
+
+    #[test]
+    fn mistyped_field_is_an_err_not_a_panic() {
+        // L1: type incompatibility surfaces as Err (never panic).
+        let mistyped = GIFT_NO_BACKGROUND.replace(r#""star_count":25"#, r#""star_count":"lots""#);
+        let result: Result<crate::types::Gift, _> = serde_json::from_str(&mistyped);
+        assert!(result.is_err(), "mistyped builtin field must error");
+    }
+
+    #[test]
     fn gift_with_background_parses_as_some() {
         let with_background = GIFT_NO_BACKGROUND.replace(
             r#""first_send_date":0,"last_send_date":0}"#,

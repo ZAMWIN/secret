@@ -1,0 +1,28 @@
+# Vendored copy of crates.io tdlib-rs-parser 1.4.0 (lib-session-1).
+# Local change: standalone [workspace] so it can build as a path
+# build-dependency inside vendor/tdlib-rs. See ../README.md.
+[package]
+edition = "2024"
+name = "tdlib-rs-parser"
+version = "1.4.0"
+authors = [
+    "Federico Bruzzone <federico.bruzzone.i@gmail.com>",
+    "Andrea Longoni",
+]
+description = "A parser for TDLib's Type Language definitions."
+homepage = "https://github.com/FedericoBruzzone/tdlib-rs"
+documentation = "https://docs.rs/tdlib-rs-parser"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/FedericoBruzzone/tdlib-rs"
+keywords = [
+    "tdlib",
+    "telegram",
+    "parser",
+    "api",
+    "tdlib-rs",
+]
+resolver = "2"
+
+[lib]
+name = "tdlib_rs_parser"
+path = "src/lib.rs"

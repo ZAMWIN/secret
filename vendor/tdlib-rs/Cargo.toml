@@ -130,11 +130,15 @@ optional = true
 version = "0.3"
 optional = true
 
+# Vendored generator crates (lib-session-1, L1/L2): path build-deps
+# inside this tree instead of the registry copies.
 [build-dependencies.tdlib-rs-gen]
 version = "1.4.0"
+path = "tdlib-rs-gen"
 
 [build-dependencies.tdlib-rs-parser]
 version = "1.4.0"
+path = "tdlib-rs-parser"
 
 [build-dependencies.ureq]
 version = "3"
@@ -147,4 +151,11 @@ optional = true
 # Local patch (lib-session-1): standalone workspace root so the vendored
 # crate can be tested/linted from its own directory (it is not a member
 # of the tg-rs workspace; the client loads it via [patch.crates-io]).
+# The vendored generator crates are members (path build-deps).
 [workspace]
+members = [".", "tdlib-rs-gen", "tdlib-rs-parser"]
+
+# Mirror the tg-rs dev profile: the generated 150-variant enum serde
+# impls overflow the default thread stack at opt-level 0.
+[profile.dev]
+opt-level = 1
