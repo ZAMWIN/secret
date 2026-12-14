@@ -19,7 +19,7 @@ real tdjson binary is Manual-pending until the owner runs it.
 | Vendored generator (parser+gen as path build-deps), fallible functions, bare-type recursion | Auto | L2 |
 | Deterministic regen + generated hash pin; version `1.4.0+td1.8.61.tg.1` | Auto | L3 |
 | Additive `td_execute` / `execute` | Auto | L4; live local queries Manual-pending (need a real tdjson) |
-| zip 9 bump (`6b06864`) | OWNER DECISION | Needs root `Cargo.lock` — client slice, proposed |
+| zip 9 bump (`6b06864`) | Auto | Owner-approved 2026-12-14, applied in both extracts/manifests; root `Cargo.lock` committed separately |
 | tdjson 1.8.71 upgrade | OWNER DECISION | L5 proposal with sha256; not in this pass |
 | Static single-exe (PACK-1) | OWNER DECISION | Prereq wiring ported; artifacts are owner work |
 | Public fork / publishing | OWNER DECISION | Explicitly out of scope |

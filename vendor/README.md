@@ -60,8 +60,11 @@ vitlav contributions carry the same terms).
 10. Static linking wiring (vitlav `70f7810`+`36681b6`+`96234cc`+
     `c9a7433`): `src/external_libs.rs` (OpenSSL/zlib modes, C++
     stdlib detection, `libzs.lib`) + `Mswsock` on Windows.
-    Deferred: zip 9 (`6b06864`) — needs a root `Cargo.lock` update,
-    proposed as a client slice (see `docs/lib/DESIGN.md`).
+    zip 9 (`6b06864`, owner-approved 2026-12-14): `zip = "9"` in both
+    manifest dependency sections; both extractors handle zip 9's
+    `ZipFile::name() -> Result` with a named error. Closes the zip
+    8.6 advisory reachable through our active `download-tdlib`;
+    root `Cargo.lock` is committed separately.
 11. Deterministic regen pin (lib-session-1 L3): `tl/generated.sha256`
     pins the SHA-256 of the generated API for `tl/api_1.8.61.tl`
     (bots-only-api off); `build.rs` fails the build on drift, and a

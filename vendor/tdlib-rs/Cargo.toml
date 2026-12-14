@@ -115,7 +115,7 @@ version = "3"
 optional = true
 
 [dependencies.zip]
-version = "8"
+version = "9"
 optional = true
 
 [dev-dependencies.tokio]
@@ -150,7 +150,7 @@ version = "3"
 optional = true
 
 [build-dependencies.zip]
-version = "8"
+version = "9"
 optional = true
 
 # Local patch (lib-session-1): standalone workspace root so the vendored

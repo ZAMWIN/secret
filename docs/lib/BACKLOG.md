@@ -13,9 +13,12 @@ session the order is owner-ordered; do not reshuffle silently.
 4. L3 deterministic regen + generated hash pin + version metadata.
 5. L4 additive `td_execute`.
 6. L5 handoff report + proposals.
-7. Deferred by boundary: zip 9 (`6b06864`) — needs a root `Cargo.lock`
-   update, which is read-only in this pass. Exact patch recorded in
-   DESIGN; proposed to the client as its own slice.
-8. OWNER DECISION (later slice): tdjson 1.8.71 upgrade with sha256
+7. ~~Deferred by boundary: zip 9 (`6b06864`)~~ — owner-approved
+   2026-12-14 and applied in the follow-up; root `Cargo.lock`
+   committed separately as `chore: lockfile after vendor hardening`.
+8. Optional (owner 2026-12-14, no longer a pending decision): tdjson
+   1.8.71 upgrade with sha256
    `72b8ff565a39fc6d831d62f82528189ba6cf3b27caf71353ef6c5a14e154d714`
-   (windows-x86_64) and `updateMessageViews` check in `api_1.8.71.tl`.
+   (windows-x86_64); upgrade only for a concrete API/fix need.
+   `api_1.8.71.tl` lacks `updateMessageViews` and a live-pin variant
+   (verified), so the current workarounds stay.

@@ -28,13 +28,18 @@ guard kept), runtime hardening in `src/lib.rs`/`src/observer.rs`,
 (`src/build.rs`, used by `crates/td-core/build.rs`) gains the same
 SHA-256/cache treatment in L0 — it previously downloaded unpinned.
 
-Deferred: `6b06864` (zip 9). It changes `zip` in the manifest, which
-forces a root `Cargo.lock` update — read-only in this pass. Patch text:
-`zip = "9"` in `[dependencies]` and `[build-dependencies]`, and
-`let name = file.name().unwrap().into_owned();` replacing the three
-`file.name()` uses in each download extractor. Proposed to the client
-as an owner slice (also closes the zip 8.6 advisory on the pinned,
-hash-verified download path).
+zip 9 (`6b06864`): **owner-approved 2026-12-14** and applied in the
+follow-up (manifest `zip = "9"` in both sections; zip 9's
+`ZipFile::name() -> Result` handled in both extractors). Rationale:
+zip 8.6's known vulnerabilities are reachable via `download-tdlib`,
+which is active here; build-dependency risk is low. The original
+patch text used `file.name().unwrap().into_owned()`; we prefer a
+named error (`panic!("tdjson archive entry {i} has no readable name")`)
+over an unwrap. Root `Cargo.lock` is committed separately as
+`chore: lockfile after vendor hardening`.
+
+Current-state single source is `docs/TDLIB_RS_VENDOR.md`; this file
+records the decisions/provenance behind it.
 
 ## D-L0 Gift
 

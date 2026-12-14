@@ -497,9 +497,14 @@ fn download_tdlib() {
 
     for i in 0..archive.len() {
         let mut file = archive.by_index(i).unwrap();
-        let outpath = Path::new(&out_dir).join(file.name());
+        // zip 9: ZipFile::name returns a Result (vitlav 6b06864).
+        let name = match file.name() {
+            Ok(name) => name.into_owned(),
+            Err(error) => panic!("tdjson archive entry {i} has no readable name: {error}"),
+        };
+        let outpath = Path::new(&out_dir).join(&name);
 
-        if (*file.name()).ends_with('/') {
+        if name.ends_with('/') {
             std::fs::create_dir_all(&outpath).unwrap();
         } else {
             if let Some(p) = outpath.parent()

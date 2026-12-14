@@ -295,3 +295,51 @@ current library state documented at `docs/TDLIB_RS_VENDOR.md`
 (main tree) and this pass recorded in the main `docs/PROGRESS.md`
 as a separate improvement entry. Code scope unchanged (no client
 code touched by this promotion).
+
+## 2026-12-14 (late) +04:00 — owner follow-up: zip 9, lockfile, single source
+
+Owner decisions applied:
+
+- **zip 9 approved** (`6b06864`): `zip = "9"` in both manifest
+  dependency sections; both extractors now read zip 9's
+  `ZipFile::name()` as a `Result` and panic with the entry index on
+  an unreadable name instead of `unwrap()`. Reopened from deferred:
+  zip 8.6 advisories are reachable through our active
+  `download-tdlib`; build-dependency risk is low.
+- **Root `Cargo.lock`**: to be committed alone as
+  `chore: lockfile after vendor hardening`, not swept into a client
+  slice (2026-12-02 lesson).
+- **Release zip**: rebuild via `tools/package-release.ps1` **before**
+  live smoke — the 2026-12-12 zip predates the vendor hardening.
+- **Single source**: `docs/TDLIB_RS_VENDOR.md` = current state;
+  `docs/TDLIB_RS_REVIEW.md` bannered historical/superseded;
+  cross-links added in `docs/tdlib-cookbook.md`, `PORTING.md`,
+  `NOTICE`, `docs/ARCHITECTURE.md`; `docs/lib/DESIGN.md` and this
+  journal keep provenance/gates.
+- **Standing rule**: both AGENTS.md now state the library agent may
+  append one main-PROGRESS entry and edit `docs/TDLIB_RS_VENDOR.md`
+  (plus the named one-off cross-links); `crates/` stays read-only.
+- **1.8.71 optional**: upgrade only for a concrete API/fix need;
+  `api_1.8.71.tl` verified to lack `updateMessageViews` and a live
+  pin variant, so the existing workarounds stay. Static single-exe
+  is a separate owner-gated packaging slice with clean-dir smoke.
+
+Gates after the zip 9 change:
+
+- Library (vendor dir): `cargo test --features download-tdlib` → 0;
+  `cargo clippy --all-targets --features download-tdlib,bots-only-api
+  -- -D warnings` → 0; `cargo fmt --all -- --check` → 0.
+- Downstream: `cargo test --all` → 0;
+  `cargo clippy --all-targets --all-features -- -D warnings` → 0
+  (owner-landed client fixes since L5 cleared the old baseline);
+  `cargo run -- --mock --smoke` → 0; `cargo fmt --all -- --check`
+  → 0; `tools/check-doc-links.ps1` → 0.
+  Scoped `cargo clippy -p td-core -p tg-app --all-targets
+  -- -D warnings` → 101 from one unused `SemaphorePermit` in
+  `crates/tg-app/src/mock.rs` (owner's newer test code, outside this
+  pass; the required all-features root gate is green).
+- Root `Cargo.lock` now resolves `zip 9.9.0`; committed separately as
+  `chore: lockfile after vendor hardening`.
+
+Manual-pending: rebuild `dist/` via `tools/package-release.ps1`
+before live smoke (old zip predates hardening); live checks unchanged.
