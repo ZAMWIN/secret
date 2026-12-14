@@ -1,7 +1,5 @@
 # AGENTS.md — library pass rules (vendor/tdlib-rs + docs/lib)
 
-> Owner decision (2026-12-14 +04:00): former gate markers are kept in HTML comments only; public development proceeds. The earlier no-publishing scope is superseded for future work; other invariants are unchanged. Live checks are not claimed as passed - PASS entries stay in the evidence journal.
-
 
 ## Ownership
 

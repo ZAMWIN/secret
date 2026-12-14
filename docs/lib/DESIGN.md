@@ -1,7 +1,5 @@
 # DESIGN — decisions, provenance, deferred items
 
-> Owner decision (2026-12-14 +04:00): former gate markers are kept in HTML comments only; public development proceeds. Live checks are not claimed as passed - PASS entries stay in the evidence journal.
-
 
 Session `lib-session-1`, 2026-12-13 +04:00. Base content: vitlav/tdlib-rs
 (private, MIT/Apache-2.0 — same dual licence as upstream tdlib-rs).

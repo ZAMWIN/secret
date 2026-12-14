@@ -1,7 +1,5 @@
 # Feature matrix — phase A + fix-pass (Iced)
 
-> Owner decision (2026-12-14 +04:00): former gate markers are kept in HTML comments only; public development proceeds. Live checks are not claimed as passed - PASS entries stay in the evidence journal.
-
 
 **Auto** means the named behavior has offline coverage (`cargo test --all`).
 The owner verifies account behaviour against Telegram and the original client.\r\n<!-- **Manual-pending** --> Visual beauty is never auto-graded; the fix-pass closed

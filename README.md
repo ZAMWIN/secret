@@ -1,7 +1,5 @@
 # tg-rs
 
-> Owner decision (2026-12-14 +04:00): former gate markers are kept in HTML comments only; public development proceeds. Live checks are not claimed as passed - PASS entries stay in the evidence journal.
-
 Independent native Telegram client for Windows: Rust/Iced UI and app state,
 protocol in TDLib (C++) via the vendored `tdlib-rs`. Not a fork of Telegram
 Desktop; the interface converges toward its familiar behavior. Keyboard-first.
@@ -9,7 +7,7 @@ Desktop; the interface converges toward its familiar behavior. Keyboard-first.
 ## Status
 
 - **Public development:** the repository is open for public development as of
-  2026-12-14 (owner decision). Release gates and their evidence live in
+  2026-12-14. Release gates and their evidence live in
   [MVP.md](docs/MVP.md) and [PROGRESS.md](docs/PROGRESS.md); live results are
   recorded there and are not claimed in this README.
 - **TDLib is the default backend** (ADR 0009/0010). grammers is a **frozen
@@ -149,13 +147,11 @@ GPLv3 + OpenSSL-exception terms as cited in PORTING/NOTICE). See [LICENSE](LICEN
 
 # tg-rs — русская версия
 
-> Решение владельца (2026-12-14 +04:00): прежние маркеры гейтов оставлены только в HTML-комментариях; разработка продолжается в публичном репозитории. Живые проверки не объявлены пройденными — результаты PASS фиксируются в журнале доказательств.
-
 Независимый нативный клиент Telegram для Windows: Rust/Iced для интерфейса и состояния приложения, протокол на TDLib (C++) через вендорированный `tdlib-rs`. Это не форк Telegram Desktop; интерфейс сходится к его привычному поведению. Управление с клавиатуры.
 
 ## Статус
 
-- **Публичная разработка:** репозиторий открыт для публичной разработки с 2026-12-14 (решение владельца). Гейты релиза и их доказательства — в [MVP.md](docs/MVP.md) и [PROGRESS.md](docs/PROGRESS.md); результаты живых проверок записываются там и не утверждаются в этом README.
+- **Публичная разработка:** репозиторий открыт для публичной разработки с 2026-12-14. Гейты релиза и их доказательства — в [MVP.md](docs/MVP.md) и [PROGRESS.md](docs/PROGRESS.md); результаты живых проверок записываются там и не утверждаются в этом README.
 - **TDLib — backend по умолчанию** (ADR 0009/0010). grammers — **замороженный запасной путь** (`TG_BACKEND=grammers`, новые функции не добавляются); он упраздняется только после прохождения live-smoke гейта ADR 0010.
 - **tiny-skia — рендерер по умолчанию** (ADR 0011); wgpu включается опционально (`ICED_BACKEND=wgpu` или настройка в Settings; на Windows без явной настройки закреплён DX12).
 - **Порт дизайна (2026-12-13):** интерфейс портируется модуль за модулем из Telegram Desktop (палитра, метрики, ассеты — см. [DESIGN.md](docs/DESIGN.md)): многостраничные Settings с прокси и папками, панель закреплённого сообщения, блокировка/разблокировка, светлая тема day-blue (Settings → Theme) и иконка в системном трее Windows с уведомлениями в реальном режиме.

@@ -1,7 +1,5 @@
 # STATUS-1 — audit status, vendored patch, safety checks (2026-12-11)
 
-> Owner decision (2026-12-14 +04:00): former gate markers are kept in HTML comments only; public development proceeds. Live checks are not claimed as passed - PASS entries stay in the evidence journal.
-
 
 Evidence-only pass. No code was changed for this document. Claims are
 marked **Unverified** where this pass did not re-check them. Paths and

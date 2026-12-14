@@ -1,7 +1,5 @@
 # Release gates
 
-> Owner decision (2026-12-14 +04:00): former gate markers are kept in HTML comments only; public development proceeds. Live checks are not claimed as passed - PASS entries stay in the evidence journal.
-
 
 This file is the single source of truth for what counts as ready. It defines
 named releases and the gates each release must pass. Scope and slice history

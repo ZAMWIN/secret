@@ -1,7 +1,5 @@
 # ROADMAP — tdlib-rs hardening pass (base: vitlav v1.5.0 content)
 
-> Owner decision (2026-12-14 +04:00): former gate markers are kept in HTML comments only; public development proceeds. Live checks are not claimed as passed - PASS entries stay in the evidence journal.
-
 
 Base: vendored tdlib-rs 1.4.0 tree, pinned tdjson 1.8.61, SHA-256 pin
 and runtime gate preserved. Vitlav patches are ported **by content**
