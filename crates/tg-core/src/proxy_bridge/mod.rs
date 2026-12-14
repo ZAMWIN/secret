@@ -1,7 +1,7 @@
 //! Local SOCKS5-to-MTProto bridge.
 //!
-//! grammers-client speaks plain MTProto through a SOCKS5 proxy, while tools
-//! like tg-ws-proxy expose an MTProto (obfuscated2 / FakeTLS) listener with a
+//! grammers-client speaks plain `MTProto` through a SOCKS5 proxy, while tools
+//! like tg-ws-proxy expose an `MTProto` (obfuscated2 / `FakeTLS`) listener with a
 //! `dd` secret. This module accepts SOCKS5 CONNECT on 127.0.0.1:1081, performs
 //! the obfuscated2 handshake against the local proxy, and pipes ciphertext in
 //! both directions. It is started automatically as a background tokio task.
@@ -25,10 +25,13 @@ pub use config::{from_env, Config};
 
 /// Default SOCKS5 listener consumed by `TG_PROXY_URL`.
 pub const DEFAULT_SOCKS_LISTEN: &str = "127.0.0.1:1081";
-/// Default address of the already-running MTProto proxy (tg-ws-proxy).
+/// Default address of the already-running `MTProto` proxy (tg-ws-proxy).
 pub const DEFAULT_UPSTREAM: &str = "127.0.0.1:1443";
 
 /// Bind the SOCKS5 listener and serve connections in the background.
+///
+/// # Errors
+/// Fails if the local bridge cannot bind its listener.
 pub async fn spawn(config: Config) -> Result<JoinHandle<()>> {
     let listener = TcpListener::bind(config.listen)
         .await

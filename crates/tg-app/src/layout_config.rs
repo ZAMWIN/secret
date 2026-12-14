@@ -51,6 +51,7 @@ impl Default for LayoutConfig {
 
 impl LayoutConfig {
     /// Read a config file, falling back to the tdesktop preset on any error.
+    #[must_use]
     pub fn load(path: &Path) -> Self {
         std::fs::read_to_string(path)
             .ok()
@@ -59,11 +60,13 @@ impl LayoutConfig {
     }
 
     /// Serialize back to TOML for manual editing and persistence.
+    #[must_use]
     pub fn to_toml(&self) -> String {
         toml::to_string_pretty(self).unwrap_or_default()
     }
 
     /// Clamp a user-resized sidebar width to the configured bounds.
+    #[must_use]
     pub fn clamp_sidebar(&self, width: u16) -> u16 {
         width.clamp(self.sidebar_min, self.sidebar_max)
     }

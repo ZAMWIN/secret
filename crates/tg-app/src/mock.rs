@@ -70,6 +70,7 @@ pub struct MockTg {
 
 impl MockTg {
     /// Build the standard fixture: all chat kinds, folders and previews.
+    #[must_use]
     pub fn new() -> Self {
         let (live, _) = broadcast::channel(512);
         let chats = fixture_chats();
@@ -120,6 +121,7 @@ impl MockTg {
     }
 
     /// Subscribe to simulated updates before driving the worker.
+    #[must_use]
     pub fn subscribe(&self) -> broadcast::Receiver<LiveEvent> {
         self.live.subscribe()
     }
@@ -164,7 +166,7 @@ impl MockTg {
         self.lock().fail_406 = true;
     }
 
-    /// Force chats/login/full-photo calls to fail with a typed TDLib 406.
+    /// Force chats/login/full-photo calls to fail with a typed `TDLib` 406.
     #[cfg(test)]
     pub(crate) fn fail_with_td_406(&self) {
         self.lock().fail_td_406 = true;
@@ -221,6 +223,7 @@ impl MockTg {
     }
 
     /// Simulate an incoming message from another user.
+    #[must_use]
     pub fn incoming(&self, chat_id: ChatId, text: &str) -> MsgId {
         let id = {
             let mut data = self.lock();
@@ -231,7 +234,7 @@ impl MockTg {
                 chat_id,
                 sender_id: 2,
                 sender_name: "Ada".into(),
-                sender_color: 0x5288c1,
+                sender_color: 0x52_88_c1,
                 text: text.into(),
                 rich_text: None,
                 date: chrono::Utc::now().timestamp(),
@@ -259,7 +262,7 @@ impl MockTg {
     fn lock(&self) -> std::sync::MutexGuard<'_, MockData> {
         self.data
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     fn find(&self, chat_id: ChatId, id: MsgId) -> Message {
@@ -319,7 +322,7 @@ fn fixture_chats() -> Vec<Chat> {
             ChatKind::Group,
             Preview::Sender {
                 name: "Grace".into(),
-                color: 0xe1705e,
+                color: 0xe1_70_5e,
                 text: "mockups are ready".into(),
             },
             now - 7_200,
@@ -391,8 +394,8 @@ fn chat(
         kind,
         is_contact: false,
         is_bot: false,
-        initials: title.chars().take(1).collect(),
-        color: 0x5288c1,
+        initials: crate::model::initials(title),
+        color: crate::model::sender_color(id),
         avatar: None,
         preview,
         preview_outgoing: false,
@@ -425,7 +428,7 @@ fn fixture_history(chat_id: ChatId) -> Vec<Message> {
             } else {
                 "Me".into()
             },
-            sender_color: 0x6ab3f3,
+            sender_color: 0x6a_b3_f3,
             text: format!("message {id}"),
             rich_text: None,
             date: now - (8 - id) * 600,
@@ -467,7 +470,7 @@ fn rpc_406() -> anyhow::Error {
     ))
 }
 
-/// Typed TDLib 406 the way the td-core adapter surfaces it.
+/// Typed `TDLib` 406 the way the td-core adapter surfaces it.
 #[cfg(test)]
 fn td_406() -> anyhow::Error {
     anyhow::Error::new(td_core::TdError {
@@ -554,16 +557,14 @@ impl TgClient for MockTg {
             .unwrap_or_default())
     }
 
-    async fn request_media(
-        &self,
-        _chat_id: ChatId,
-        _message_ids: Vec<MsgId>,
-    ) -> anyhow::Result<()> {
+    async fn request_media(&self, chat_id: ChatId, message_ids: Vec<MsgId>) -> anyhow::Result<()> {
+        #[cfg(not(test))]
+        let _ = (chat_id, message_ids);
         #[cfg(test)]
         {
             let (gate, started) = {
                 let mut data = self.lock();
-                data.media_requests.push((_chat_id, _message_ids));
+                data.media_requests.push((chat_id, message_ids));
                 (data.media_gate.clone(), data.media_started.clone())
             };
             if let Some(started) = started {
@@ -572,7 +573,8 @@ impl TgClient for MockTg {
             if let Some(gate) = gate {
                 gate.acquire()
                     .await
-                    .map_err(|_| anyhow::anyhow!("fixture media gate was closed"))?;
+                    .map_err(|_| anyhow::anyhow!("fixture media gate was closed"))?
+                    .forget();
             }
         }
         Ok(())
@@ -640,24 +642,15 @@ impl TgClient for MockTg {
     }
 
     async fn stickers(&self) -> anyhow::Result<Vec<crate::model::StickerRef>> {
-        Ok([
-            "рџђ±",
-            "рџђ¶",
-            "рџ¦Љ",
-            "рџђј",
-            "рџ¦Ѓ",
-            "рџђё",
-            "рџ¦„",
-            "рџђ™",
-        ]
-        .into_iter()
-        .map(|emoji| crate::model::StickerRef {
-            emoji: emoji.into(),
-            remote_id: format!("mock-sticker-{emoji}"),
-            width: 512,
-            height: 512,
-        })
-        .collect())
+        Ok(["🐱", "🐶", "🦊", "🐼", "🦁", "🐸", "🦄", "🐙"]
+            .into_iter()
+            .map(|emoji| crate::model::StickerRef {
+                emoji: emoji.into(),
+                remote_id: format!("mock-sticker-{emoji}"),
+                width: 512,
+                height: 512,
+            })
+            .collect())
     }
 
     async fn send_sticker(
@@ -694,6 +687,7 @@ impl TgClient for MockTg {
         &self,
         chat_id: ChatId,
         path: std::path::PathBuf,
+        _random_id: i64,
     ) -> anyhow::Result<Message> {
         #[cfg(test)]
         let (upload_gate, fail_uploads) = {
@@ -713,17 +707,17 @@ impl TgClient for MockTg {
         #[cfg(test)]
         anyhow::ensure!(!fail_uploads, "fixture upload failed");
 
-        let name = path
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "attachment".into());
+        let name = path.file_name().map_or_else(
+            || "attachment".into(),
+            |name| name.to_string_lossy().into_owned(),
+        );
         let media = MediaKind::from_path(&path);
         let mut sent = Message {
             id: 0,
             chat_id,
             sender_id: 1,
             sender_name: "Me".into(),
-            sender_color: 0x5288c1,
+            sender_color: 0x52_88_c1,
             text: name,
             rich_text: None,
             date: chrono::Utc::now().timestamp(),
@@ -885,19 +879,10 @@ impl TgClient for MockTg {
         _chat_id: ChatId,
         _id: MsgId,
     ) -> anyhow::Result<Vec<String>> {
-        Ok([
-            "рџ‘Ќ",
-            "вќ¤пёЏ",
-            "рџ”Ґ",
-            "рџЋ‰",
-            "рџ®",
-            "рџў",
-            "рџ‘Џ",
-            "рџЎ",
-        ]
-        .into_iter()
-        .map(str::to_owned)
-        .collect())
+        Ok(["👍", "❤️", "🔥", "🎉", "😮", "😢", "👏", "😡"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect())
     }
 
     async fn pin(&self, chat_id: ChatId, pin: bool) -> anyhow::Result<()> {
@@ -984,19 +969,8 @@ impl TgClient for MockTg {
 
     async fn profile(&self, chat_id: ChatId) -> anyhow::Result<Profile> {
         let chat = self.lock().chats.iter().find(|c| c.id == chat_id).cloned();
-        Ok(chat
-            .map(|c| Profile {
-                chat_id: c.id,
-                name: c.title,
-                username: "mock_user".into(),
-                phone: String::new(),
-                bio: "Fixture profile".into(),
-                initials: c.initials,
-                color: c.color,
-                online: c.online,
-                blocked: false,
-            })
-            .unwrap_or_else(|| Profile {
+        Ok(chat.map_or_else(
+            || Profile {
                 chat_id,
                 name: "Unknown".into(),
                 username: String::new(),
@@ -1006,7 +980,19 @@ impl TgClient for MockTg {
                 color: 0,
                 online: false,
                 blocked: false,
-            }))
+            },
+            |c| Profile {
+                chat_id: c.id,
+                name: c.title,
+                username: "mock_user".into(),
+                phone: String::new(),
+                bio: "Fixture profile".into(),
+                initials: c.initials,
+                color: c.color,
+                online: c.online,
+                blocked: false,
+            },
+        ))
     }
 
     async fn typing(&self, chat_id: ChatId) -> anyhow::Result<()> {

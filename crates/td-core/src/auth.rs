@@ -1,11 +1,11 @@
-//! Authorization mapping between TDLib's update states and the UI steps.
+//! Authorization mapping between `TDLib`'s update states and the UI steps.
 
 use tdlib_rs::enums::AuthorizationState;
 
 /// What the sign-in screen should show next.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AuthStep {
-    /// TDLib parameters are being submitted.
+    /// `TDLib` parameters are being submitted.
     Parameters,
     /// Ask for the phone number.
     Phone,
@@ -25,7 +25,8 @@ pub enum AuthStep {
 }
 
 impl AuthStep {
-    /// Map one TDLib authorization state to a UI step.
+    /// Map one `TDLib` authorization state to a UI step.
+    #[must_use]
     pub fn from_state(state: &AuthorizationState) -> Self {
         match state {
             AuthorizationState::WaitTdlibParameters => Self::Parameters,
@@ -44,7 +45,7 @@ impl AuthStep {
             }
             // Never Debug-format the payload: some states carry secrets
             // that `Other` surfaces in UI.
-            _ => Self::Other("Other".into()),
+            AuthorizationState::WaitPremiumPurchase(_) => Self::Other("Other".into()),
         }
     }
 }
@@ -86,7 +87,7 @@ mod tests {
     fn an_unhandled_state_is_kept_for_diagnostics_without_payload() {
         let registration =
             AuthorizationState::WaitRegistration(types::AuthorizationStateWaitRegistration {
-                terms_of_service: Default::default(),
+                terms_of_service: types::TermsOfService::default(),
             });
         let step = AuthStep::from_state(&registration);
         assert_eq!(step, AuthStep::Other("WaitRegistration".into()));

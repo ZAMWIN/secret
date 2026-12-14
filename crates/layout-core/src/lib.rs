@@ -26,7 +26,7 @@ mod tests {
     use super::{bubble_width, format_dialog_date, wrap_text};
 
     fn px(s: &str) -> u32 {
-        s.chars().count() as u32 * 10
+        u32::try_from(s.chars().count()).unwrap_or(u32::MAX) * 10
     }
 
     #[test]

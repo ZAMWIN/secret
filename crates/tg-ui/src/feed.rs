@@ -50,6 +50,8 @@ struct FeedOptions {
 }
 
 struct BubbleOptions<'a> {
+    show_sender: bool,
+    show_avatar: bool,
     grouped: bool,
     group_last: bool,
     scale: u16,
@@ -174,7 +176,8 @@ fn estimate_row_heights(messages: &[Message], chat_width: u32, scale: u16) -> Ve
             let mut footer_inline = false;
             if has_text {
                 if big_emoji {
-                    height += (36.0 * f32::from(scale) / 100.0).max(font) * 1.35;
+                    height =
+                        f32::mul_add((36.0 * f32::from(scale) / 100.0).max(font), 1.35, height);
                 } else {
                     let lines = layout_core::wrap_text(&message.text, text_width, |s| {
                         measure_text(s, scale)
@@ -186,7 +189,7 @@ fn estimate_row_heights(messages: &[Message], chat_width: u32, scale: u16) -> Ve
                     footer_inline = message.rich_text.is_none()
                         && message.reactions.is_empty()
                         && last_width.saturating_add(64) <= text_width;
-                    height += lines.len().max(1) as f32 * line;
+                    height = (lines.len().max(1) as f32).mul_add(line, height);
                 }
             }
             if !message.reactions.is_empty() {
@@ -207,12 +210,14 @@ fn estimate_row_heights(messages: &[Message], chat_width: u32, scale: u16) -> Ve
 ///
 /// Uses the shared Unicode-aware estimate at the bubble's 14 px base size
 /// scaled by the user's font percentage.
+#[must_use]
 pub fn measure_text(text: &str, scale: u16) -> u32 {
     let font_size = (14u32.saturating_mul(u32::from(scale)) / 100).max(1);
     layout_core::text_width(text, u16::try_from(font_size).unwrap_or(u16::MAX))
 }
 
 /// Shrink-to-fit bubble width, constrained by the available chat width.
+#[must_use]
 pub fn bubble_width_for(text: &str, chat_width: u32, scale: u16) -> u32 {
     layout_core::bubble_width(text, chat_width, |s| measure_text(s, scale))
 }
@@ -264,7 +269,7 @@ fn cached_bubble_geometry(
     })
 }
 
-fn bubble_text_width(width: u32) -> u32 {
+const fn bubble_text_width(width: u32) -> u32 {
     width.saturating_sub(22)
 }
 
@@ -307,7 +312,7 @@ fn from_top_progress(relative_y: f32) -> f32 {
 /// True when the whole (trimmed) text is one emoji grapheme cluster,
 /// including ZWJ sequences, skin tones, flags and variation selectors.
 fn single_emoji(text: &str) -> bool {
-    fn is_emoji_base(codepoint: u32) -> bool {
+    const fn is_emoji_base(codepoint: u32) -> bool {
         matches!(
             codepoint,
             0x1f000..=0x1faff
@@ -327,7 +332,7 @@ fn single_emoji(text: &str) -> bool {
                 | 0x3299
         )
     }
-    fn is_extension(codepoint: u32) -> bool {
+    const fn is_extension(codepoint: u32) -> bool {
         matches!(
             codepoint,
             0x0300..=0x036f
@@ -412,7 +417,7 @@ fn footer_items(
     } else {
         tokens.msg_in_date
     };
-    let mut footer = Row::new().spacing(4);
+    let mut footer = Row::new().spacing(4).align_y(iced::Bottom);
     if message.edited {
         footer = footer.push(text("edited").size(10).color(date_color));
     }
@@ -425,13 +430,19 @@ fn footer_items(
     }
     footer = footer.push(text(clock.to_owned()).size(11).color(date_color));
     if message.outgoing {
-        footer = footer.push(text(send_mark(message.state)).size(11).color(tokens.link));
+        footer = footer.push(text(send_mark(message.state)).size(12).color(
+            if message.state == SendState::Failed {
+                tokens.danger
+            } else {
+                tokens.link
+            },
+        ));
     }
     footer
 }
 
 /// Delivery mark shown after the bubble clock for outgoing messages.
-fn send_mark(state: SendState) -> &'static str {
+const fn send_mark(state: SendState) -> &'static str {
     match state {
         SendState::Sending => "…",
         SendState::Sent => "✓",
@@ -509,38 +520,42 @@ pub fn view(
             )
         },
     );
-    scrollable(rows)
-        .id(SCROLL_ID)
-        .width(Fill)
-        .height(Fill)
-        .on_scroll(move |viewport| {
-            // The scrollable is bottom-anchored: relative_offset 0 is the
-            // newest message, 1 is the oldest. Convert once, up top.
-            let progress = from_top_progress(viewport.relative_offset().y);
-            let at_top = progress <= 0.02;
-            let at_bottom = progress >= 0.98;
-            UiMessage::FeedScrolled {
-                chat: selected,
-                message_ids: visible_media_requests(
-                    &media_candidates,
-                    progress,
-                    viewport.bounds().height,
-                ),
-                avatar_targets: visible_media_requests(
-                    &avatar_candidates,
-                    progress,
-                    viewport.bounds().height,
-                )
-                .into_iter()
-                .map(AvatarTarget::Sender)
-                .collect(),
-                at_top,
-                at_bottom,
-            }
-        })
-        .anchor_bottom()
-        .style(ThemeTokens::themed_scrollbar)
-        .into()
+    container(
+        scrollable(rows)
+            .id(SCROLL_ID)
+            .width(Fill)
+            .height(iced::Shrink)
+            .on_scroll(move |viewport| {
+                // The scrollable is bottom-anchored: relative_offset 0 is the
+                // newest message, 1 is the oldest. Convert once, up top.
+                let progress = from_top_progress(viewport.relative_offset().y);
+                let at_top = progress <= 0.02;
+                let at_bottom = progress >= 0.98;
+                UiMessage::FeedScrolled {
+                    chat: selected,
+                    message_ids: visible_media_requests(
+                        &media_candidates,
+                        progress,
+                        viewport.bounds().height,
+                    ),
+                    avatar_targets: visible_media_requests(
+                        &avatar_candidates,
+                        progress,
+                        viewport.bounds().height,
+                    )
+                    .into_iter()
+                    .map(AvatarTarget::Sender)
+                    .collect(),
+                    at_top,
+                    at_bottom,
+                }
+            })
+            .anchor_bottom()
+            .style(ThemeTokens::themed_scrollbar),
+    )
+    .align_bottom(Fill)
+    .width(Fill)
+    .into()
 }
 
 fn build_rows(messages: &[Message], options: FeedOptions) -> Element<'static, UiMessage> {
@@ -587,7 +602,8 @@ fn build_rows(messages: &[Message], options: FeedOptions) -> Element<'static, Ui
         let footer_w = footer_width(message, &clock, scale, show_views);
         let geometry = cached_bubble_geometry(message, footer_w, chat_width, scale);
         let text_width = geometry.width;
-        let sender_width = if !grouped && !message.outgoing {
+        let show_sender = chat_kind == Some(ChatKind::Group);
+        let sender_width = if show_sender && !grouped && !message.outgoing {
             let name = sender_label(&message.sender_name);
             measure_text(&name, scale).saturating_add(24)
         } else {
@@ -636,6 +652,8 @@ fn build_rows(messages: &[Message], options: FeedOptions) -> Element<'static, Ui
             message,
             &tokens,
             BubbleOptions {
+                show_sender,
+                show_avatar: show_sender && show_sender_avatars,
                 grouped,
                 group_last,
                 scale,
@@ -673,7 +691,7 @@ fn build_rows(messages: &[Message], options: FeedOptions) -> Element<'static, Ui
         feed = feed.push(container(item).width(Fill).padding(iced::Padding {
             left: ROW_SIDE_PADDING,
             right: ROW_RIGHT_PADDING,
-            bottom: if grouped { 2.0 } else { 8.0 },
+            bottom: if group_last { 8.0 } else { 2.0 },
             ..iced::Padding::ZERO
         }));
         if let Some(signature) = signature_label(message) {
@@ -702,6 +720,7 @@ fn build_rows(messages: &[Message], options: FeedOptions) -> Element<'static, Ui
 }
 
 /// Local day-separator label, matching tdesktop's `langDayOfMonthFull`.
+#[must_use]
 pub fn day_label(timestamp: i64) -> String {
     let now = Local::now();
     let offset = now.offset().fix().local_minus_utc();
@@ -711,10 +730,15 @@ pub fn day_label(timestamp: i64) -> String {
 fn day_pill(timestamp: i64, tokens: &ThemeTokens) -> Element<'static, UiMessage> {
     // Centred pill hugging the label (owner-6: «December 12»), not a
     // full-width bar.
-    let pill = container(text(day_label(timestamp)).size(12).color(tokens.muted))
-        .padding([3, 12])
-        .style(ThemeTokens::badge(tokens.date_pill_bg));
-    container(pill).center_x(Fill).into()
+    let pill = container(
+        text(day_label(timestamp))
+            .size(12)
+            .color(tokens.text)
+            .font(bold_font()),
+    )
+    .padding([3, 12])
+    .style(ThemeTokens::badge(tokens.date_pill_bg));
+    container(pill).padding([8, 0]).center_x(Fill).into()
 }
 
 /// The markup the bubble should parse: entities when present, plain text otherwise.
@@ -734,7 +758,7 @@ fn message_body(
         return text(parsed[0].text.clone())
             .size(size)
             .color(tokens.text)
-            .width(iced::Length::Fixed(width as f32))
+            .width(width)
             .into();
     }
     let spans: Vec<iced::widget::text::Span<'static, String>> = parsed
@@ -755,7 +779,7 @@ fn message_body(
         .collect();
     rich_text(spans)
         .size(size)
-        .width(iced::Length::Fixed(width as f32))
+        .width(width)
         .on_link_click(UiMessage::OpenUrl)
         .into()
 }
@@ -793,14 +817,14 @@ fn inline_text_row(
     show_views: bool,
 ) -> Element<'static, UiMessage> {
     let lines = layout_core::wrap_text(&message.text, width, |line| measure_text(line, scale));
-    let mut column = Column::new().width(iced::Length::Fixed(width as f32));
+    let mut column = Column::new().width(width);
     let (head, last) = lines.split_at(lines.len().saturating_sub(1));
     for line in head {
         column = column.push(
             text(line.clone())
                 .size(size)
                 .color(tokens.text)
-                .width(iced::Length::Fixed(width as f32)),
+                .width(width),
         );
     }
     let last_line = last.first().cloned().unwrap_or_default();
@@ -809,6 +833,7 @@ fn inline_text_row(
         Space::new().width(Fill),
         footer_items(message, clock, tokens, show_views),
     ]
+    .align_y(iced::Bottom)
     .spacing(layout_core::FOOTER_GAP as f32);
     column.push(row).into()
 }
@@ -871,7 +896,7 @@ fn media_tile(
     .align_y(iced::alignment::Vertical::Center);
     container(content)
         .padding([8, 10])
-        .width(iced::Length::Fixed(width as f32))
+        .width(width)
         .style(ThemeTokens::panel(tokens.header_bg))
         .into()
 }
@@ -882,6 +907,8 @@ fn bubble(
     options: BubbleOptions<'_>,
 ) -> Element<'static, UiMessage> {
     let BubbleOptions {
+        show_sender,
+        show_avatar,
         grouped,
         group_last,
         scale,
@@ -898,8 +925,8 @@ fn bubble(
     };
     let size = 14.0 * f32::from(scale) / 100.0;
     let text_width = bubble_text_width(width);
-    let mut body = Column::new().width(iced::Length::Fixed(text_width as f32));
-    if !grouped && !message.outgoing {
+    let mut body = Column::new().width(text_width);
+    if show_sender && !grouped && !message.outgoing {
         let sender = sender_label(&message.sender_name);
         body = body.push(
             text(sender)
@@ -909,7 +936,7 @@ fn bubble(
                 })
                 .size(13)
                 .color(rgb(message.sender_color))
-                .width(iced::Length::Fixed(text_width as f32))
+                .width(text_width)
                 .wrapping(Wrapping::None),
         );
     }
@@ -945,21 +972,21 @@ fn bubble(
                         text(format!("↩ {sender}"))
                             .size(11)
                             .color(name_color)
-                            .width(iced::Length::Fixed(inner_width as f32))
+                            .width(inner_width)
                             .wrapping(Wrapping::None)
                     )
                     .push(
                         text(snippet)
                             .size(11)
                             .color(text_color)
-                            .width(iced::Length::Fixed(inner_width as f32))
+                            .width(inner_width)
                             .wrapping(Wrapping::None)
                     ),
             ]
             .spacing(4),
         )
         .padding([2, 4])
-        .width(iced::Length::Fixed(text_width as f32))
+        .width(text_width)
         .style(move |_| iced::widget::container::Style {
             background: Some(
                 iced::Color {
@@ -1029,10 +1056,8 @@ fn bubble(
                     .size(12)
                     .color(tokens.muted),
             )
-            .width(media_width)
-            .height(media_height)
-            .center_x(Fill)
-            .center_y(Fill)
+            .center_x(media_width)
+            .center_y(media_height)
             .style(ThemeTokens::panel(tokens.header_bg));
             if kind == MediaKind::Photo {
                 button(placeholder)
@@ -1143,10 +1168,12 @@ fn bubble(
             id: message.id,
         },
     )))
-    .width(iced::Length::Fixed(width as f32));
+    .width(width);
     let spacer = Space::new().width(Fill);
     let line = if message.outgoing {
         row![spacer, bubble].width(Fill)
+    } else if !show_avatar {
+        row![bubble, spacer].width(Fill)
     } else {
         let leading: Element<'static, UiMessage> = if group_last {
             avatar_widget(
@@ -1280,7 +1307,7 @@ mod tests {
             chat_id: 10,
             sender_id: 2,
             sender_name: "Ada".into(),
-            sender_color: 0x5288c1,
+            sender_color: 0x52_88_c1,
             text: "hello".into(),
             rich_text: None,
             date: 0,
@@ -1345,20 +1372,14 @@ mod tests {
         let heights =
             estimate_row_heights(&[short, long, media, next_day, grouped_after], 700, 100);
         assert_eq!(heights.len(), 5);
-        assert!(
-            heights[1] > heights[0],
-            "long text is taller: {:?}",
-            heights
-        );
+        assert!(heights[1] > heights[0], "long text is taller: {heights:?}");
         assert!(
             heights[2] > heights[0],
-            "media row dwarfs a text row: {:?}",
-            heights
+            "media row dwarfs a text row: {heights:?}"
         );
         assert!(
             heights[3] > heights[4] + 20.0,
-            "day pill + sender label on the first row of a day: {:?}",
-            heights
+            "day pill + sender label on the first row of a day: {heights:?}"
         );
     }
 
@@ -1545,6 +1566,8 @@ mod tests {
             message.text = "a fairly long plain message that wraps onto a second line here".into();
             message.rich_text = rich_text;
             let options = BubbleOptions {
+                show_sender: true,
+                show_avatar: true,
                 grouped: false,
                 group_last: true,
                 scale: 100,

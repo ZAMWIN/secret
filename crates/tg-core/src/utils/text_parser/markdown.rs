@@ -1,4 +1,4 @@
-//! Render parsed text parts as the CommonMark subset Slint can parse at
+//! Render parsed text parts as the `CommonMark` subset Slint can parse at
 //! runtime through `slint::StyledText::from_markdown`.
 
 use super::{PartKind, TextPart};
@@ -27,6 +27,7 @@ fn escape_url(url: &str) -> String {
 }
 
 /// Convert styled parts into one Markdown string.
+#[must_use]
 pub fn to_markdown(parts: &[TextPart]) -> String {
     let mut out = String::new();
     for part in parts {

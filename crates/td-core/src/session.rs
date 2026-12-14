@@ -1,15 +1,15 @@
-//! Sign-in driver over one TDLib client.
+//! Sign-in driver over one `TDLib` client.
 //!
-//! TDLib reports authorization as an update stream. [`TdSession`] consumes it,
-//! submits the TDLib parameters automatically, and exposes one UI step at a
-//! time; the phone, code and password calls just forward to TDLib.
+//! `TDLib` reports authorization as an update stream. [`TdSession`] consumes it,
+//! submits the `TDLib` parameters automatically, and exposes one UI step at a
+//! time; the phone, code and password calls just forward to `TDLib`.
 
 use tdlib_rs::enums::Update;
 
 use crate::auth::AuthStep;
 use crate::{TdClient, TdlibParameters, UpdateStream};
 
-/// One TDLib client plus its authorization progress.
+/// One `TDLib` client plus its authorization progress.
 pub struct TdSession {
     client: TdClient,
     updates: UpdateStream,
@@ -27,7 +27,8 @@ pub struct TdSession {
 }
 
 impl TdSession {
-    /// Create a TDLib client. Nothing is submitted until [`Self::next_step`].
+    /// Create a `TDLib` client. Nothing is submitted until [`Self::next_step`].
+    #[must_use]
     pub fn new(parameters: TdlibParameters) -> Self {
         Self::with_client(TdClient::new(), parameters)
     }
@@ -38,6 +39,7 @@ impl TdSession {
     }
 
     /// A session over an existing client.
+    #[must_use]
     pub fn with_client(client: TdClient, parameters: TdlibParameters) -> Self {
         let updates = client.subscribe();
         Self {
@@ -63,7 +65,7 @@ impl TdSession {
     }
 
     /// Route the connection through a SOCKS5 proxy with credentials.
-    /// Credentials are handed to TDLib only; they are never logged.
+    /// Credentials are handed to `TDLib` only; they are never logged.
     pub fn set_proxy_with_auth(
         &mut self,
         server: impl Into<String>,
@@ -74,7 +76,7 @@ impl TdSession {
         self.proxy = Some((server.into(), port, username.into(), password.into()));
     }
 
-    /// Route the connection through an MTProto proxy natively in TDLib.
+    /// Route the connection through an `MTProto` proxy natively in `TDLib`.
     /// Used when no SOCKS5 URL is configured; takes precedence below SOCKS5.
     pub fn set_mtproto_proxy(
         &mut self,
@@ -87,17 +89,19 @@ impl TdSession {
 
     /// Connect directly, disabling any proxy a previous session on the
     /// shared client may have registered.
-    pub fn set_direct(&mut self) {
+    pub const fn set_direct(&mut self) {
         self.direct = true;
     }
 
-    /// The TDLib client, for requests that do not belong to sign-in.
-    pub fn client(&self) -> &TdClient {
+    /// The `TDLib` client, for requests that do not belong to sign-in.
+    #[must_use]
+    pub const fn client(&self) -> &TdClient {
         &self.client
     }
 
     /// The last reported step.
-    pub fn step(&self) -> &AuthStep {
+    #[must_use]
+    pub const fn step(&self) -> &AuthStep {
         &self.step
     }
 
@@ -105,7 +109,7 @@ impl TdSession {
     ///
     /// # Errors
     ///
-    /// Returns an error when the update stream closes or TDLib rejects a call.
+    /// Returns an error when the update stream closes or `TDLib` rejects a call.
     pub async fn next_step(&mut self) -> anyhow::Result<AuthStep> {
         if !self.version_checked {
             self.version_checked = true;
@@ -263,13 +267,20 @@ impl TdSession {
         }
     }
 
-    /// Sign out and wait until TDLib closes this client, then forget the
+    /// Sign out and wait until `TDLib` closes this client, then forget the
     /// shared client so the next connect builds a fresh one. Without the
     /// wait, a reconnect could subscribe after the close update was emitted
     /// and retry the dead client forever.
+    ///
+    /// # Errors
+    /// Fails if the client rejects the logout request.
     pub async fn sign_out(&mut self) -> anyhow::Result<()> {
         self.client.log_out().await?;
-        let _ = tokio::time::timeout(std::time::Duration::from_secs(10), self.next_step()).await;
+        let _ = Box::pin(tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            self.next_step(),
+        ))
+        .await;
         TdClient::reset_shared().await;
         Ok(())
     }
@@ -280,7 +291,7 @@ impl TdSession {
     /// immediate rejection is returned by the next [`Self::next_step`] call
     /// instead of being mistaken for a network hang, while an accepted
     /// request still reports progress as an authorization update.
-    pub async fn submit_phone(&mut self, phone: &str) -> anyhow::Result<()> {
+    pub fn submit_phone(&mut self, phone: &str) {
         let id = self.client.id();
         let phone = phone.to_owned();
         let (sender, receiver) = tokio::sync::oneshot::channel();
@@ -291,11 +302,10 @@ impl TdSession {
             let _ = sender.send(result);
         });
         self.pending = Some(receiver);
-        Ok(())
     }
 
     /// Submit the login code.
-    pub async fn submit_code(&mut self, code: &str) -> anyhow::Result<()> {
+    pub fn submit_code(&mut self, code: &str) {
         let id = self.client.id();
         let code = code.to_owned();
         let (sender, receiver) = tokio::sync::oneshot::channel();
@@ -306,14 +316,13 @@ impl TdSession {
             let _ = sender.send(result);
         });
         self.pending = Some(receiver);
-        Ok(())
     }
 
     /// Request QR-code authentication. The login link itself arrives as
     /// the next authorization state (`WaitOtherDeviceConfirmation`),
     /// never in this call's response; the pending race in `next_step`
     /// surfaces request errors exactly like the other submits.
-    pub async fn request_qr_code(&mut self) -> anyhow::Result<()> {
+    pub fn request_qr_code(&mut self) {
         let id = self.client.id();
         let (sender, receiver) = tokio::sync::oneshot::channel();
         tokio::spawn(async move {
@@ -323,11 +332,10 @@ impl TdSession {
             let _ = sender.send(result);
         });
         self.pending = Some(receiver);
-        Ok(())
     }
 
     /// Submit the 2FA password.
-    pub async fn submit_password(&mut self, password: &str) -> anyhow::Result<()> {
+    pub fn submit_password(&mut self, password: &str) {
         let id = self.client.id();
         let password = password.to_owned();
         let (sender, receiver) = tokio::sync::oneshot::channel();
@@ -338,12 +346,11 @@ impl TdSession {
             let _ = sender.send(result);
         });
         self.pending = Some(receiver);
-        Ok(())
     }
 }
 
 /// Static name for a connection state; used only for diagnostics logs.
-fn connection_state_name(state: &tdlib_rs::enums::ConnectionState) -> &'static str {
+const fn connection_state_name(state: &tdlib_rs::enums::ConnectionState) -> &'static str {
     match state {
         tdlib_rs::enums::ConnectionState::WaitingForNetwork => "waiting-for-network",
         tdlib_rs::enums::ConnectionState::ConnectingToProxy => "connecting-to-proxy",
@@ -376,16 +383,22 @@ mod tests {
         };
         let mut session = TdSession::new(parameters);
 
-        let parameters_step = tokio::time::timeout(Duration::from_secs(30), session.next_step())
-            .await
-            .expect("the parameters state arrives")
-            .expect("TDLib accepts the parameters");
+        let parameters_step = Box::pin(tokio::time::timeout(
+            Duration::from_secs(30),
+            session.next_step(),
+        ))
+        .await
+        .expect("the parameters state arrives")
+        .expect("TDLib accepts the parameters");
         assert_eq!(parameters_step, AuthStep::Parameters);
 
-        let phone_step = tokio::time::timeout(Duration::from_secs(30), session.next_step())
-            .await
-            .expect("the phone state arrives")
-            .expect("the update stream stays open");
+        let phone_step = Box::pin(tokio::time::timeout(
+            Duration::from_secs(30),
+            session.next_step(),
+        ))
+        .await
+        .expect("the phone state arrives")
+        .expect("the update stream stays open");
         assert_eq!(phone_step, AuthStep::Phone);
 
         let _ = std::fs::remove_dir_all(directory);

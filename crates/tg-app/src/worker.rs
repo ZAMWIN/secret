@@ -47,12 +47,35 @@ pub struct Worker<C: TgClient> {
     /// Background attachment uploads; the worker loop stays responsive.
     uploads: mpsc::UnboundedReceiver<UploadOutcome>,
     uploads_tx: mpsc::UnboundedSender<UploadOutcome>,
-    /// Background text sends; a FLOOD_WAIT must not freeze the loop.
+    /// Background text sends; a `FLOOD_WAIT` must not freeze the loop.
     sends: mpsc::UnboundedReceiver<SendOutcome>,
     sends_tx: mpsc::UnboundedSender<SendOutcome>,
     /// Periodic storage optimizer; cancelled on logout.
     storage_task: Option<tokio::task::JoinHandle<()>>,
     storage_limit_tx: tokio::sync::watch::Sender<crate::persist::StorageLimit>,
+    retry_media: HashMap<i64, RetryMedia>,
+    search_task: tokio::task::JoinSet<SearchOutcome>,
+}
+
+enum RetryMedia {
+    File(PathBuf),
+    Sticker(crate::model::StickerRef),
+}
+
+struct SearchOutcome {
+    query: String,
+    epoch: u64,
+    selection_epoch: u64,
+    hits: Vec<crate::model::SearchHit>,
+    errors: Vec<anyhow::Error>,
+}
+
+impl<C: TgClient> Drop for Worker<C> {
+    fn drop(&mut self) {
+        if let Some(task) = self.storage_task.take() {
+            task.abort();
+        }
+    }
 }
 
 /// Result of one background read request.
@@ -75,9 +98,10 @@ struct UploadOutcome {
     result: anyhow::Result<Message>,
 }
 
-/// Whether an error must stay hidden from the user: grammers or TDLib RPC
+/// Whether an error must stay hidden from the user: grammers or `TDLib` RPC
 /// 406, the server code reserved for silent failures. Used by the worker and
 /// by the shell's connection-error path; failure state is kept by callers.
+#[must_use]
 pub fn is_ignored_error(error: &anyhow::Error) -> bool {
     tg_core::tg::errors::is_ignored(error) || td_core::is_ignored(error)
 }
@@ -126,6 +150,8 @@ impl<C: TgClient> Worker<C> {
             sends_tx,
             storage_task: None,
             storage_limit_tx,
+            retry_media: HashMap::new(),
+            search_task: tokio::task::JoinSet::new(),
         }
     }
 
@@ -148,7 +174,7 @@ impl<C: TgClient> Worker<C> {
                 },
                 done = self.uploads.recv() => {
                     if let Some(outcome) = done {
-                        self.finish_upload(outcome).await;
+                        self.finish_upload(outcome);
                     }
                 }
                 done = self.sends.recv() => {
@@ -161,12 +187,19 @@ impl<C: TgClient> Worker<C> {
                         self.finish_read(outcome);
                     }
                 }
+                Some(Ok(result)) = self.search_task.join_next(), if !self.search_task.is_empty() => self.finish_search(result),
             }
         }
     }
 
     /// Apply a change locally and publish it to the UI.
     fn apply(&mut self, delta: Delta) {
+        if matches!(delta, Delta::Selected(_) | Delta::SignedOut) {
+            self.search_task.abort_all();
+        }
+        if matches!(delta, Delta::SignedOut) {
+            self.retry_media.clear();
+        }
         self.state.apply(delta.clone());
         let _ = self.out.send(delta);
     }
@@ -193,41 +226,35 @@ impl<C: TgClient> Worker<C> {
                     query: query.clone(),
                     epoch,
                 });
+                self.search_task.abort_all();
+                if query.trim().is_empty() {
+                    return;
+                }
                 let selection_epoch = self.state.selection_epoch();
-                let stale = |worker: &Self| {
-                    worker.state.search_epoch() != epoch
-                        || worker.state.selection_epoch() != selection_epoch
-                };
-                let mut hits = match self.client.search(query.clone()).await {
-                    Ok(hits) => hits,
-                    Err(error) => {
-                        if !stale(self) {
-                            self.report_error("Search failed", &error);
+                let selected = self.state.selected;
+                let client = Arc::clone(&self.client);
+                self.search_task.spawn(async move {
+                    let mut errors = Vec::new();
+                    let (global, local) = tokio::join!(client.search(query.clone()), async {
+                        match selected {
+                            Some(chat) => client.search_in_chat(chat, query.clone()).await,
+                            None => Ok(Vec::new()),
                         }
-                        Vec::new()
+                    });
+                    let mut collect = |result: anyhow::Result<Vec<_>>| {
+                        result.unwrap_or_else(|error| {
+                            errors.push(error);
+                            Vec::new()
+                        })
+                    };
+                    let hits = crate::search::merge(collect(local), collect(global));
+                    SearchOutcome {
+                        query,
+                        epoch,
+                        selection_epoch,
+                        hits,
+                        errors,
                     }
-                };
-                if stale(self) {
-                    return;
-                }
-                if let Some(chat) = self.state.selected {
-                    match self.client.search_in_chat(chat, query.clone()).await {
-                        Ok(local) => hits = crate::search::merge(local, hits),
-                        Err(error) => {
-                            if !stale(self) {
-                                self.report_error("Chat search failed", &error);
-                            }
-                        }
-                    }
-                }
-                if stale(self) {
-                    return;
-                }
-                self.apply(Delta::Search {
-                    query,
-                    hits,
-                    epoch,
-                    selection_epoch,
                 });
             }
             UserAction::Send {
@@ -248,7 +275,7 @@ impl<C: TgClient> Worker<C> {
             }
             UserAction::SetStorageLimit(limit) => {
                 self.state.settings.storage_limit = limit;
-                let _ = self.storage_limit_tx.send(limit);
+                self.storage_limit_tx.send_replace(limit);
             }
             UserAction::Edit { chat, id, text } => {
                 // A confirmed edit is must-reach: it targets the chat captured
@@ -396,17 +423,14 @@ impl<C: TgClient> Worker<C> {
                 if self.client.delete_chat(chat).await.is_ok() {
                     self.apply(Delta::ChatRemoved(chat));
                     if self.state.selected == Some(chat) {
-                        match self.state.chats.first().map(|first| first.id) {
-                            Some(first) => {
-                                self.select_chat_with_timing(first, None).await;
-                            }
-                            None => {
-                                self.apply(Delta::Selected(None));
-                                self.apply(Delta::PinnedMessage {
-                                    chat_id: chat,
-                                    message: None,
-                                });
-                            }
+                        if let Some(first) = self.state.chats.first().map(|first| first.id) {
+                            self.select_chat_with_timing(first, None).await;
+                        } else {
+                            self.apply(Delta::Selected(None));
+                            self.apply(Delta::PinnedMessage {
+                                chat_id: chat,
+                                message: None,
+                            });
                         }
                     }
                 }
@@ -539,7 +563,10 @@ impl<C: TgClient> Worker<C> {
             }
             UserAction::SetTyping { chat } => {
                 if self.state.selected == Some(chat) {
-                    let _ = self.client.typing(chat).await;
+                    let client = Arc::clone(&self.client);
+                    tokio::spawn(async move {
+                        let _ = client.typing(chat).await;
+                    });
                 }
             }
             UserAction::OpenProfile(chat) => match self.client.profile(chat).await {
@@ -554,24 +581,24 @@ impl<C: TgClient> Worker<C> {
                 }
                 Err(error) => self.report_error("Could not clear cache", &error),
             },
-            UserAction::Logout => {
-                if let Some(task) = self.storage_task.take() {
-                    task.abort();
+            UserAction::Logout => match self.client.sign_out().await {
+                Ok(()) => {
+                    if let Some(task) = self.storage_task.take() {
+                        task.abort();
+                    }
+                    self.apply(Delta::SignedOut);
                 }
-                match self.client.sign_out().await {
-                    Ok(()) => self.apply(Delta::SignedOut),
-                    Err(error) => self.report_error("Sign out failed", &error),
-                }
-            }
+                Err(error) => self.report_error("Sign out failed", &error),
+            },
             UserAction::LoginPhone(phone) => {
-                self.login_step(self.client.login_phone(phone).await).await
+                self.login_step(self.client.login_phone(phone).await).await;
             }
             UserAction::LoginCode(code) => {
-                self.login_step(self.client.login_code(code).await).await
+                self.login_step(self.client.login_code(code).await).await;
             }
             UserAction::LoginPassword(password) => {
                 self.login_step(self.client.login_password(password).await)
-                    .await
+                    .await;
             }
             UserAction::LoginQrCode => self.login_step(self.client.login_qr().await).await,
             UserAction::LoginQrWait => self.login_step(self.client.login_qr_wait().await).await,
@@ -595,10 +622,25 @@ impl<C: TgClient> Worker<C> {
                     .cloned()
                 {
                     message.state = SendState::Sending;
-                    self.deliver(message);
+                    match self.retry_media.remove(&message.random_id) {
+                        Some(RetryMedia::File(path)) => self.upload(message, path),
+                        Some(RetryMedia::Sticker(sticker)) => {
+                            self.deliver_sticker(message, sticker);
+                        }
+                        None if message.media.is_none() => self.deliver(message),
+                        None => {
+                            self.apply(Delta::Toast("Please select the attachment again".into()));
+                        }
+                    }
                 }
             }
             UserAction::DismissFailed { chat, id } => {
+                if let Some(row) = self.state.messages.get(&chat).and_then(|feed| {
+                    feed.iter()
+                        .find(|row| row.id == id && row.state == SendState::Failed)
+                }) {
+                    self.retry_media.remove(&row.random_id);
+                }
                 if self.state.messages.get(&chat).is_some_and(|feed| {
                     feed.iter()
                         .any(|row| row.id == id && row.state == SendState::Failed)
@@ -610,6 +652,23 @@ impl<C: TgClient> Worker<C> {
                 }
             }
         }
+    }
+
+    fn finish_search(&mut self, result: SearchOutcome) {
+        if self.state.search_epoch() != result.epoch
+            || self.state.selection_epoch() != result.selection_epoch
+        {
+            return;
+        }
+        for error in result.errors {
+            self.report_error("Search failed", &error);
+        }
+        self.apply(Delta::Search {
+            query: result.query,
+            hits: result.hits,
+            epoch: result.epoch,
+            selection_epoch: result.selection_epoch,
+        });
     }
 
     /// Show a failure unless the server asked for silence (code 406).
@@ -632,7 +691,7 @@ impl<C: TgClient> Worker<C> {
         match result {
             Ok(LoginStep::LoggedIn) => self.bootstrap().await,
             Ok(step) => self.apply(Delta::Login(step)),
-            Err(error) if is_ignored_error(&error) => {}
+            Err(error) if is_ignored_error(&error) => self.apply(Delta::LoginIdle),
             Err(error) => self.apply(Delta::LoginError(tg_core::tg::errors::sanitize_error_text(
                 &format!("{error:#}"),
             ))),
@@ -884,8 +943,7 @@ impl<C: TgClient> Worker<C> {
             .messages
             .get(&chat)
             .and_then(|feed| feed.first())
-            .map(|m| m.id)
-            .unwrap_or(i64::MAX);
+            .map_or(i64::MAX, |m| m.id);
         match self.client.history(chat, offset, HISTORY_CAP).await {
             Ok(messages) if !messages.is_empty() => {
                 let media_ids = messages
@@ -983,7 +1041,7 @@ impl<C: TgClient> Worker<C> {
             chat_id,
             sender_id: 1,
             sender_name: "Me".into(),
-            sender_color: 0x5288c1,
+            sender_color: 0x52_88_c1,
             text,
             rich_text: None,
             date: now(),
@@ -994,12 +1052,14 @@ impl<C: TgClient> Worker<C> {
                     .messages
                     .get(&chat_id)
                     .and_then(|feed| feed.iter().find(|row| row.id == id))
-                    .map(crate::model::Reply::from_message)
-                    .unwrap_or_else(|| crate::model::Reply {
-                        id,
-                        sender: "Message".into(),
-                        snippet: "Original message".into(),
-                    })
+                    .map_or_else(
+                        || crate::model::Reply {
+                            id,
+                            sender: "Message".into(),
+                            snippet: "Original message".into(),
+                        },
+                        crate::model::Reply::from_message,
+                    )
             }),
             media: None,
             media_dimensions: None,
@@ -1024,7 +1084,7 @@ impl<C: TgClient> Worker<C> {
             chat_id,
             sender_id: 1,
             sender_name: "Me".into(),
-            sender_color: 0x5288c1,
+            sender_color: 0x52_88_c1,
             text: String::new(),
             rich_text: None,
             date: now(),
@@ -1042,6 +1102,12 @@ impl<C: TgClient> Worker<C> {
             views: 0,
             random_id,
         };
+        self.deliver_sticker(message, sticker);
+    }
+
+    fn deliver_sticker(&mut self, message: Message, sticker: crate::model::StickerRef) {
+        self.retry_media
+            .insert(message.random_id, RetryMedia::Sticker(sticker.clone()));
         self.apply(Delta::MessageUpsert(message.clone()));
         if self.state.emoji_open {
             self.apply(Delta::EmojiToggle);
@@ -1067,23 +1133,25 @@ impl<C: TgClient> Worker<C> {
 
     /// Apply the result of a background send to the optimistic row.
     fn finish_send(&mut self, outcome: SendOutcome) {
+        let random_id = outcome.message.random_id;
+        let Some(row) = self
+            .state
+            .messages
+            .get(&outcome.message.chat_id)
+            .and_then(|feed| feed.iter().find(|row| row.random_id == random_id))
+        else {
+            return;
+        };
+        if row.state != SendState::Sending {
+            return;
+        }
         match outcome.result {
             Ok(Acknowledgement { id, date }) => {
-                // The direct response id is TDLib's local id; if the live
-                // ack already landed on the server id, keep that row and
-                // its id instead of inserting a local-id duplicate.
-                let already_acked = self
-                    .state
-                    .messages
-                    .values()
-                    .flatten()
-                    .find(|row| row.random_id == outcome.message.random_id && row.id > 0)
-                    .cloned();
-                if let Some(mut existing) = already_acked {
-                    existing.state = SendState::Sent;
-                    self.apply(Delta::MessageUpsert(existing));
+                // A pending TDLib response keeps the optimistic id until the live result.
+                if id == outcome.message.id {
                     return;
                 }
+                self.retry_media.remove(&random_id);
                 let mut accepted = outcome.message;
                 accepted.id = id;
                 accepted.state = SendState::Sent;
@@ -1105,16 +1173,16 @@ impl<C: TgClient> Worker<C> {
     /// and live events keep flowing while the upload runs.
     fn attach(&mut self, chat: i64, path: PathBuf) {
         let random_id = rand::thread_rng().gen_range(1..i64::MAX);
-        let name = path
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "Attachment".into());
+        let name = path.file_name().map_or_else(
+            || "Attachment".into(),
+            |name| name.to_string_lossy().into_owned(),
+        );
         let placeholder = Message {
             id: -random_id,
             chat_id: chat,
             sender_id: 1,
             sender_name: "Me".into(),
-            sender_color: 0x5288c1,
+            sender_color: 0x52_88_c1,
             text: name,
             rich_text: None,
             date: now(),
@@ -1132,11 +1200,19 @@ impl<C: TgClient> Worker<C> {
             author_signature: String::new(),
             random_id,
         };
+        self.upload(placeholder, path);
+    }
+
+    fn upload(&mut self, placeholder: Message, path: PathBuf) {
+        let chat = placeholder.chat_id;
+        let random_id = placeholder.random_id;
+        self.retry_media
+            .insert(random_id, RetryMedia::File(path.clone()));
         self.apply(Delta::MessageUpsert(placeholder));
         let client = Arc::clone(&self.client);
         let out = self.uploads_tx.clone();
         tokio::spawn(async move {
-            let result = client.send_file(chat, path).await;
+            let result = client.send_file(chat, path, random_id).await;
             let _ = out.send(UploadOutcome {
                 chat,
                 random_id,
@@ -1145,9 +1221,19 @@ impl<C: TgClient> Worker<C> {
         });
     }
 
-    async fn finish_upload(&mut self, outcome: UploadOutcome) {
+    fn finish_upload(&mut self, outcome: UploadOutcome) {
+        if !self.state.messages.get(&outcome.chat).is_some_and(|rows| {
+            rows.iter()
+                .any(|row| row.random_id == outcome.random_id && row.state == SendState::Sending)
+        }) {
+            return;
+        }
         match outcome.result {
             Ok(mut message) => {
+                if message.state == SendState::Sending {
+                    return;
+                }
+                self.retry_media.remove(&outcome.random_id);
                 message.random_id = outcome.random_id;
                 message.state = SendState::Sent;
                 let chat = message.chat_id;
@@ -1315,8 +1401,10 @@ impl<C: TgClient> Worker<C> {
     }
 
     async fn live_event(&mut self, event: LiveEvent) {
+        let infer_dialog = matches!(&event, LiveEvent::NewMessage(_));
         match event {
             LiveEvent::Disconnected(error) => self.apply(Delta::Status(Status::Error(error))),
+            LiveEvent::Connected => self.apply(Delta::Status(Status::Online)),
             LiveEvent::DialogPage(chats) => {
                 let first = chats.first().map(|chat| chat.id);
                 self.apply(Delta::ChatsAppend(chats));
@@ -1327,7 +1415,7 @@ impl<C: TgClient> Worker<C> {
                     }
                 }
             }
-            LiveEvent::NewMessage(message) => {
+            LiveEvent::NewMessage(message) | LiveEvent::FeedMessage(message) => {
                 let mut message = message;
                 resolve_reply(&self.state, &mut message);
                 let chat = message.chat_id;
@@ -1349,7 +1437,13 @@ impl<C: TgClient> Worker<C> {
                 {
                     self.spawn_media_requests(chat, vec![message.id]);
                 }
-                if let Some(mut found) = self.state.chats.iter().find(|c| c.id == chat).cloned() {
+                if let Some(mut found) = self
+                    .state
+                    .chats
+                    .iter()
+                    .find(|c| c.id == chat && infer_dialog)
+                    .cloned()
+                {
                     found.preview = match message.media {
                         Some(kind) => Preview::Media {
                             kind,
@@ -1440,6 +1534,10 @@ impl<C: TgClient> Worker<C> {
                 id,
                 date,
             } => {
+                let upload = matches!(
+                    self.retry_media.remove(&random_id),
+                    Some(RetryMedia::File(_))
+                );
                 let found = self
                     .state
                     .messages
@@ -1451,10 +1549,15 @@ impl<C: TgClient> Worker<C> {
                     message.id = id;
                     message.state = SendState::Sent;
                     message.date = date;
+                    if upload && self.state.selected == Some(message.chat_id) {
+                        self.spawn_media_requests(message.chat_id, vec![id]);
+                    }
                     self.apply(Delta::MessageUpsert(message));
                 }
             }
-            LiveEvent::ChatUpsert(chat) => self.apply(Delta::ChatUpsert(chat)),
+            LiveEvent::ChatUpsert(chat) | LiveEvent::NewChat(chat) => {
+                self.apply(Delta::ChatUpsert(chat))
+            }
             LiveEvent::ChatPosition(patch) => {
                 let chat_id = patch.chat_id;
                 self.patch_chat_row(chat_id, |row| {
@@ -1486,7 +1589,6 @@ impl<C: TgClient> Worker<C> {
                 });
                 self.publish_unread();
             }
-            LiveEvent::NewChat(chat) => self.apply(Delta::ChatUpsert(chat)),
             LiveEvent::ChatListMembership {
                 chat_id,
                 list,
@@ -1498,7 +1600,11 @@ impl<C: TgClient> Worker<C> {
             }
             LiveEvent::Resync => self.recover_after_lag().await,
             LiveEvent::Folders(folders) => self.apply(Delta::Folders(folders)),
-            LiveEvent::SendFailed { random_id, error } => {
+            LiveEvent::SendFailed {
+                random_id,
+                code,
+                error,
+            } => {
                 let found = self
                     .state
                     .messages
@@ -1510,7 +1616,9 @@ impl<C: TgClient> Worker<C> {
                     message.state = SendState::Failed;
                     self.apply(Delta::MessageUpsert(message));
                 }
-                self.report_error("Send failed", &anyhow::anyhow!(error));
+                if code != 406 {
+                    self.report_error("Send failed", &anyhow::anyhow!(error));
+                }
             }
             LiveEvent::Typing { chat_id, name } => {
                 if self.state.selected == Some(chat_id) && self.state.typing.as_ref() != Some(&name)
@@ -1631,7 +1739,7 @@ fn resolve_reply(state: &State, message: &mut Message) {
 
 /// Keep only targets the client can resolve: `Sender` must be a real user id.
 /// Channel/chat senders carry a negative chat id, which `get_user` rejects
-/// with 400 and aborts the whole batch in the TDLib client. `Chat` targets
+/// with 400 and aborts the whole batch in the `TDLib` client. `Chat` targets
 /// legitimately hold negative chat ids, so they pass unchanged.
 fn valid_avatar_targets(targets: Vec<AvatarTarget>) -> Vec<AvatarTarget> {
     targets
@@ -1677,6 +1785,64 @@ mod tests {
     use super::*;
     use crate::mock::MockTg;
 
+    #[tokio::test]
+    async fn retry_keeps_upload_route() {
+        let mock = MockTg::new();
+        mock.fail_uploads();
+        let (_tx, rx) = mpsc::unbounded_channel();
+        let (out, _deltas) = mpsc::unbounded_channel();
+        let mut worker = Worker::new(mock.clone(), mock.subscribe(), rx, out);
+        worker
+            .handle(UserAction::Attach {
+                chat: 10,
+                path: "photo.jpg".into(),
+            })
+            .await;
+        let outcome = worker.uploads.recv().await.unwrap();
+        worker.finish_upload(outcome);
+        let row = &worker.state.messages[&10][0];
+        assert_eq!(row.state, SendState::Failed);
+        let id = row.id;
+        worker.handle(UserAction::Retry { chat: 10, id }).await;
+        tokio::select! {
+            _ = worker.uploads.recv() => (),
+            text = worker.sends.recv() => panic!("text route received {:?}", text.unwrap().message.text),
+            () = tokio::time::sleep(std::time::Duration::from_secs(2)) => panic!("no retry"),
+        }
+    }
+
+    #[tokio::test]
+    async fn early_failure_is_final() {
+        let mock = MockTg::new();
+        let (_tx, rx) = mpsc::unbounded_channel();
+        let (out, _deltas) = mpsc::unbounded_channel();
+        let mut worker = Worker::new(mock.clone(), mock.subscribe(), rx, out);
+        worker.send_to(10, "fixture".into(), None);
+        let outcome = worker.sends.recv().await.unwrap();
+        worker
+            .live_event(LiveEvent::SendFailed {
+                random_id: outcome.message.random_id,
+                code: 400,
+                error: "fixture".into(),
+            })
+            .await;
+        assert_eq!(worker.state.messages[&10][0].state, SendState::Failed);
+        worker.finish_send(outcome);
+        assert_eq!(worker.state.messages[&10][0].state, SendState::Failed);
+    }
+
+    #[tokio::test]
+    async fn storage_limit_before_bootstrap() {
+        let mock = MockTg::new();
+        let (_tx, rx) = mpsc::unbounded_channel();
+        let (out, _deltas) = mpsc::unbounded_channel();
+        let mut worker = Worker::new(mock.clone(), mock.subscribe(), rx, out);
+        let limit = crate::persist::StorageLimit::Gib5;
+        worker.handle(UserAction::SetStorageLimit(limit)).await;
+        worker.bootstrap().await;
+        assert_eq!(*worker.storage_limit_tx.subscribe().borrow(), limit);
+    }
+
     fn unread_of(worker: &Worker<MockTg>, chat: i64) -> Option<u32> {
         worker
             .state
@@ -1720,7 +1886,7 @@ mod tests {
             is_contact: false,
             is_bot: false,
             initials: "A".into(),
-            color: 0x5288c1,
+            color: 0x52_88_c1,
             avatar: None,
             preview: Preview::Text(String::new()),
             preview_outgoing: false,
@@ -1746,7 +1912,7 @@ mod tests {
                 chat_id: 10,
                 sender_id: 2,
                 sender_name: "Ada".into(),
-                sender_color: 0x5288c1,
+                sender_color: 0x52_88_c1,
                 text: "hello".into(),
                 rich_text: None,
                 date: 1,
@@ -1783,7 +1949,7 @@ mod tests {
             is_contact: false,
             is_bot: false,
             initials: "A".into(),
-            color: 0x5288c1,
+            color: 0x52_88_c1,
             avatar: None,
             preview: Preview::Text(String::new()),
             preview_outgoing: false,
@@ -1810,7 +1976,7 @@ mod tests {
                 chat_id: 10,
                 sender_id: 2,
                 sender_name: "Ada".into(),
-                sender_color: 0x5288c1,
+                sender_color: 0x52_88_c1,
                 text: "hello".into(),
                 rich_text: None,
                 date: 1,
@@ -1853,7 +2019,7 @@ mod tests {
                 chat_id: 10,
                 sender_id: 2,
                 sender_name: "Ada".into(),
-                sender_color: 0x5288c1,
+                sender_color: 0x52_88_c1,
                 text: "post".into(),
                 rich_text: None,
                 date: 1,
@@ -1917,7 +2083,7 @@ mod tests {
             chat_id: 10,
             sender_id: 2,
             sender_name: "Ada".into(),
-            sender_color: 0x5288c1,
+            sender_color: 0x52_88_c1,
             text: String::new(),
             rich_text: None,
             date: 1,
@@ -2037,7 +2203,7 @@ mod tests {
                 .await
                 .expect("mock upload completes")
                 .expect("upload outcome is sent");
-        worker.finish_upload(outcome).await;
+        worker.finish_upload(outcome);
 
         let feed = worker.state.messages.get(&10).expect("sent attachment");
         assert_eq!(feed.len(), 1);
@@ -2237,7 +2403,7 @@ mod tests {
                 .await
                 .expect("failed upload completes")
                 .expect("failure outcome is sent");
-        worker.finish_upload(outcome).await;
+        worker.finish_upload(outcome);
 
         let feed = worker.state.messages.get(&10).expect("failed attachment");
         assert_eq!(feed.len(), 1);
@@ -2367,7 +2533,7 @@ mod tests {
             .handle(UserAction::React {
                 chat: 10,
                 id,
-                emoji: "рџ‘Ќ".into(),
+                emoji: "👍".into(),
             })
             .await;
 
@@ -2379,15 +2545,18 @@ mod tests {
         }
         assert_eq!(updates.len(), 2, "optimistic then rollback");
         assert_eq!(updates[0].len(), 1);
-        assert!(updates[1].is_empty());
-        assert!(worker
-            .state
-            .open_messages()
-            .iter()
-            .find(|message| message.id == id)
-            .expect("reacted row")
-            .reactions
-            .is_empty());
+        assert_eq!(updates[1].len(), 0);
+        assert_eq!(
+            worker
+                .state
+                .open_messages()
+                .iter()
+                .find(|message| message.id == id)
+                .expect("reacted row")
+                .reactions
+                .len(),
+            0
+        );
     }
 
     #[tokio::test]
@@ -2410,7 +2579,7 @@ mod tests {
             .clone()
             .expect("picker options stored");
         assert_eq!((chat, message), (10, id));
-        assert!(emojis.contains(&"рџ‘Ќ".to_owned()));
+        assert!(emojis.contains(&"👍".to_owned()));
         assert!(emojis.len() > 1, "picker offers more than the quick action");
     }
 
@@ -2428,7 +2597,7 @@ mod tests {
             .handle(UserAction::React {
                 chat: 10,
                 id,
-                emoji: "рџ‘Ќ".into(),
+                emoji: "👍".into(),
             })
             .await;
         loop {
@@ -2448,7 +2617,7 @@ mod tests {
             .expect("reacted message")
             .reactions;
         assert_eq!(reactions.len(), 1);
-        assert_eq!(reactions[0].emoji, "рџ‘Ќ");
+        assert_eq!(reactions[0].emoji, "👍");
         assert_eq!(reactions[0].count, 1);
         assert!(reactions[0].chosen);
     }
@@ -2678,7 +2847,7 @@ mod tests {
             .handle(UserAction::SendSticker {
                 chat: 10,
                 sticker: crate::model::StickerRef {
-                    emoji: "рџђ±".into(),
+                    emoji: "🐱".into(),
                     remote_id: "remote-cat".into(),
                     width: 512,
                     height: 512,
@@ -2728,7 +2897,7 @@ mod tests {
             is_contact: false,
             is_bot: false,
             initials: "A".into(),
-            color: 0x5288c1,
+            color: 0x52_88_c1,
             avatar: None,
             preview: Preview::Text("friday stale".into()),
             preview_outgoing: false,
@@ -2844,7 +3013,7 @@ mod tests {
                 chat_id: 11,
                 sender_id: 2,
                 sender_name: "Grace".into(),
-                sender_color: 0x5288c1,
+                sender_color: 0x52_88_c1,
                 text: "sunday hello".into(),
                 rich_text: None,
                 date: 1_797_200_000,
@@ -3054,7 +3223,7 @@ mod tests {
                 chat_id: 10,
                 sender_id: 2,
                 sender_name: "Ada".into(),
-                sender_color: 0x5288c1,
+                sender_color: 0x52_88_c1,
                 text: "stale".into(),
                 rich_text: None,
                 date: 1,
@@ -3096,7 +3265,7 @@ mod tests {
             is_contact: false,
             is_bot: false,
             initials: "A".into(),
-            color: 0x5288c1,
+            color: 0x52_88_c1,
             avatar: None,
             preview: Preview::Text(String::new()),
             preview_outgoing: false,
@@ -3148,7 +3317,7 @@ mod tests {
             chat_id: 10,
             sender_id: 1,
             sender_name: "Me".into(),
-            sender_color: 0x5288c1,
+            sender_color: 0x52_88_c1,
             text: "hi".into(),
             rich_text: None,
             date: 1,
@@ -3252,6 +3421,8 @@ mod tests {
             })
             .await;
 
+        let result = worker.search_task.join_next().await.unwrap().unwrap();
+        worker.finish_search(result);
         let mut hits = Vec::new();
         while let Ok(delta) = deltas.try_recv() {
             if let Delta::Search { hits: found, .. } = delta {
@@ -3321,13 +3492,11 @@ mod tests {
             group_sender_avatar_targets(&messages, -100, Some(ChatKind::Group), &cached),
             vec![AvatarTarget::Sender(3)]
         );
-        assert!(group_sender_avatar_targets(
-            &messages,
-            -100,
-            Some(ChatKind::Private),
-            &HashMap::new()
-        )
-        .is_empty());
+        assert_eq!(
+            group_sender_avatar_targets(&messages, -100, Some(ChatKind::Private), &HashMap::new())
+                .len(),
+            0
+        );
     }
 
     #[test]
@@ -3346,13 +3515,16 @@ mod tests {
             vec![AvatarTarget::Sender(7)]
         );
         let only_channels = vec![message(1, -100, -1_001_999, false)];
-        assert!(group_sender_avatar_targets(
-            &only_channels,
-            -100,
-            Some(ChatKind::Group),
-            &HashMap::new()
-        )
-        .is_empty());
+        assert_eq!(
+            group_sender_avatar_targets(
+                &only_channels,
+                -100,
+                Some(ChatKind::Group),
+                &HashMap::new()
+            )
+            .len(),
+            0
+        );
     }
 
     #[test]
@@ -3368,7 +3540,10 @@ mod tests {
         );
         // An all-invalid batch filters to empty, so `request_avatars`
         // returns before calling the client (no spurious warn).
-        assert!(valid_avatar_targets(vec![AvatarTarget::Sender(-1)]).is_empty());
+        assert_eq!(
+            valid_avatar_targets(vec![AvatarTarget::Sender(-1)]).len(),
+            0
+        );
     }
 
     fn message(id: i64, chat_id: i64, sender_id: i64, outgoing: bool) -> Message {
@@ -3418,7 +3593,7 @@ mod tests {
         let mut worker = Worker::new(mock.clone(), mock.subscribe(), action_rx, delta_tx);
         // Queue both sources before the worker starts, so the biased select
         // alone decides the order.
-        mock.incoming(10, "live");
+        let _ = mock.incoming(10, "live");
         action_tx
             .send(UserAction::ToggleEmoji)
             .expect("action queued");

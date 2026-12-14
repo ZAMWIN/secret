@@ -79,7 +79,7 @@ fn circular_mask(rgba: &[u8], width: u32, height: u32) -> Vec<u8> {
         for x in 0..width {
             let dx = x as f32 - center_x;
             let dy = y as f32 - center_y;
-            if dx * dx + dy * dy > radius * radius {
+            if dy.mul_add(dy, dx * dx) > radius * radius {
                 masked[(y * width + x) * 4 + 3] = 0;
             }
         }

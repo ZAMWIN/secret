@@ -68,7 +68,7 @@ impl Phase {
     }
 
     /// Map the internal phase to the public UI step.
-    fn public(self) -> Option<AuthStep> {
+    const fn public(self) -> Option<AuthStep> {
         match self {
             Self::PhoneRequired => None,
             Self::CodeRequired => Some(AuthStep::CodeRequired),
@@ -108,6 +108,9 @@ impl AuthSession {
     ///
     /// An already authorized session skips all login steps; `current_step`
     /// then reports [`AuthStep::LoggedIn`].
+    ///
+    /// # Errors
+    /// Fails if local storage or the protocol client cannot be initialized.
     pub async fn connect(api_id: i32, api_hash: &str, session_path: &Path) -> Result<Self> {
         prepare_session_file(session_path)?;
 
@@ -179,6 +182,9 @@ impl AuthSession {
     }
 
     /// Request a login code for `phone`. Never logs the phone number.
+    ///
+    /// # Errors
+    /// Fails on an invalid sign-in step or a rejected phone request.
     pub async fn submit_phone(&self, phone: &str) -> Result<AuthStep> {
         let phone = phone.trim();
         if phone.is_empty() {
@@ -199,6 +205,9 @@ impl AuthSession {
 
     /// Submit the login code. An invalid code keeps the flow on the code step.
     /// Never logs the code.
+    ///
+    /// # Errors
+    /// Fails on an invalid sign-in step or a rejected code.
     pub async fn submit_code(&self, code: &str) -> Result<AuthStep> {
         let mut state = self.state.lock().await;
         let token = state
@@ -226,28 +235,30 @@ impl AuthSession {
 
     /// Submit the 2FA password. An invalid password keeps the flow on the
     /// password step. Never logs the password.
+    ///
+    /// # Errors
+    /// Fails if the password challenge cannot be obtained or verified.
     pub async fn submit_password(&self, pass: &str) -> Result<AuthStep> {
         let mut state = self.state.lock().await;
         let next = state.phase.after_password()?;
-        let token = match state.password_token.take() {
-            Some(token) => token,
-            None => {
-                // Grammers consumes the token on transport/RPC errors. Obtain fresh SRP parameters on retry.
-                let password: tl::types::account::Password = self
-                    .client
-                    .invoke(&tl::functions::account::GetPassword {})
-                    .await
-                    .context("refresh 2fa parameters")?
-                    .into();
-                anyhow::ensure!(
-                    password.has_password
-                        && password.current_algo.is_some()
-                        && password.srp_id.is_some()
-                        && password.srp_b.is_some(),
-                    "missing 2fa parameters"
-                );
-                PasswordToken::new(password)
-            }
+        let token = if let Some(token) = state.password_token.take() {
+            token
+        } else {
+            // Grammers consumes the token on transport/RPC errors. Obtain fresh SRP parameters on retry.
+            let password: tl::types::account::Password = self
+                .client
+                .invoke(&tl::functions::account::GetPassword {})
+                .await
+                .context("refresh 2fa parameters")?
+                .into();
+            anyhow::ensure!(
+                password.has_password
+                    && password.current_algo.is_some()
+                    && password.srp_id.is_some()
+                    && password.srp_b.is_some(),
+                "missing 2fa parameters"
+            );
+            PasswordToken::new(password)
         };
 
         match self.client.check_password(token, pass).await {

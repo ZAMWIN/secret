@@ -18,6 +18,7 @@ use grammers_mtproto::transport::{Intermediate, Tagged, Transport};
 ///
 /// A non-empty `env_path` (e.g. `TG_SESSION_PATH`) wins; otherwise the file
 /// lives at `<data_dir>/tg-rs/session.sqlite`, per the project convention.
+#[must_use]
 pub fn resolve_session_path(env_path: Option<&str>, data_dir: &Path) -> PathBuf {
     match env_path {
         Some(path) if !path.is_empty() => PathBuf::from(path),
@@ -87,6 +88,9 @@ fn normalize_proxy_url(raw: Option<String>) -> Option<String> {
 /// a code / 2FA password. Neither the code nor the password is ever logged.
 /// The updates stream is not started: callers must persist the session before
 /// starting `Client::stream_updates` in a later stage.
+///
+/// # Errors
+/// Fails on connection, input, or sign-in errors.
 pub async fn login(
     api_id: i32,
     api_hash: &str,
@@ -133,6 +137,9 @@ pub async fn login(
 /// Interactive wrapper: read code/password from stdin and log in.
 ///
 /// Returns the path of the persisted session so the next stage can reopen it.
+///
+/// # Errors
+/// Fails if prompting, connecting or completing sign-in fails.
 pub async fn login_interactive(api_id: i32, api_hash: &str, phone: &str) -> Result<PathBuf> {
     let data_dir = dirs::data_dir().context("no data dir")?;
     let session_path =

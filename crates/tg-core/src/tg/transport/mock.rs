@@ -25,6 +25,7 @@ pub struct MockTg {
 
 impl MockTg {
     /// Return the transport and its observed sends.
+    #[must_use]
     pub fn new() -> (Self, mpsc::Receiver<MockSend>) {
         let (sends, requests) = mpsc::channel(16);
         (
@@ -37,6 +38,7 @@ impl MockTg {
     }
 
     /// Report the number of invalidation requests made by the test workflow.
+    #[must_use]
     pub fn sign_out_count(&self) -> usize {
         self.sign_outs.load(Ordering::Relaxed)
     }

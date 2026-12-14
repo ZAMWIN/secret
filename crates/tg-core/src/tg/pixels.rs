@@ -59,12 +59,16 @@ pub struct MediaPixels {
 
 impl MediaPixels {
     /// Return the decoded pixels and release the preview queue slot.
+    #[must_use]
     pub fn into_pixels(self) -> Pixels {
         self.pixels
     }
 }
 
 /// Load a media file with a bounded queue slot.
+///
+/// # Errors
+/// Fails if the media cannot be read or decoded.
 pub async fn load_media(path: PathBuf, size: MediaSize) -> Result<MediaPixels> {
     let slot = size.queue().acquire().await.context("media queue closed")?;
     let edge = match size {
@@ -79,6 +83,9 @@ pub async fn load_media(path: PathBuf, size: MediaSize) -> Result<MediaPixels> {
 }
 
 /// Decode one file off the worker thread with input and allocation limits.
+///
+/// # Errors
+/// Fails on file, image decoding, or blocking task errors.
 pub async fn load(path: PathBuf, edge: u32) -> Result<Pixels> {
     let permit = DECODERS.acquire().await.context("decoder closed")?;
     tokio::task::spawn_blocking(move || {

@@ -25,6 +25,7 @@ pub struct Acknowledgement {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LiveEvent {
     Disconnected(String),
+    Connected,
     /// The transport layer dropped updates (broadcast lag), so live
     /// state may be stale: the worker resyncs dialogs, folders and the
     /// open chat instead of trusting the partial stream.
@@ -32,6 +33,8 @@ pub enum LiveEvent {
     /// A later page of dialogs finished loading after the first one.
     DialogPage(Vec<Chat>),
     NewMessage(Message),
+    /// The adapter publishes dialog state separately from message enrichment.
+    FeedMessage(Message),
     Edited(Message),
     MediaReady {
         chat_id: ChatId,
@@ -71,6 +74,7 @@ pub enum LiveEvent {
     /// An optimistic send failed asynchronously after local acceptance.
     SendFailed {
         random_id: i64,
+        code: i32,
         error: String,
     },
     /// A chat row changed outside a new message (position, pin, last message).
@@ -312,6 +316,7 @@ pub trait TgClient: Send + Sync + 'static {
         &self,
         chat_id: ChatId,
         path: PathBuf,
+        random_id: i64,
     ) -> impl Future<Output = anyhow::Result<Message>> + Send;
     fn delete(
         &self,

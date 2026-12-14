@@ -25,12 +25,10 @@ use crate::theme::{rgb, ThemeTokens};
 pub(crate) const SCROLL_ID: &str = "dialog-list";
 const ROW_HEIGHT: f32 = layout_core::DIALOG_ROW_HEIGHT as f32;
 const OVERSCAN: usize = 4;
-const PANEL_PADDING: u16 = 6;
 const ROW_PADDING_H: u16 = 10;
 const ROW_PADDING_V: u16 = 8;
 const AVATAR_WIDTH: u32 = 46;
 const CONTENT_GAP: u32 = 12;
-const UNREAD_BADGE_RESERVED_WIDTH: u32 = 26;
 const PIN_WIDTH: u32 = 12;
 const MEDIA_ICON_WIDTH: u32 = 14;
 const MEDIA_ICON_GAP: u32 = 4;
@@ -49,6 +47,7 @@ pub fn view<'a>(
     // main-menu button lives at the rail's top, not beside search.
     let search = container(
         text_input("Search", &state.query)
+            .size(14)
             .on_input(Message::SearchInput)
             .padding([4, 6])
             .width(Fill)
@@ -97,7 +96,11 @@ pub fn view<'a>(
 
     container(
         Column::new()
-            .push(search)
+            .push(
+                container(search)
+                    .padding([0, 12])
+                    .center_y(u32::from(config.header_height)),
+            )
             .push(
                 scrollable(list)
                     .id(SCROLL_ID)
@@ -108,18 +111,16 @@ pub fn view<'a>(
                         height: viewport.bounds().height,
                     })
                     .style(ThemeTokens::themed_scrollbar),
-            )
-            .spacing(6),
+            ),
     )
     .width(u32::from(config.clamp_sidebar(config.sidebar_width)))
     .height(Fill)
-    .padding(PANEL_PADDING)
     .style(ThemeTokens::panel(tokens.sidebar_bg))
     .into()
 }
 
 fn row_window(count: usize, offset: f32, viewport: f32) -> Range<usize> {
-    let max_offset = (count as f32 * ROW_HEIGHT - viewport).max(0.0);
+    let max_offset = (count as f32).mul_add(ROW_HEIGHT, -viewport).max(0.0);
     let offset = offset.clamp(0.0, max_offset);
     let start = (offset / ROW_HEIGHT) as usize;
     let end = ((offset + viewport) / ROW_HEIGHT).ceil() as usize;
@@ -146,7 +147,7 @@ pub(crate) fn visible_avatar_requests(
 
 /// Sidebar preview tick for an outgoing last message (double when
 /// the peer has read it, single when only delivered).
-fn preview_tick(outgoing: bool, read: bool) -> Option<&'static str> {
+const fn preview_tick(outgoing: bool, read: bool) -> Option<&'static str> {
     if !outgoing {
         None
     } else if read {
@@ -164,6 +165,7 @@ fn semibold() -> iced::Font {
 }
 
 /// Cut a label to an approximate character budget for legacy callers.
+#[must_use]
 pub fn ellipsis(value: &str, max_chars: usize) -> String {
     let max_width = u32::try_from(max_chars)
         .unwrap_or(u32::MAX)
@@ -199,16 +201,8 @@ fn with_online_dot(
     stack![avatar, layer].into()
 }
 
-fn row_body_width(sidebar_width: u32, has_unread: bool) -> u32 {
-    let fixed = u32::from(PANEL_PADDING) * 2
-        + u32::from(ROW_PADDING_H) * 2
-        + AVATAR_WIDTH
-        + CONTENT_GAP
-        + if has_unread {
-            UNREAD_BADGE_RESERVED_WIDTH
-        } else {
-            0
-        };
+fn row_body_width(sidebar_width: u32) -> u32 {
+    let fixed = u32::from(ROW_PADDING_H) * 2 + AVATAR_WIDTH + CONTENT_GAP;
     sidebar_width.saturating_sub(fixed)
 }
 
@@ -221,7 +215,7 @@ fn dialog_row(
     selected: bool,
 ) -> Element<'static, Message> {
     let has_unread = show_unread && (chat.unread > 0 || chat.unread_mark);
-    let body_width = row_body_width(sidebar_width, has_unread);
+    let body_width = row_body_width(sidebar_width);
     let date_width = measure_text(&date, 13);
     // Right-side decorations in the head line (tdesktop dialogs):
     // verified badge after the name, preview ticks before the date,
@@ -236,14 +230,17 @@ fn dialog_row(
     };
     let verified_width = if chat.verified { 18 } else { 0 };
     let bot_width = if chat.is_bot { 18 } else { 0 };
-    let gaps = 4 * (u32::from(chat.verified) + u32::from(chat.is_bot) + u32::from(ticks.is_some()));
+    let gaps =
+        4 * (1 + u32::from(chat.verified) + u32::from(chat.is_bot) + u32::from(ticks.is_some()));
     let name_width = body_width
         .saturating_sub(date_width)
         .saturating_sub(ticks_width)
         .saturating_sub(verified_width)
         .saturating_sub(bot_width)
         .saturating_sub(gaps);
-    let badge = if chat.muted {
+    let badge = if selected {
+        iced::Color::WHITE
+    } else if chat.muted {
         tokens.muted
     } else {
         tokens.unread_badge
@@ -253,7 +250,7 @@ fn dialog_row(
     let subdued = if selected {
         iced::Color {
             a: 0.78,
-            ..tokens.text
+            ..iced::Color::WHITE
         }
     } else {
         tokens.muted
@@ -261,12 +258,14 @@ fn dialog_row(
     let name = text(ellipsis_width(&chat.title, name_width, 15))
         .font(semibold())
         .size(15)
-        .color(tokens.text)
-        .width(iced::Length::Fixed(name_width as f32))
+        .color(if selected {
+            iced::Color::WHITE
+        } else {
+            tokens.text
+        })
+        .width(name_width)
         .wrapping(Wrapping::None);
-    let mut head = row![]
-        .spacing(4)
-        .width(iced::Length::Fixed(body_width as f32));
+    let mut head = row![].spacing(4).width(body_width);
     if chat.is_bot {
         if let Some(icon) = crate::icons::td_icon("dialogs_dialogs_bot__muted", 14) {
             head = head.push(icon);
@@ -291,7 +290,7 @@ fn dialog_row(
                 } else {
                     tokens.muted
                 })
-                .width(iced::Length::Fixed(ticks_width as f32))
+                .width(ticks_width)
                 .wrapping(Wrapping::None),
         );
     }
@@ -299,11 +298,18 @@ fn dialog_row(
         text(date)
             .size(13)
             .color(subdued)
-            .width(iced::Length::Fixed(date_width as f32))
+            .width(date_width)
             .wrapping(Wrapping::None),
     );
     // tdesktop paints the pin at the end of the preview line, not by the name.
-    let preview_width = body_width.saturating_sub(if chat.pinned { PIN_WIDTH } else { 0 });
+    let reserved = if has_unread {
+        22 + 8 * u32::try_from(chat.unread.to_string().len()).unwrap_or(10)
+    } else if chat.pinned {
+        PIN_WIDTH
+    } else {
+        0
+    };
+    let preview_width = body_width.saturating_sub(reserved);
     let preview = if chat.draft.is_empty() {
         preview_row(&chat.preview, preview_width, tokens, subdued)
     } else {
@@ -314,24 +320,44 @@ fn dialog_row(
             subdued,
         )
     };
-    let preview: Element<'static, Message> = if chat.pinned {
+    let preview: Element<'static, Message> = if has_unread {
+        let count = if chat.unread > 0 {
+            chat.unread.to_string()
+        } else {
+            String::new()
+        };
+        let pill = container(text(count).font(semibold()).size(12).color(if selected {
+            tokens.dialog_active
+        } else {
+            iced::Color::WHITE
+        }))
+        .padding([2, 6])
+        .style(ThemeTokens::badge(badge));
         row![
-            preview,
-            svg(icons::handle("map-pin"))
-                .width(PIN_WIDTH)
-                .height(PIN_WIDTH)
+            container(preview).width(preview_width),
+            container(pill).align_right(Fill)
         ]
-        .width(iced::Length::Fixed(body_width as f32))
+        .align_y(iced::Center)
+        .width(body_width)
         .into()
+    } else if chat.pinned {
+        row![preview, icons::td_icon("dialogs_dialogs_pinned__muted", 12)]
+            .width(body_width)
+            .into()
     } else {
         preview
     };
     let body = Column::new()
-        .width(iced::Length::Fixed(body_width as f32))
+        .width(body_width)
         .spacing(3)
         .push(head)
         .push(preview);
-    let avatar: Element<'static, Message> = if let Some(avatar) = &chat.avatar {
+    let avatar: Element<'static, Message> = if chat.kind == tg_app::model::ChatKind::Saved {
+        container(icons::td_icon("menu_saved_messages__light", 26))
+            .center(AVATAR_WIDTH)
+            .style(ThemeTokens::avatar(tokens.accent))
+            .into()
+    } else if let Some(avatar) = &chat.avatar {
         image(crate::avatar::handle(avatar))
             .width(AVATAR_WIDTH)
             .height(AVATAR_WIDTH)
@@ -345,42 +371,22 @@ fn dialog_row(
             .into()
     };
     let avatar = with_online_dot(avatar, chat.online, tokens);
-    let mut content = row![avatar, body]
+    let content = row![avatar, body]
         .spacing(CONTENT_GAP)
         .padding([ROW_PADDING_V, ROW_PADDING_H])
         .align_y(iced::alignment::Vertical::Center);
-    if has_unread {
-        let badge: Element<'static, Message> = if chat.unread > 0 {
-            container(
-                text(chat.unread.to_string())
-                    .font(semibold())
-                    .size(12)
-                    .color(tokens.text),
-            )
-            .style(ThemeTokens::badge(badge))
-            .padding([2, 8])
-            .into()
-        } else {
-            // A chat marked unread by hand has no counter, only a dot.
-            container(Space::new())
-                .center(8)
-                .style(ThemeTokens::avatar(badge))
-                .into()
-        };
-        content = content.push(badge);
-    }
     button(container(content).height(Fill))
         .width(Fill)
         .height(ROW_HEIGHT)
         .padding(0)
         .clip(true)
-        .style(ThemeTokens::flat_button(
+        .style(tokens.list_row(
             if selected {
                 tokens.dialog_active
             } else {
                 tokens.sidebar_bg
             },
-            tokens.text,
+            selected,
         ))
         .on_press(Message::Action(UserAction::SelectChat(chat.id)))
         .into()
@@ -406,15 +412,15 @@ fn preview_row(
                 text(ellipsis_width(&format!("{name}:"), sender_width, 14))
                     .size(14)
                     .color(rgb(*color))
-                    .width(iced::Length::Fixed(sender_width as f32))
+                    .width(sender_width)
                     .wrapping(Wrapping::None),
                 text(ellipsis_width(body, body_width, 14))
                     .size(14)
                     .color(body_color)
-                    .width(iced::Length::Fixed(body_width as f32))
+                    .width(body_width)
                     .wrapping(Wrapping::None),
             ]
-            .width(iced::Length::Fixed(width as f32))
+            .width(width)
             .spacing(2)
             .into()
         }
@@ -432,10 +438,10 @@ fn preview_row(
                 text(ellipsis_width(&label, label_width, 14))
                     .size(14)
                     .color(tokens.link)
-                    .width(iced::Length::Fixed(label_width as f32))
+                    .width(label_width)
                     .wrapping(Wrapping::None),
             ]
-            .width(iced::Length::Fixed(width as f32))
+            .width(width)
         }
         .spacing(4)
         .into(),
@@ -460,12 +466,12 @@ fn archived_row(
     sidebar_width: u32,
 ) -> Element<'static, Message> {
     let count = state.chats.iter().filter(|chat| chat.archived).count();
-    let body_width = row_body_width(sidebar_width, false);
+    let body_width = row_body_width(sidebar_width);
     let avatar = container(svg(icons::handle("archive-fill")).width(26).height(26))
         .center(AVATAR_WIDTH)
         .style(ThemeTokens::avatar(tokens.accent));
     let body = Column::new()
-        .width(iced::Length::Fixed(body_width as f32))
+        .width(body_width)
         .spacing(3)
         .push(
             text("Archived")
@@ -511,7 +517,7 @@ fn archived_row(
 }
 
 /// Pressing the archived row switches the dialog list to the archived folder.
-fn archived_action() -> Message {
+const fn archived_action() -> Message {
     Message::Action(UserAction::SelectFolder(1))
 }
 
@@ -577,7 +583,7 @@ mod tests {
     fn a_thousand_dialogs_keep_constant_scroll_height_and_reach_the_last_row() {
         let count = 1_000;
         let viewport = 600.0;
-        for offset in [0.0, 31_234.0, count as f32 * ROW_HEIGHT - viewport] {
+        for offset in [0.0, 31_234.0, (count as f32).mul_add(ROW_HEIGHT, -viewport)] {
             let window = row_window(count, offset, viewport);
             assert!(window.len() <= 20, "built {} rows", window.len());
             assert_eq!(

@@ -15,7 +15,8 @@ pub enum Category {
 
 impl Category {
     /// English label shown as a section header.
-    pub fn label(self) -> &'static str {
+    #[must_use]
+    pub const fn label(self) -> &'static str {
         match self {
             Self::Smileys => "Smileys",
             Self::Gestures => "Gestures",
@@ -158,6 +159,7 @@ pub const EMOJIS: [Emoji; 24] = [
 ];
 
 /// Filter by a case-insensitive name fragment.
+#[must_use]
 pub fn search(query: &str) -> Vec<Emoji> {
     let needle = query.trim().to_lowercase();
     EMOJIS

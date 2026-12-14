@@ -32,10 +32,14 @@ const PAGE_SIZE: usize = 30;
 pub struct GlobalCursor(GlobalSearchIter);
 
 impl GlobalCursor {
+    #[must_use]
     pub fn new(client: &Client, query: &str) -> Self {
         Self(client.search_all_messages().query(query))
     }
 
+    ///
+    /// # Errors
+    /// Returns an error when fetching the next page fails.
     pub async fn page(&mut self) -> Result<(Vec<SearchHit>, bool)> {
         let mut hits = Vec::with_capacity(PAGE_SIZE);
         for _ in 0..PAGE_SIZE {
@@ -64,10 +68,14 @@ impl GlobalCursor {
 pub struct ChatCursor(SearchIter);
 
 impl ChatCursor {
+    #[must_use]
     pub fn new(client: &Client, peer: PeerRef, query: &str) -> Self {
         Self(client.search_messages(peer).query(query))
     }
 
+    ///
+    /// # Errors
+    /// Returns an error when fetching the next page fails.
     pub async fn page(&mut self) -> Result<(Vec<MessageInfo>, bool)> {
         let mut hits = Vec::with_capacity(PAGE_SIZE);
         for _ in 0..PAGE_SIZE {
@@ -81,12 +89,15 @@ impl ChatCursor {
 }
 
 /// Find Telegram peers by name or public username.
+///
+/// # Errors
+/// Returns the error from the peer search request.
 pub async fn search_peers(client: &Client, query: &str) -> Result<Vec<SearchHit>> {
     let rpc = tl::functions::contacts::Search {
         broadcasts: false,
         bots: false,
         q: query.trim_start_matches('@').to_owned(),
-        limit: PAGE_SIZE as i32,
+        limit: i32::try_from(PAGE_SIZE)?,
     };
     let tl::enums::contacts::Found::Found(found) =
         client.invoke(&rpc).await.context("search peers")?;
@@ -136,7 +147,7 @@ mod tests {
                 auth: grammers_client::session::types::PeerAuth::default(),
             },
             message_id: Some(42),
-            kind: Default::default(),
+            kind: super::DialogKind::default(),
         };
         assert_eq!(hit.title, "Alice");
         assert_eq!(hit.preview, "hello");

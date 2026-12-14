@@ -21,6 +21,7 @@ use crate::utils::{date_format, text_parser};
 const MAX_REPLY_PREVIEWS: usize = 32;
 
 /// Stable UI key that preserves Telegram's full-width id and peer kind.
+#[must_use]
 pub fn chat_key(peer: PeerId) -> String {
     peer.bot_api_dialog_id()
         .map_or_else(|| "self".into(), |id| id.to_string())
@@ -69,6 +70,7 @@ pub enum DialogKind {
 }
 
 impl DialogKind {
+    #[must_use]
     pub fn of(peer: &Peer) -> Self {
         match peer {
             Peer::User(user) if user.is_self() => Self::Saved,
@@ -164,7 +166,7 @@ pub struct ReplyPreview {
     pub text: String,
 }
 
-/// One page of dialogs and whether the server has no more to deliver.#[derive(Debug, Clone, PartialEq, Eq)]
+/// One page of dialogs and whether the server has no more to deliver.
 pub struct DialogPage {
     /// Conversations in this page, pinned first.
     pub dialogs: Vec<DialogInfo>,
@@ -173,6 +175,7 @@ pub struct DialogPage {
 }
 
 /// Create a paged iterator over the account's dialogs.
+#[must_use]
 pub fn new_dialog_iter(client: &Client) -> DialogIter {
     // Grammers batches RPCs internally; its .limit() caps the entire cursor.
     client.iter_dialogs()
@@ -194,16 +197,13 @@ pub async fn list_dialogs(iter: &mut DialogIter, count: usize) -> Result<DialogP
         let started = crate::perf::start();
         let next = iter.next().await;
         crate::perf::record("dialog_iter_next", started);
-        match next.context("fetch dialogs")? {
-            Some(dialog) => {
-                if let Some(info) = dialog_info(&dialog) {
-                    result.push(info);
-                }
+        if let Some(dialog) = next.context("fetch dialogs")? {
+            if let Some(info) = dialog_info(&dialog) {
+                result.push(info);
             }
-            None => {
-                exhausted = true;
-                break;
-            }
+        } else {
+            exhausted = true;
+            break;
         }
     }
 
@@ -282,6 +282,9 @@ async fn raw_folders(client: &Client) -> Result<tl::types::messages::DialogFilte
 }
 
 /// Set a custom folder pin while preserving the server's other filter fields.
+///
+/// # Errors
+/// Fails if the folder or peer cannot be updated.
 pub async fn pin_in_folder(
     client: &Client,
     id: i32,
@@ -516,13 +519,16 @@ pub struct History {
 /// this is the cursor used to extend history upwards without refetching it.
 /// Sender references already in `known_senders` are reused instead of asking
 /// the server again.
+///
+/// # Errors
+/// Returns an error when the history page cannot be fetched.
 pub async fn get_history(
     client: &Client,
     peer: &PeerRef,
     read_outbox_max_id: i32,
     limit: usize,
     offset_id: Option<i32>,
-    known_senders: &HashMap<i64, PeerRef>,
+    known_senders: &HashMap<i64, PeerRef, impl std::hash::BuildHasher + Sync>,
 ) -> Result<History> {
     let mut messages = client.iter_messages(*peer).limit(limit);
     if let Some(id) = offset_id {
@@ -689,6 +695,7 @@ fn message_reactions(message: &Message) -> Vec<ReactionInfo> {
 }
 
 /// Convert a TL reactions block into plain counters, skipping unsupported kinds.
+#[must_use]
 pub fn reactions_from(reactions: &tl::enums::MessageReactions) -> Vec<ReactionInfo> {
     let tl::enums::MessageReactions::Reactions(block) = reactions;
     block
@@ -769,8 +776,9 @@ fn message_snapshot(parts: SnapshotParts<'_>) -> MessageInfo {
 /// Build the optimistic bubble shown before the server answers.
 ///
 /// The same `random_id` identifies the row and the actual Telegram request.
+#[must_use]
 pub fn optimistic_message(text: &str, random_id: i64) -> MessageInfo {
-    let date = chrono::Utc::now().timestamp() as i32;
+    let date = i32::try_from(chrono::Utc::now().timestamp()).unwrap_or(i32::MAX);
     let magnitude = (random_id.unsigned_abs() % u64::from(i32::MAX as u32)).max(1);
     MessageInfo {
         text: text.to_owned(),
@@ -779,7 +787,7 @@ pub fn optimistic_message(text: &str, random_id: i64) -> MessageInfo {
         sender: None,
         sender_name: Some("Me".into()),
         date,
-        id: -(magnitude as i32),
+        id: -i32::try_from(magnitude).unwrap_or(1),
         random_id,
         reply_to: None,
         reply_preview: None,
@@ -793,7 +801,7 @@ pub fn optimistic_message(text: &str, random_id: i64) -> MessageInfo {
 }
 
 /// Read the unread counter out of the raw dialog entry.
-fn unread_count(raw: &tl::enums::Dialog) -> i32 {
+const fn unread_count(raw: &tl::enums::Dialog) -> i32 {
     match raw {
         tl::enums::Dialog::Dialog(dialog) => dialog.unread_count,
         tl::enums::Dialog::Folder(folder) => {
@@ -804,7 +812,7 @@ fn unread_count(raw: &tl::enums::Dialog) -> i32 {
 }
 
 /// Pinned flag from the raw dialog entry.
-fn is_pinned(raw: &tl::enums::Dialog) -> bool {
+const fn is_pinned(raw: &tl::enums::Dialog) -> bool {
     match raw {
         tl::enums::Dialog::Dialog(dialog) => dialog.pinned,
         tl::enums::Dialog::Folder(folder) => folder.pinned,
@@ -822,7 +830,7 @@ fn is_archived(raw: &tl::enums::Dialog) -> bool {
 }
 
 /// Read-to marker for outgoing messages in this conversation.
-fn read_outbox_max_id(raw: &tl::enums::Dialog) -> i32 {
+const fn read_outbox_max_id(raw: &tl::enums::Dialog) -> i32 {
     match raw {
         tl::enums::Dialog::Dialog(dialog) => dialog.read_outbox_max_id,
         tl::enums::Dialog::Folder(_) | tl::enums::Dialog::Community(_) => 0,
@@ -830,7 +838,7 @@ fn read_outbox_max_id(raw: &tl::enums::Dialog) -> i32 {
 }
 
 /// Unix timestamp from the raw message, without extra date dependencies.
-fn date_timestamp(message: &Message) -> i32 {
+const fn date_timestamp(message: &Message) -> i32 {
     match &message.raw {
         tl::enums::Message::Empty(_) => 0,
         tl::enums::Message::Message(message) => message.date,
@@ -839,7 +847,7 @@ fn date_timestamp(message: &Message) -> i32 {
 }
 
 /// A sent message is read once the peer's read marker reaches its id.
-fn outgoing_is_read(id: i32, read_outbox_max_id: i32) -> bool {
+const fn outgoing_is_read(id: i32, read_outbox_max_id: i32) -> bool {
     id <= read_outbox_max_id
 }
 
@@ -860,7 +868,7 @@ enum MediaLabel {
 }
 
 /// Classify grammers media so the UI can show a stable placeholder.
-fn media_label(media: Option<&Media>) -> MediaLabel {
+const fn media_label(media: Option<&Media>) -> MediaLabel {
     match media {
         Some(Media::Sticker(_)) => MediaLabel::Sticker,
         Some(_) => MediaLabel::Media,
@@ -1096,7 +1104,7 @@ mod tests {
             top_reactors: None,
         });
 
-        assert!(super::reactions_from(&reactions).is_empty());
+        assert_eq!(super::reactions_from(&reactions).len(), 0);
     }
 
     #[test]
@@ -1171,7 +1179,7 @@ mod tests {
         assert_eq!(folders[0].id, 2);
         assert_eq!(folders[0].title, "Work");
         assert_eq!(folders[0].include_peers, vec![PeerId::user(7).unwrap()]);
-        assert!(folders[0].exclude_peers.is_empty());
+        assert_eq!(folders[0].exclude_peers.len(), 0);
         assert!(folders[0].exclude_archived);
     }
 
@@ -1181,7 +1189,7 @@ mod tests {
             tags_enabled: false,
             filters: vec![tl::enums::DialogFilter::Default],
         });
-        assert!(folders.is_empty());
+        assert_eq!(folders.len(), 0);
     }
 
     #[test]

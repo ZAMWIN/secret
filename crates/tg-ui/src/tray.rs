@@ -102,7 +102,7 @@ impl TrayShared {
         // SAFETY: hwnd was created by tray_thread and outlives the app;
         // the struct is fully initialized below before the call.
         let mut data = NOTIFYICONDATAW {
-            cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+            cbSize: u32::try_from(size_of::<NOTIFYICONDATAW>()).unwrap_or_default(),
             hWnd: windows::Win32::Foundation::HWND(self.hwnd as *mut _),
             uID: self.uid,
             uFlags: NIF_INFO,
@@ -114,7 +114,7 @@ impl TrayShared {
         // SAFETY: data is a valid NOTIFYICONDATAW for a registered icon.
         unsafe {
             data.Anonymous.uTimeout = 5000;
-            let _ = Shell_NotifyIconW(NIM_MODIFY, &data);
+            let _ = Shell_NotifyIconW(NIM_MODIFY, &raw const data);
         }
     }
 
@@ -125,14 +125,14 @@ impl TrayShared {
 
         // SAFETY: same registered icon as install; struct initialized.
         let data = NOTIFYICONDATAW {
-            cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+            cbSize: u32::try_from(size_of::<NOTIFYICONDATAW>()).unwrap_or_default(),
             hWnd: windows::Win32::Foundation::HWND(self.hwnd as *mut _),
             uID: self.uid,
             ..Default::default()
         };
         // SAFETY: valid NOTIFYICONDATAW for NIM_DELETE (hWnd/uID only).
         unsafe {
-            let _ = Shell_NotifyIconW(NIM_DELETE, &data);
+            let _ = Shell_NotifyIconW(NIM_DELETE, &raw const data);
             let _ = PostThreadMessageW(
                 self.thread_id,
                 WM_CLOSE,
@@ -186,7 +186,7 @@ fn tray_thread(ready: std::sync::mpsc::SyncSender<Option<(isize, u32)>>) {
     ) -> windows::Win32::Foundation::LRESULT {
         // WM_APP (0x8000) + 1 callback; mouse messages in loword.
         if msg == 0x8001 {
-            let mouse = (lparam.0 & 0xffff) as u32;
+            let mouse = u32::try_from(lparam.0 & 0xffff).unwrap_or_default();
             if mouse == 0x0202 || mouse == 0x0203 {
                 if let Some(sender) = EVENTS.get() {
                     let _ = sender.send(TrayEvent::Clicked);
@@ -215,7 +215,7 @@ fn tray_thread(ready: std::sync::mpsc::SyncSender<Option<(isize, u32)>>) {
     };
     // SAFETY: wc is fully initialized; class registration failure other
     // than "already exists" is treated as fatal for the tray only.
-    let _ = unsafe { RegisterClassW(&wc) };
+    let _ = unsafe { RegisterClassW(&raw const wc) };
 
     let hwnd = match unsafe {
         CreateWindowExW(
@@ -240,16 +240,13 @@ fn tray_thread(ready: std::sync::mpsc::SyncSender<Option<(isize, u32)>>) {
         }
     };
 
-    let (hicon, color_bmp, mask_bmp) = match make_tray_icon() {
-        Some(parts) => parts,
-        None => {
-            let _ = ready.send(None);
-            return;
-        }
+    let Some((hicon, color_bmp, mask_bmp)) = make_tray_icon() else {
+        let _ = ready.send(None);
+        return;
     };
 
     let mut data = NOTIFYICONDATAW {
-        cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+        cbSize: u32::try_from(size_of::<NOTIFYICONDATAW>()).unwrap_or_default(),
         hWnd: hwnd,
         uID: 1,
         uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP,
@@ -259,7 +256,7 @@ fn tray_thread(ready: std::sync::mpsc::SyncSender<Option<(isize, u32)>>) {
     };
     copy_wide(&mut data.szTip, "tg-rs");
     // SAFETY: data fully initialized for NIM_ADD on a live window.
-    let added = unsafe { Shell_NotifyIconW(NIM_ADD, &data).as_bool() };
+    let added = unsafe { Shell_NotifyIconW(NIM_ADD, &raw const data).as_bool() };
     if !added {
         let _ = ready.send(None);
         return;
@@ -271,9 +268,9 @@ fn tray_thread(ready: std::sync::mpsc::SyncSender<Option<(isize, u32)>>) {
     // SAFETY: standard Win32 pump for this thread's message window.
     unsafe {
         let mut msg = MSG::default();
-        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
-            let _ = TranslateMessage(&msg);
-            DispatchMessageW(&msg);
+        while GetMessageW(&raw mut msg, None, 0, 0).as_bool() {
+            let _ = TranslateMessage(&raw const msg);
+            DispatchMessageW(&raw const msg);
         }
     }
     // The icon outlived the loop only if the window died early; best
@@ -281,8 +278,8 @@ fn tray_thread(ready: std::sync::mpsc::SyncSender<Option<(isize, u32)>>) {
     // SAFETY: bitmaps were created by make_tray_icon on this thread
     // and are no longer referenced after the pump exits.
     unsafe {
-        let _ = DeleteObject(HGDIOBJ(color_bmp.0 as *mut _));
-        let _ = DeleteObject(HGDIOBJ(mask_bmp.0 as *mut _));
+        let _ = DeleteObject(HGDIOBJ(color_bmp.0.cast()));
+        let _ = DeleteObject(HGDIOBJ(mask_bmp.0.cast()));
         let _ = windows::Win32::UI::WindowsAndMessaging::DestroyIcon(hicon);
     }
 }
@@ -376,7 +373,7 @@ fn make_tray_icon() -> Option<(
     // selects a top-down DIB matching tray_icon_pixels row order.
     let info = BITMAPINFO {
         bmiHeader: BITMAPINFOHEADER {
-            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biSize: u32::try_from(size_of::<BITMAPINFOHEADER>()).unwrap_or_default(),
             biWidth: 32,
             biHeight: -32,
             biPlanes: 1,
@@ -388,13 +385,23 @@ fn make_tray_icon() -> Option<(
     };
     let mut bits: *mut c_void = std::ptr::null_mut();
     // SAFETY: info outlives the call; bits receives the DIB buffer.
-    let color = unsafe { CreateDIBSection(None, &info, DIB_RGB_COLORS, &mut bits, None, 0).ok()? };
+    let color = unsafe {
+        CreateDIBSection(
+            None,
+            &raw const info,
+            DIB_RGB_COLORS,
+            &raw mut bits,
+            None,
+            0,
+        )
+        .ok()?
+    };
     if bits.is_null() {
         return None;
     }
     // SAFETY: bits points to a 32*32*4 writable DIB buffer we own.
     unsafe {
-        std::ptr::copy_nonoverlapping(pixels.as_ptr(), bits as *mut u8, pixels.len());
+        std::ptr::copy_nonoverlapping(pixels.as_ptr(), bits.cast::<u8>(), pixels.len());
     }
     // SAFETY: monochrome mask bitmap, bits set from tray_icon_mask.
     let mask_bmp = unsafe { CreateBitmap(32, 32, 1, 1, None) };
@@ -403,7 +410,11 @@ fn make_tray_icon() -> Option<(
     }
     // SAFETY: mask buffer length matches 32 rows * 4 bytes.
     unsafe {
-        SetBitmapBits(mask_bmp, mask.len() as u32, mask.as_ptr() as *const c_void);
+        SetBitmapBits(
+            mask_bmp,
+            u32::try_from(mask.len()).unwrap_or_default(),
+            mask.as_ptr().cast::<c_void>(),
+        );
     }
     let icon_info = ICONINFO {
         fIcon: windows::core::BOOL(1),
@@ -413,7 +424,7 @@ fn make_tray_icon() -> Option<(
         hbmColor: color,
     };
     // SAFETY: ICONINFO references live bitmaps created above.
-    let hicon = unsafe { CreateIconIndirect(&icon_info).ok()? };
+    let hicon = unsafe { CreateIconIndirect(&raw const icon_info).ok()? };
     Some((hicon, color, mask_bmp))
 }
 

@@ -36,6 +36,7 @@ pub struct Span {
 /// Supported: `**bold**`, `_italic_`, `~~strike~~`, `` `code` ``,
 /// `[label](url)`, `@mention`, `<u>underline</u>` and `<font …>text</font>`.
 /// A backslash makes the next character literal. Unknown markers stay plain.
+#[must_use]
 pub fn parse(text: &str) -> Vec<Span> {
     let chars: Vec<char> = text.chars().collect();
     let mut spans = Vec::new();
@@ -44,15 +45,12 @@ pub fn parse(text: &str) -> Vec<Span> {
 
     while index < chars.len() {
         if chars[index] == '\\' {
-            match chars.get(index + 1) {
-                Some(&escaped) => {
-                    plain.push(escaped);
-                    index += 2;
-                }
-                None => {
-                    plain.push('\\');
-                    index += 1;
-                }
+            if let Some(&escaped) = chars.get(index + 1) {
+                plain.push(escaped);
+                index += 2;
+            } else {
+                plain.push('\\');
+                index += 1;
             }
             continue;
         }
@@ -179,8 +177,7 @@ fn mention(chars: &[char], index: usize) -> Option<(Span, usize)> {
     let end = chars[index + 1..]
         .iter()
         .position(|ch| ch.is_whitespace())
-        .map(|offset| index + 1 + offset)
-        .unwrap_or(chars.len());
+        .map_or(chars.len(), |offset| index + 1 + offset);
     Some((
         Span {
             text: chars[index..end].iter().collect(),
@@ -200,7 +197,7 @@ fn find(chars: &[char], from: usize, needle: &[char]) -> Option<usize> {
 }
 
 /// First unescaped `target` at or after `from`.
-fn find_unescaped(chars: &[char], from: usize, target: char) -> Option<usize> {
+const fn find_unescaped(chars: &[char], from: usize, target: char) -> Option<usize> {
     let mut index = from;
     while index < chars.len() {
         match chars[index] {
@@ -238,6 +235,7 @@ fn flush(spans: &mut Vec<Span>, plain: &mut String) {
 }
 
 /// Plain-text projection used for sidebar previews and copy-to-clipboard.
+#[must_use]
 pub fn plain_text(spans: &[Span]) -> String {
     spans.iter().map(|span| span.text.as_str()).collect()
 }

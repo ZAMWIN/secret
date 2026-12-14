@@ -7,6 +7,7 @@
 use crate::model::SearchHit;
 
 /// Relevance score; higher is better.
+#[must_use]
 pub fn score(hit: &SearchHit, query: &str) -> u8 {
     let title = hit.title.to_lowercase();
     let snippet = hit.snippet.to_lowercase();
@@ -32,6 +33,7 @@ pub fn score(hit: &SearchHit, query: &str) -> u8 {
 }
 
 /// Merge two result sets, keeping the first occurrence of each message id.
+#[must_use]
 pub fn merge(primary: Vec<SearchHit>, secondary: Vec<SearchHit>) -> Vec<SearchHit> {
     let mut seen = std::collections::BTreeSet::new();
     let mut merged = Vec::new();
@@ -45,6 +47,7 @@ pub fn merge(primary: Vec<SearchHit>, secondary: Vec<SearchHit>) -> Vec<SearchHi
 }
 
 /// Rank hits and cap the result list.
+#[must_use]
 pub fn rank(hits: Vec<SearchHit>, query: &str, cap: usize) -> Vec<SearchHit> {
     let mut ranked: Vec<(u8, SearchHit)> = hits
         .into_iter()

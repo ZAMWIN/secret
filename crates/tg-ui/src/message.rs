@@ -34,7 +34,7 @@ pub enum SettingsPage {
 #[allow(clippy::large_enum_variant)] // Delta payloads dominate; iced boxes messages at runtime anyway
 pub enum Message {
     /// Transport message tagged with its connection attempt.
-    Connection(u64, Box<Message>),
+    Connection(u64, Box<Self>),
     /// The worker subscription is live.
     Ready(Arc<mpsc::UnboundedSender<UserAction>>),
     /// An incremental state change from the worker.
@@ -63,9 +63,9 @@ pub enum Message {
     SettingsBack,
     /// Proxy form field edited: 0 host, 1 port, 2 secret, 3 username, 4 password.
     ProxyFormEdited { field: u8, value: String },
-    /// Swap the proxy form kind (MTProto <-> SOCKS5).
+    /// Swap the proxy form kind (`MTProto` <-> SOCKS5).
     ProxyKindToggle,
-    /// Submit the proxy form (validates, then sends AddProxy).
+    /// Submit the proxy form (validates, then sends `AddProxy`).
     ProxyAddSubmit,
     /// Rail Edit pressed; folder management is not implemented yet.
     EditFolders,
@@ -99,13 +99,13 @@ pub enum Message {
     ToggleSenderAvatars,
     /// Cycle the renderer preference (takes effect on restart).
     CycleRenderer,
-    /// Cycle the TDLib files-cache cap preference.
+    /// Cycle the `TDLib` files-cache cap preference.
     CycleStorageLimit,
-    /// Measured size of the TDLib files directory (bytes).
+    /// Measured size of the `TDLib` files directory (bytes).
     StorageSize(u64),
     /// Toggle the About/diagnostics panel.
     ToggleAbout,
-    /// Measured TDLib db/files directory sizes for About (bytes each).
+    /// Measured `TDLib` db/files directory sizes for About (bytes each).
     AboutSizes { db: u64, files: u64 },
     /// Open a search hit: select its chat and jump to the message.
     OpenSearchHit { chat: i64, id: Option<i64> },
@@ -123,7 +123,7 @@ pub enum Message {
     LoginSubmit,
     /// Establish a fresh connection using the current startup configuration.
     Reconnect,
-    /// Cycle the proxy route (Direct / MTProto / SOCKS) and reconnect.
+    /// Cycle the proxy route (Direct / `MTProto` / SOCKS) and reconnect.
     CycleProxyRoute,
     /// Copy text to the system clipboard.
     Copy(String),
@@ -173,8 +173,8 @@ pub enum Message {
     FolderTitleEdited(String),
     /// Cycle the folder icon choice (-1/+1).
     FolderIconCycle { dir: i8 },
-    /// Toggle a folder form flag by index (see settings_folders_page).
-    FolderBoolToggle(u8),
+    /// Toggle a folder form flag by index (see `settings_folders_page`).
+    FolderBoolToggle(usize),
     /// Toggle a chat in the form's pinned list.
     FolderPinToggle(i64),
     /// Move a folder up/down in the list order.
@@ -228,7 +228,7 @@ mod tests {
     #[test]
     fn messages_are_cloneable_for_tasks() {
         let message = Message::Action(UserAction::ToggleEmoji);
-        let clone = message.clone();
+        let clone = message;
         assert!(matches!(clone, Message::Action(UserAction::ToggleEmoji)));
     }
 }

@@ -1,10 +1,10 @@
-//! TDLib update translation: live app events and file-download completion.
+//! `TDLib` update translation: live app events and file-download completion.
 //!
 //! [`LiveBridge`] subscribes to the client's update fan-out, keeps the small
 //! shared state the [`crate::td_real::TdTg`] methods need (pending downloads and
 //! chat folders) and republishes what the worker understands as
 //! [`LiveEvent`]s. Downloads become `MediaReady`, `FullPhotoReady` or
-//! `AvatarReady` once TDLib reports the file as locally complete.
+//! `AvatarReady` once `TDLib` reports the file as locally complete.
 
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
@@ -25,7 +25,7 @@ use crate::td_real::{map_message, map_reactions};
 /// safety net for anything larger.
 const LIVE_BUFFER: usize = 8192;
 
-/// Map one TDLib chat list to the model list kind (folder ids already
+/// Map one `TDLib` chat list to the model list kind (folder ids already
 /// offset into model space).
 fn list_kind(list: &tdlib_rs::enums::ChatList) -> crate::model::ChatListKind {
     match list {
@@ -37,7 +37,7 @@ fn list_kind(list: &tdlib_rs::enums::ChatList) -> crate::model::ChatListKind {
     }
 }
 
-/// Map one TDLib `ChatPosition` payload into the plain patch the
+/// Map one `TDLib` `ChatPosition` payload into the plain patch the
 /// worker applies (T20 redesign: no re-read of the chat).
 fn position_patch(
     chat_id: ChatId,
@@ -57,7 +57,7 @@ const LIGHTBOX_EDGE: u32 = 1440;
 /// Decoded long edge for inline media previews (display slot ≈480 px).
 const MEDIA_PREVIEW_EDGE: u32 = 720;
 
-/// What a pending file download should become when TDLib completes it.
+/// What a pending file download should become when `TDLib` completes it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Download {
     Media { chat_id: ChatId, message_id: MsgId },
@@ -65,11 +65,11 @@ pub enum Download {
     Avatar(AvatarTarget),
 }
 
-/// Pending downloads keyed by TDLib file id.
+/// Pending downloads keyed by `TDLib` file id.
 ///
 /// Shared between the client methods, which register a request, and the
 /// update loop, which consumes it when the file is complete.
-/// Bounded buffer for a send-success update that arrived before the
+/// Bounded buffer for a terminal send update that arrived before the
 /// `sendMessage` response registered its local id (cap + TTL, oldest
 /// evicted first).
 const EARLY_ACK_CAP: usize = 64;
@@ -77,18 +77,40 @@ const EARLY_ACK_TTL: Duration = Duration::from_secs(10);
 
 /// One buffered early acknowledgement.
 struct EarlyAck {
-    old_id: i64,
-    new_id: i64,
-    date: i64,
+    key: (ChatId, MsgId),
+    result: SendResult,
     at: Instant,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum SendResult {
+    Sent(MsgId, i64),
+    Failed(i32, String),
+}
+
+impl SendResult {
+    fn event(self, random_id: i64) -> LiveEvent {
+        match self {
+            Self::Sent(id, date) => LiveEvent::Acknowledged {
+                random_id,
+                id,
+                date,
+            },
+            Self::Failed(code, error) => LiveEvent::SendFailed {
+                random_id,
+                code,
+                error,
+            },
+        }
+    }
 }
 
 #[derive(Default)]
 pub struct Pending {
     files: HashMap<i32, Download>,
-    /// TDLib local message id -> the worker's optimistic random id, so
+    /// `TDLib` local message id -> the worker's optimistic random id, so
     /// `updateMessageSendSucceeded/Failed` can acknowledge the right row.
-    acks: HashMap<i64, i64>,
+    acks: HashMap<(ChatId, MsgId), i64>,
     early_acks: VecDeque<EarlyAck>,
 }
 
@@ -108,55 +130,49 @@ impl Pending {
             .retain(|ack| now.duration_since(ack.at) < EARLY_ACK_TTL);
     }
 
-    /// Buffer a send-success whose local id has not registered yet.
-    pub fn record_early_ack(&mut self, old_id: i64, new_id: i64, date: i64, now: Instant) {
-        self.prune_early_acks(now);
-        if let Some(existing) = self.early_acks.iter_mut().find(|ack| ack.old_id == old_id) {
-            existing.new_id = new_id;
-            existing.date = date;
-            existing.at = now;
-            return;
+    /// Match or buffer under one lock so registration cannot slip between the two.
+    fn complete(
+        &mut self,
+        key: (ChatId, MsgId),
+        result: SendResult,
+        now: Instant,
+    ) -> Option<LiveEvent> {
+        if let Some(random_id) = self.acks.remove(&key) {
+            return Some(result.event(random_id));
         }
+        self.prune_early_acks(now);
+        self.early_acks.retain(|ack| ack.key != key);
         self.early_acks.push_back(EarlyAck {
-            old_id,
-            new_id,
-            date,
+            key,
+            result,
             at: now,
         });
         while self.early_acks.len() > EARLY_ACK_CAP {
             self.early_acks.pop_front();
         }
-    }
-
-    /// Remember which optimistic row a local TDLib message id belongs to.
-    /// Returns the buffered acknowledgement when the success update won
-    /// the race against this registration.
-    pub fn register_ack(
-        &mut self,
-        local_id: i64,
-        random_id: i64,
-        now: Instant,
-    ) -> Option<(i64, i64)> {
-        self.prune_early_acks(now);
-        if let Some(position) = self
-            .early_acks
-            .iter()
-            .position(|ack| ack.old_id == local_id)
-        {
-            let early = self.early_acks.remove(position)?;
-            return Some((early.new_id, early.date));
-        }
-        self.acks.insert(local_id, random_id);
         None
     }
 
-    /// Remove and return the optimistic random id for a local message id.
-    pub fn take_ack(&mut self, local_id: i64) -> Option<i64> {
-        self.acks.remove(&local_id)
+    /// Remember which optimistic row a local `TDLib` message id belongs to.
+    /// Returns the buffered acknowledgement when the success update won
+    /// the race against this registration.
+    fn register_ack(
+        &mut self,
+        key: (ChatId, MsgId),
+        random_id: i64,
+        now: Instant,
+    ) -> Option<LiveEvent> {
+        self.prune_early_acks(now);
+        if let Some(position) = self.early_acks.iter().position(|ack| ack.key == key) {
+            let early = self.early_acks.remove(position)?;
+            return Some(early.result.event(random_id));
+        }
+        self.acks.insert(key, random_id);
+        None
     }
 }
 
-/// Live-event bridge shared by the TDLib adapter and the worker.
+/// Live-event bridge shared by the `TDLib` adapter and the worker.
 pub struct LiveBridge {
     live: broadcast::Sender<LiveEvent>,
     pending: Arc<Mutex<Pending>>,
@@ -176,6 +192,7 @@ impl Default for LiveBridge {
 
 impl LiveBridge {
     /// Create the bridge; nothing is subscribed until [`Self::spawn`].
+    #[must_use]
     pub fn new() -> Self {
         let (live, _) = broadcast::channel(LIVE_BUFFER);
         Self {
@@ -189,40 +206,49 @@ impl LiveBridge {
     }
 
     /// Receiver for app-level live events.
+    #[must_use]
     pub fn subscribe(&self) -> broadcast::Receiver<LiveEvent> {
         self.live.subscribe()
     }
 
-    /// Publish an event immediately (for files TDLib already has locally).
+    /// Publish an event immediately (for files `TDLib` already has locally).
     pub fn emit(&self, event: LiveEvent) {
         let _ = self.live.send(event);
     }
 
     /// The shared pending-download map.
+    #[must_use]
     pub fn pending(&self) -> Arc<Mutex<Pending>> {
         Arc::clone(&self.pending)
     }
 
-    /// Map a TDLib local message id to the worker's optimistic random id,
+    /// Map a `TDLib` local message id to the worker's optimistic random id,
     /// registered when the `sendMessage` response comes back.
-    pub async fn register_ack(&self, local_id: i64, random_id: i64) {
-        let early = self
+    pub async fn register_ack(&self, chat_id: ChatId, local_id: i64, random_id: i64) {
+        let early =
+            self.pending
+                .lock()
+                .await
+                .register_ack((chat_id, local_id), random_id, Instant::now());
+        if let Some(event) = early {
+            self.emit(event);
+        }
+    }
+
+    async fn complete_send(&self, chat_id: ChatId, local_id: MsgId, result: SendResult) {
+        let event = self
             .pending
             .lock()
             .await
-            .register_ack(local_id, random_id, Instant::now());
-        if let Some((new_id, date)) = early {
-            self.emit(LiveEvent::Acknowledged {
-                random_id,
-                id: new_id,
-                date,
-            });
+            .complete((chat_id, local_id), result, Instant::now());
+        if let Some(event) = event {
+            self.emit(event);
         }
     }
 
     /// Chat folder summaries from the latest `updateChatFolders`.
     ///
-    /// TDLib announces folders asynchronously after login, so wait briefly for
+    /// `TDLib` announces folders asynchronously after login, so wait briefly for
     /// the first announcement; an empty list falls back to All/Archived only.
     pub async fn folder_infos(
         &self,
@@ -283,6 +309,10 @@ impl LiveBridge {
     async fn handle(self: &Arc<Self>, update: Update, client: &TdClient) {
         match update {
             Update::NewMessage(update) => {
+                // The optimistic row owns this send until a terminal update arrives.
+                if update.message.is_outgoing && update.message.sending_state.is_some() {
+                    return;
+                }
                 // Off-loop: sender-name resolution can cost an RPC on a
                 // cache miss, and the bridge loop must keep draining
                 // td-core during a sync burst or the transport buffer
@@ -294,8 +324,8 @@ impl LiveBridge {
                 let names = Arc::clone(&self.sender_names);
                 let message = map_message(&update.message);
                 tokio::spawn(async move {
-                    let message = named(message, &client, &names).await;
-                    bridge.emit(LiveEvent::NewMessage(message));
+                    let message = Box::pin(named(message, &client, &names)).await;
+                    bridge.emit(LiveEvent::FeedMessage(message));
                 });
             }
             Update::MessageContent(update) => {
@@ -349,37 +379,34 @@ impl LiveBridge {
                 // typing updates repeat for seconds and must not each
                 // cost a get_chat round-trip on the bridge loop.
                 let cached = { self.typing_names.lock().await.get(&update.chat_id).cloned() };
-                match cached {
-                    Some(name) => {
-                        self.emit(LiveEvent::Typing {
-                            chat_id: update.chat_id,
-                            name,
-                        });
-                    }
-                    None => {
-                        let bridge = Arc::clone(self);
-                        let client = client.clone();
-                        let chat_id = update.chat_id;
-                        tokio::spawn(async move {
-                            let name = match td_core::call(tdlib_rs::functions::get_chat(
-                                chat_id,
-                                client.id(),
-                            ))
-                            .await
-                            {
-                                Ok(tdlib_rs::enums::Chat::Chat(chat)) => chat.title,
-                                _ => "Peer".into(),
-                            };
-                            {
-                                let mut cache = bridge.typing_names.lock().await;
-                                if cache.len() >= 512 {
-                                    cache.clear();
-                                }
-                                cache.insert(chat_id, name.clone());
+                if let Some(name) = cached {
+                    self.emit(LiveEvent::Typing {
+                        chat_id: update.chat_id,
+                        name,
+                    });
+                } else {
+                    let bridge = Arc::clone(self);
+                    let client = client.clone();
+                    let chat_id = update.chat_id;
+                    tokio::spawn(async move {
+                        let name = match td_core::call(tdlib_rs::functions::get_chat(
+                            chat_id,
+                            client.id(),
+                        ))
+                        .await
+                        {
+                            Ok(tdlib_rs::enums::Chat::Chat(chat)) => chat.title,
+                            _ => "Peer".into(),
+                        };
+                        {
+                            let mut cache = bridge.typing_names.lock().await;
+                            if cache.len() >= 512 {
+                                cache.clear();
                             }
-                            bridge.emit(LiveEvent::Typing { chat_id, name });
-                        });
-                    }
+                            cache.insert(chat_id, name.clone());
+                        }
+                        bridge.emit(LiveEvent::Typing { chat_id, name });
+                    });
                 }
             }
             Update::UserStatus(update) => {
@@ -388,58 +415,28 @@ impl LiveBridge {
                     online: matches!(update.status, tdlib_rs::enums::UserStatus::Online(_)),
                 });
             }
-            Update::ConnectionState(update) => {
-                if matches!(update.state, ConnectionState::WaitingForNetwork) {
+            Update::ConnectionState(update) => match update.state {
+                ConnectionState::WaitingForNetwork => {
                     self.emit(LiveEvent::Disconnected("network unavailable".into()));
                 }
-            }
+                ConnectionState::Ready => self.emit(LiveEvent::Connected),
+                _ => {}
+            },
             Update::MessageSendSucceeded(update) => {
-                let random_id = self.pending.lock().await.take_ack(update.old_message_id);
-                match random_id {
-                    Some(random_id) => self.emit(LiveEvent::Acknowledged {
-                        random_id,
-                        id: update.message.id,
-                        date: i64::from(update.message.date),
-                    }),
-                    // The sendMessage response may not have registered
-                    // its local id yet (different paths race); buffer the
-                    // ack briefly so registration can consume it.
-                    None => {
-                        self.pending.lock().await.record_early_ack(
-                            update.old_message_id,
-                            update.message.id,
-                            i64::from(update.message.date),
-                            Instant::now(),
-                        );
-                        tracing::debug!(
-                            old_message_id = update.old_message_id,
-                            "send succeeded before its id registered; buffered"
-                        );
-                    }
-                }
+                self.complete_send(
+                    update.message.chat_id,
+                    update.old_message_id,
+                    SendResult::Sent(update.message.id, i64::from(update.message.date)),
+                )
+                .await;
             }
             Update::MessageSendFailed(update) => {
-                let random_id = self.pending.lock().await.take_ack(update.old_message_id);
-                match random_id {
-                    Some(random_id) => self.emit(LiveEvent::SendFailed {
-                        random_id,
-                        error: format!(
-                            "TDLib error {}: {}",
-                            update.error.code, update.error.message
-                        ),
-                    }),
-                    None => {
-                        // Off-loop like NewMessage (see there).
-                        let bridge = Arc::clone(self);
-                        let client = client.clone();
-                        let names = Arc::clone(&self.sender_names);
-                        let message = map_message(&update.message);
-                        tokio::spawn(async move {
-                            let message = named(message, &client, &names).await;
-                            bridge.emit(LiveEvent::Edited(message));
-                        });
-                    }
-                }
+                self.complete_send(
+                    update.message.chat_id,
+                    update.old_message_id,
+                    SendResult::Failed(update.error.code, update.error.message),
+                )
+                .await;
             }
             Update::ChatPosition(update) => {
                 self.emit(LiveEvent::ChatPosition(position_patch(
@@ -475,9 +472,13 @@ impl LiveBridge {
                         });
                     }
                     None => {
-                        for patch in positions {
-                            self.emit(LiveEvent::ChatPosition(patch));
-                        }
+                        self.emit(LiveEvent::ChatLastMessage {
+                            chat_id: update.chat_id,
+                            preview: crate::model::Preview::Empty,
+                            date: 0,
+                            preview_outgoing: false,
+                            positions,
+                        });
                     }
                 }
             }
@@ -562,11 +563,11 @@ impl LiveBridge {
                 return;
             }
         };
-        let message = named(map_message(&message), client, &self.sender_names).await;
+        let message = Box::pin(named(map_message(&message), client, &self.sender_names)).await;
         self.emit(LiveEvent::Edited(message));
     }
 
-    /// Track a requested file; deliver it now when TDLib already has it.
+    /// Track a requested file; deliver it now when `TDLib` already has it.
     pub async fn expect(self: &Arc<Self>, file: &tdlib_rs::types::File, download: Download) {
         self.pending.lock().await.insert(file.id, download);
         if file.local.is_downloading_completed && !file.local.path.is_empty() {
@@ -654,7 +655,7 @@ impl LiveBridge {
     }
 }
 
-/// Coarse error class for logs from detached fetch tasks: the TDLib
+/// Coarse error class for logs from detached fetch tasks: the `TDLib`
 /// code when available, never the free-form message (which can carry
 /// paths or peer data).
 pub(crate) fn error_class(error: &anyhow::Error) -> String {
@@ -673,7 +674,7 @@ fn raster(pixels: tg_core::tg::pixels::Pixels) -> RasterImage {
     }
 }
 
-/// Fill a live message's sender name, which TDLib does not include.
+/// Fill a live message's sender name, which `TDLib` does not include.
 /// Names are cached: the bridge loop is sequential, so resolving the same
 /// sender on every live message would stall all later updates behind RPCs.
 async fn named(
@@ -724,7 +725,7 @@ async fn named(
 
 #[cfg(test)]
 mod tests {
-    use super::{Download, Pending};
+    use super::{Download, LiveEvent, Pending, SendResult};
 
     #[test]
     fn error_classes_hide_free_text() {
@@ -789,10 +790,29 @@ mod tests {
     #[test]
     fn a_pending_ack_is_consumed_once() {
         let mut pending = Pending::default();
-        pending.register_ack(4242, 77, std::time::Instant::now());
-        assert_eq!(pending.take_ack(4242), Some(77));
-        assert_eq!(pending.take_ack(4242), None);
-        assert_eq!(pending.take_ack(1), None);
+        let now = std::time::Instant::now();
+        pending.register_ack((1, 4242), 77, now);
+        pending.register_ack((2, 4242), 78, now);
+        assert_eq!(
+            pending.complete((1, 4242), SendResult::Sent(1, 2), now),
+            Some(LiveEvent::Acknowledged {
+                random_id: 77,
+                id: 1,
+                date: 2
+            })
+        );
+        assert_eq!(
+            pending.complete((1, 4242), SendResult::Sent(1, 2), now),
+            None
+        );
+        assert_eq!(
+            pending.complete((2, 4242), SendResult::Failed(400, "failed".into()), now),
+            Some(LiveEvent::SendFailed {
+                random_id: 78,
+                code: 400,
+                error: "failed".into()
+            })
+        );
     }
 
     #[test]
@@ -815,38 +835,65 @@ mod tests {
         // response registered the local id: the buffered ack must be
         // handed to that registration instead of being dropped.
         let mut pending = Pending::default();
-        pending.record_early_ack(10, 50, 123, std::time::Instant::now());
-        assert_eq!(
-            pending.register_ack(10, 99, std::time::Instant::now()),
-            Some((50, 123))
+        pending.complete(
+            (1, 10),
+            SendResult::Sent(50, 123),
+            std::time::Instant::now(),
         );
         assert_eq!(
-            pending.take_ack(10),
+            pending.register_ack((1, 10), 99, std::time::Instant::now()),
+            Some(LiveEvent::Acknowledged {
+                random_id: 99,
+                id: 50,
+                date: 123
+            })
+        );
+        assert_eq!(
+            pending.acks.get(&(1, 10)),
             None,
             "mapping was consumed, not stored"
         );
 
-        // The normal order is untouched.
-        assert_eq!(
-            pending.register_ack(11, 98, std::time::Instant::now()),
-            None
+        pending.complete(
+            (1, 11),
+            SendResult::Failed(406, "fixture".into()),
+            std::time::Instant::now(),
         );
-        assert_eq!(pending.take_ack(11), Some(98));
+        assert_eq!(
+            pending.register_ack((1, 11), 98, std::time::Instant::now()),
+            Some(LiveEvent::SendFailed {
+                random_id: 98,
+                code: 406,
+                error: "fixture".into()
+            })
+        );
     }
 
     #[test]
     fn early_acks_expire_and_the_buffer_is_bounded() {
         let mut pending = Pending::default();
         let now = std::time::Instant::now();
-        pending.record_early_ack(1, 100, 1, now - std::time::Duration::from_secs(11));
-        assert_eq!(pending.register_ack(1, 99, now), None, "stale ack expired");
+        pending.complete(
+            (1, 1),
+            SendResult::Sent(100, 1),
+            now - std::time::Duration::from_secs(11),
+        );
+        assert_eq!(
+            pending.register_ack((1, 1), 99, now),
+            None,
+            "stale ack expired"
+        );
 
         for id in 0..80 {
-            pending.record_early_ack(1000 + id, 2000 + id, 5, now);
+            pending.complete((1, 1000 + id), SendResult::Sent(2000 + id, 5), now);
         }
-        assert_eq!(pending.register_ack(1000, 77, now), None, "oldest evicted");
+        assert_eq!(
+            pending.register_ack((1, 1000), 77, now),
+            None,
+            "oldest evicted"
+        );
         assert!(
-            pending.register_ack(1079, 78, now).is_some(),
+            pending.register_ack((1, 1079), 78, now).is_some(),
             "newest retained"
         );
     }

@@ -1,4 +1,4 @@
-//! Resolve the DC id that the MTProxy must put into its transport init.
+//! Resolve the DC id that the `MTProxy` must put into its transport init.
 //!
 //! grammers asks for a concrete Telegram DC IP through SOCKS5; the proxy only
 //! receives a DC *id*, so we translate the destination address here.
@@ -9,15 +9,15 @@ use std::net::IpAddr;
 pub const DEFAULT_DC: i16 = 2;
 
 /// Map a Telegram datacenter address to its DC id.
-pub fn dc_id(ip: IpAddr) -> i16 {
+pub const fn dc_id(ip: IpAddr) -> i16 {
     match ip {
         IpAddr::V4(v4) => match v4.octets() {
-            [149, 154, 175, 10] | [149, 154, 175, 50] | [149, 154, 175, 53] => 1,
-            [149, 154, 167, 40] | [149, 154, 167, 41] | [149, 154, 167, 51] => 2,
-            [149, 154, 175, 100] | [149, 154, 175, 101] | [149, 154, 175, 117] => 3,
-            [149, 154, 167, 91] | [149, 154, 167, 92] | [149, 154, 167, 220] => 4,
+            [149, 154, 175, 10 | 50 | 53] => 1,
+            [149, 154, 167, 40 | 41 | 51] => 2,
+            [149, 154, 175, 100 | 101 | 117] => 3,
+            [149, 154, 167, 91 | 92 | 220] => 4,
             [149, 154, 171, 5] | [91, 108, 56, _] => 5,
-            [91, 105, 192, _] | [91, 105, 193, _] => 203,
+            [91, 105, 192 | 193, _] => 203,
             _ => DEFAULT_DC,
         },
         IpAddr::V6(v6) => match v6.octets() {

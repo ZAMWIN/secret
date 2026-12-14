@@ -14,6 +14,7 @@ use tg_app::model::{Chat, ChatKind, Message, Preview, SendState};
 use tg_app::State;
 
 /// Working set in bytes, or zero where the platform API is unavailable.
+#[must_use]
 pub fn working_set_bytes() -> u64 {
     #[cfg(windows)]
     {
@@ -26,7 +27,7 @@ pub fn working_set_bytes() -> u64 {
         let size = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
         // SAFETY: the handle is the current pseudo-handle and the counter
         // struct is valid for the lifetime of this call.
-        let ok = unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut counters, size) };
+        let ok = unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &raw mut counters, size) };
         if ok.as_bool() {
             counters.WorkingSetSize as u64
         } else {
@@ -47,7 +48,7 @@ fn fixture_chat(id: i64) -> Chat {
         is_contact: false,
         is_bot: false,
         initials: "F".into(),
-        color: 0x5288c1,
+        color: 0x52_88_c1,
         avatar: None,
         preview: Preview::Text("fixture".into()),
         preview_outgoing: false,
@@ -74,7 +75,7 @@ fn fixture_message(id: i64, chat_id: i64) -> Message {
         chat_id,
         sender_id: 1,
         sender_name: "Fixture".into(),
-        sender_color: 0x6ab3f3,
+        sender_color: 0x6a_b3_f3,
         text: format!("message {id} with enough words to exercise wrapping"),
         rich_text: None,
         date: chrono::Utc::now().timestamp() - id * 60,
@@ -95,6 +96,9 @@ fn fixture_message(id: i64, chat_id: i64) -> Message {
 }
 
 /// Run the workload and print a short report.
+///
+/// # Errors
+/// Fails if the sample data cannot be prepared.
 pub fn run() -> anyhow::Result<()> {
     let idle = working_set_bytes();
     let start = Instant::now();
@@ -115,7 +119,9 @@ pub fn run() -> anyhow::Result<()> {
     for batch in state.open_messages().chunks(100) {
         let tick = Instant::now();
         for message in batch {
-            let _ = layout_core::wrap_text(&message.text, 456, |s| s.chars().count() as u32);
+            let _ = layout_core::wrap_text(&message.text, 456, |s| {
+                u32::try_from(s.chars().count()).unwrap_or(u32::MAX)
+            });
         }
         worst = worst.max(tick.elapsed().as_millis());
     }

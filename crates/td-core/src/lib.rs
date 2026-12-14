@@ -1,6 +1,6 @@
-//! TDLib adapter for tg-rs.
+//! `TDLib` adapter for tg-rs.
 //!
-//! TDLib delivers everything as JSON updates, so one [`TdClient`] owns a
+//! `TDLib` delivers everything as JSON updates, so one [`TdClient`] owns a
 //! `tdjson` instance and republishes its update stream to the application.
 
 mod auth;
@@ -15,13 +15,13 @@ use std::time::Duration;
 use tdlib_rs::enums::Update;
 use tokio::sync::broadcast;
 
-/// Update buffer for slow subscribers; TDLib updates are small but frequent.
+/// Update buffer for slow subscribers; `TDLib` updates are small but frequent.
 /// Sized for a startup sync burst after days offline (owner log
 /// 2026-12-13: 833 events skipped at 256 while bootstrap ran); the
 /// `Err(Lagged)` resync signal remains the safety net beyond it.
 const UPDATE_BUFFER: usize = 8192;
 
-/// The process-wide TDLib update fan-out.
+/// The process-wide `TDLib` update fan-out.
 ///
 /// `td_receive` is global and blocking, so exactly one thread drains it and
 /// every client filters the stream by its own client id. Starting a second
@@ -54,7 +54,7 @@ fn updates() -> &'static broadcast::Sender<(Update, i32)> {
     })
 }
 
-/// Updates addressed to one TDLib client.
+/// Updates addressed to one `TDLib` client.
 pub struct UpdateStream {
     client_id: i32,
     updates: broadcast::Receiver<(Update, i32)>,
@@ -68,6 +68,9 @@ impl UpdateStream {
     /// so the caller must resync (refetch) rather than trust partial
     /// state. The stream itself stays open after a lag; it ends only
     /// when the forwarding thread ends (`Err(Closed)`).
+    ///
+    /// # Errors
+    /// Returns lag when updates were lost or closed when the producer stops.
     pub async fn recv(&mut self) -> Result<Update, broadcast::error::RecvError> {
         loop {
             match self.updates.recv().await {
@@ -79,10 +82,10 @@ impl UpdateStream {
     }
 }
 
-/// Everything TDLib needs before it can talk to Telegram.
+/// Everything `TDLib` needs before it can talk to Telegram.
 #[derive(Debug, Clone)]
 pub struct TdlibParameters {
-    /// TDLib's own database directory (not the grammers session).
+    /// `TDLib`'s own database directory (not the grammers session).
     pub database_directory: PathBuf,
     /// Where downloaded files are stored.
     pub files_directory: PathBuf,
@@ -96,7 +99,7 @@ pub struct TdlibParameters {
     pub use_test_dc: bool,
 }
 
-/// One TDLib client with its update fan-out.
+/// One `TDLib` client with its update fan-out.
 ///
 /// The blocking `td_receive` loop runs on its own thread; subscribers consume
 /// updates on the async side. Dropping the client does not stop the loop, which
@@ -106,11 +109,11 @@ pub struct TdClient {
     id: i32,
 }
 
-/// The client reused across reconnects: one TDLib instance per process keeps
+/// The client reused across reconnects: one `TDLib` instance per process keeps
 /// the database lock while the app is running.
 static SHARED: tokio::sync::Mutex<Option<TdClient>> = tokio::sync::Mutex::const_new(None);
 
-/// A TDLib failure with its typed server code, so callers can classify it
+/// A `TDLib` failure with its typed server code, so callers can classify it
 /// (for example the silent 406) instead of parsing the message text.
 #[derive(Debug)]
 pub struct TdError {
@@ -128,7 +131,8 @@ impl std::fmt::Display for TdError {
 
 impl std::error::Error for TdError {}
 
-/// Whether an error chain contains the silent TDLib code 406.
+/// Whether an error chain contains the silent `TDLib` code 406.
+#[must_use]
 pub fn is_ignored(error: &anyhow::Error) -> bool {
     error.chain().any(|cause| {
         cause
@@ -137,7 +141,7 @@ pub fn is_ignored(error: &anyhow::Error) -> bool {
     })
 }
 
-/// An MTProto proxy secret as TDLib expects it: `dd`/`ee` prefix optional,
+/// An `MTProto` proxy secret as `TDLib` expects it: `dd`/`ee` prefix optional,
 /// then exactly 32 hex characters. The secret itself is never logged.
 fn valid_mtproto_secret(secret: &str) -> bool {
     let hex = secret.trim();
@@ -148,7 +152,7 @@ fn valid_mtproto_secret(secret: &str) -> bool {
     hex.len() == 32 && hex.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
-/// Upper bound for one TDLib request. Local database calls answer in
+/// Upper bound for one `TDLib` request. Local database calls answer in
 /// milliseconds; network-backed ones (a cold chat's history) can take
 /// seconds on a slow link, but never minutes. The bound exists because
 /// the worker awaits `history` inline: without it, a single tdjson
@@ -175,6 +179,9 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// an error and invite a duplicate retry. Use [`call_mutating`] for
 /// those; their confirmation arrives via tdjson send succeeded/failed
 /// events.
+///
+/// # Errors
+/// Returns a protocol error, a task failure, or a read timeout.
 pub async fn call<F, T>(future: F) -> anyhow::Result<T>
 where
     F: std::future::Future<Output = Result<T, tdlib_rs::types::Error>> + Send + 'static,
@@ -186,6 +193,9 @@ where
 /// Run one typed **mutating** request on its own task, without a
 /// timeout. Panic containment is identical to [`call`]; only the
 /// clock is missing (see there for why mutations must not time out).
+///
+/// # Errors
+/// Returns a protocol error or failure of the isolated request task.
 pub async fn call_mutating<F, T>(future: F) -> anyhow::Result<T>
 where
     F: std::future::Future<Output = Result<T, tdlib_rs::types::Error>> + Send + 'static,
@@ -249,6 +259,9 @@ impl TdClient {
     /// version. A mismatch almost always means a foreign DLL and would
     /// otherwise surface later as decode panics; refuse to start
     /// unless `TG_RS_ALLOW_TD_VERSION_MISMATCH=1` is set.
+    ///
+    /// # Errors
+    /// Fails when the runtime version is unavailable or differs from the schema pin.
     pub async fn check_version(&self) -> anyhow::Result<()> {
         let value = call(tdlib_rs::functions::get_option(
             "version".to_owned(),
@@ -276,7 +289,8 @@ impl TdClient {
         Ok(())
     }
 
-    /// Create a TDLib client and join the update fan-out.
+    /// Create a `TDLib` client and join the update fan-out.
+    #[must_use]
     pub fn new() -> Self {
         Self {
             id: tdlib_rs::create_client(),
@@ -286,27 +300,28 @@ impl TdClient {
     /// The process-wide client, created once and reused by reconnects.
     pub async fn shared() -> Self {
         let mut shared = SHARED.lock().await;
-        match shared.as_ref() {
-            Some(client) => client.clone(),
-            None => {
-                let client = Self::new();
-                *shared = Some(client.clone());
-                client
-            }
+        if let Some(client) = shared.as_ref() {
+            client.clone()
+        } else {
+            let client = Self::new();
+            *shared = Some(client.clone());
+            client
         }
     }
 
-    /// Forget the shared client once TDLib has closed it (after logout).
+    /// Forget the shared client once `TDLib` has closed it (after logout).
     pub async fn reset_shared() {
         *SHARED.lock().await = None;
     }
 
-    /// The TDLib client id used by every request.
-    pub fn id(&self) -> i32 {
+    /// The `TDLib` client id used by every request.
+    #[must_use]
+    pub const fn id(&self) -> i32 {
         self.id
     }
 
     /// Subscribe to this client's updates.
+    #[must_use]
     pub fn subscribe(&self) -> UpdateStream {
         UpdateStream {
             client_id: self.id,
@@ -314,7 +329,10 @@ impl TdClient {
         }
     }
 
-    /// Submit TDLib parameters; call once the state is [`AuthStep::Parameters`].
+    /// Submit `TDLib` parameters; call once the state is [`AuthStep::Parameters`].
+    ///
+    /// # Errors
+    /// Fails if the client rejects its startup parameters.
     pub async fn configure(&self, parameters: &TdlibParameters) -> anyhow::Result<()> {
         tdlib_rs::functions::set_tdlib_parameters(
             parameters.use_test_dc,
@@ -338,7 +356,10 @@ impl TdClient {
         Ok(())
     }
 
-    /// Route traffic through a SOCKS5 proxy (the local MTProto bridge).
+    /// Route traffic through a SOCKS5 proxy (the local `MTProto` bridge).
+    ///
+    /// # Errors
+    /// Fails if the proxy cannot be added or enabled.
     pub async fn set_socks5_proxy(
         &self,
         server: &str,
@@ -360,10 +381,13 @@ impl TdClient {
         Ok(())
     }
 
-    /// Route traffic through an MTProto proxy natively (for example a local
-    /// tg-ws-proxy FakeTLS listener), without the SOCKS5 bridge. The secret
-    /// is handed to TDLib in the shape the user configured (`dd<hex>` or
+    /// Route traffic through an `MTProto` proxy natively (for example a local
+    /// tg-ws-proxy `FakeTLS` listener), without the SOCKS5 bridge. The secret
+    /// is handed to `TDLib` in the shape the user configured (`dd<hex>` or
     /// bare hex); it is never logged here.
+    ///
+    /// # Errors
+    /// Fails if the proxy cannot be added or enabled.
     pub async fn set_mtproto_proxy(
         &self,
         server: &str,
@@ -389,7 +413,10 @@ impl TdClient {
 
     /// Forget every proxy previously added to this client. Needed when a
     /// reconnect on the shared client switches to a direct connection: the
-    /// old proxy would otherwise stay registered in TDLib.
+    /// old proxy would otherwise stay registered in `TDLib`.
+    ///
+    /// # Errors
+    /// Fails if the client rejects the change of route.
     pub async fn disable_all_proxies(&self) -> anyhow::Result<()> {
         tdlib_rs::functions::disable_proxy(self.id)
             .await
@@ -397,7 +424,10 @@ impl TdClient {
         Ok(())
     }
 
-    /// Sign out and destroy the local TDLib data.
+    /// Sign out and destroy the local `TDLib` data.
+    ///
+    /// # Errors
+    /// Returns the error from the logout request.
     pub async fn log_out(&self) -> anyhow::Result<()> {
         tdlib_rs::functions::log_out(self.id)
             .await
@@ -437,7 +467,7 @@ mod tests {
         const GIFT_JSON: &str = r#"{"@type":"gift","id":"5170250947678437525","publisher_chat_id":0,"sticker":{"@type":"sticker","id":"5203996991054432397","set_id":"778160933443731507","width":512,"height":512,"emoji":"🎁","format":{"@type":"stickerFormatTgs"},"full_type":{"@type":"stickerFullTypeCustomEmoji","custom_emoji_id":"5203996991054432397","needs_repainting":false},"thumbnail":{"@type":"thumbnail","format":{"@type":"thumbnailFormatWebp"},"width":128,"height":128,"file":{"@type":"file","id":1709,"size":5010,"expected_size":5010,"local":{"@type":"localFile","path":"","can_be_downloaded":true,"can_be_deleted":false,"is_downloading_active":false,"is_downloading_completed":false,"download_offset":0,"downloaded_prefix_size":0,"downloaded_size":0},"remote":{"@type":"remoteFile","id":"AAMCAgADFQABaxrwrS_8Xj84g0rgq3tAl7N9q8UAAo1IAAKxTzhIy4HiB7tX_AYBAAdtAAM6BA","unique_id":"AQADjUgAArFPOEhy","is_uploading_active":false,"is_uploading_completed":true,"uploaded_size":5010}}},"sticker":{"@type":"file","id":1710,"size":10199,"expected_size":10199,"local":{"@type":"localFile","path":"","can_be_downloaded":true,"can_be_deleted":false,"is_downloading_active":false,"is_downloading_completed":false,"download_offset":0,"downloaded_prefix_size":0,"downloaded_size":0},"remote":{"@type":"remoteFile","id":"AgADjUgAArFPOEg","unique_id":"AgADjUgAArFPOEg","is_uploading_active":false,"is_uploading_completed":true,"uploaded_size":10199}}},"star_count":25,"default_sell_star_count":21,"upgrade_star_count":0,"upgrade_variant_count":0,"has_colors":false,"is_for_birthday":true,"is_premium":false,"next_send_date":0,"first_send_date":0,"last_send_date":0}"#;
         let gift: tdlib_rs::types::Gift =
             serde_json::from_str(GIFT_JSON).expect("gift without background parses");
-        assert_eq!(gift.id, 5170250947678437525);
+        assert_eq!(gift.id, 5_170_250_947_678_437_525);
     }
 
     #[test]

@@ -39,7 +39,7 @@ struct UploadReader<R, F> {
 }
 
 impl<R, F> UploadReader<R, F> {
-    fn new(reader: R, size: usize, progress: F) -> Self {
+    const fn new(reader: R, size: usize, progress: F) -> Self {
         Self {
             reader,
             size,

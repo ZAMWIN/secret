@@ -46,6 +46,7 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
 
 /// Format a UTC timestamp relative to `now`: `HH:MM` today or within 20 hours,
 /// a short weekday within a week, otherwise `DD.MM.YY`.
+#[must_use]
 pub fn format_dialog_date(ts: i64, now: i64) -> String {
     let day = ts.div_euclid(SECONDS_PER_DAY);
     let seconds_of_day = ts.rem_euclid(SECONDS_PER_DAY);
@@ -68,12 +69,13 @@ pub fn format_dialog_date(ts: i64, now: i64) -> String {
 
 /// Like [`format_dialog_date`], but shifts both timestamps by a local UTC
 /// offset (seconds east of UTC) before formatting.
+#[must_use]
 pub fn format_dialog_date_at(ts: i64, now: i64, tz_offset_seconds: i32) -> String {
     let offset = i64::from(tz_offset_seconds);
     format_dialog_date(ts.saturating_add(offset), now.saturating_add(offset))
 }
 
-/// Reusable formatter bound to one local UTC offset.#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Reusable formatter bound to one local UTC offset.#[derive(Debug, Clone, Copy, `PartialEq`, Eq)]
 pub struct DateFormatter {
     /// Seconds east of UTC, typically from `chrono::Local`.
     pub tz_offset_seconds: i32,
@@ -81,11 +83,13 @@ pub struct DateFormatter {
 
 impl DateFormatter {
     /// Create a formatter for the given offset.
-    pub fn new(tz_offset_seconds: i32) -> Self {
+    #[must_use]
+    pub const fn new(tz_offset_seconds: i32) -> Self {
         Self { tz_offset_seconds }
     }
 
     /// Format one timestamp relative to `now` in local time.
+    #[must_use]
     pub fn format(&self, ts: i64, now: i64) -> String {
         format_dialog_date_at(ts, now, self.tz_offset_seconds)
     }
@@ -96,6 +100,7 @@ impl DateFormatter {
 /// The label is `Month day`; a year is appended only when the date is far from
 /// `now` (another year by more than one, or an adjacent year more than three
 /// months away), so nearby dates stay short.
+#[must_use]
 pub fn format_day_separator(ts: i64, now: i64) -> String {
     let day = ts.div_euclid(SECONDS_PER_DAY);
     let today = now.div_euclid(SECONDS_PER_DAY);
@@ -122,6 +127,7 @@ fn date_is_far(year: i64, month: u32, current_year: i64, current_month: u32) -> 
 }
 
 /// Like [`format_day_separator`], shifting both timestamps by a local offset.
+#[must_use]
 pub fn format_day_separator_at(ts: i64, now: i64, tz_offset_seconds: i32) -> String {
     let offset = i64::from(tz_offset_seconds);
     format_day_separator(ts.saturating_add(offset), now.saturating_add(offset))

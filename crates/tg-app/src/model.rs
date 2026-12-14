@@ -50,7 +50,8 @@ pub enum DeleteScope {
 
 impl DeleteScope {
     /// Whether a chat belongs to this update's message-ID space.
-    pub fn matches(self, chat: ChatId) -> bool {
+    #[must_use]
+    pub const fn matches(self, chat: ChatId) -> bool {
         match self {
             Self::Chat(id) => chat == id,
             // Bot API dialog IDs below this boundary are channel-like peers.
@@ -83,7 +84,8 @@ pub enum MediaKind {
 
 impl MediaKind {
     /// English label used in previews and bubbles.
-    pub fn label(self) -> &'static str {
+    #[must_use]
+    pub const fn label(self) -> &'static str {
         match self {
             Self::Photo => "Photo",
             Self::Sticker => "Sticker",
@@ -100,7 +102,8 @@ impl MediaKind {
     /// Everything else gets a labeled tile (opening the downloaded file
     /// in the system player on click), because the image widget cannot
     /// decode video, audio or arbitrary documents.
-    pub fn is_image(self) -> bool {
+    #[must_use]
+    pub const fn is_image(self) -> bool {
         matches!(self, Self::Photo | Self::Sticker | Self::Gif)
     }
 
@@ -123,6 +126,7 @@ impl MediaKind {
 }
 
 /// Playback duration as `M:SS` (or `H:MM:SS` past an hour); 0 when unknown.
+#[must_use]
 pub fn format_duration(seconds: i64) -> String {
     let seconds = seconds.max(0);
     let whole_minutes = seconds / 60;
@@ -166,6 +170,7 @@ pub enum Preview {
 
 impl Preview {
     /// One-line visible label (the sender prefix is kept for groups).
+    #[must_use]
     pub fn label(&self) -> String {
         match self {
             Self::Empty => String::new(),
@@ -214,7 +219,7 @@ pub struct Chat {
     pub date: i64,
     pub unread: u32,
     pub pinned: bool,
-    /// Server position order (TDLib `ChatPosition.order`, descending);
+    /// Server position order (`TDLib` `ChatPosition.order`, descending);
     /// 0 = unknown (mock/grammers), where the legacy pinned+date sort applies.
     pub order: i64,
     pub muted: bool,
@@ -223,7 +228,7 @@ pub struct Chat {
     pub online: bool,
     pub draft: String,
     pub folders: Vec<i64>,
-    /// Folder membership supplied by the server (TDLib list positions);
+    /// Folder membership supplied by the server (`TDLib` list positions);
     /// retained across rule refreshes, unlike rule-derived `folders`.
     pub server_folders: Vec<i64>,
 }
@@ -240,7 +245,8 @@ pub enum ChatListKind {
 
 impl ChatListKind {
     /// The `server_folders` id for this list (0 = All, 1 = Archived).
-    pub fn folder_id(self) -> i64 {
+    #[must_use]
+    pub const fn folder_id(self) -> i64 {
         match self {
             Self::Main => 0,
             Self::Archive => 1,
@@ -251,7 +257,7 @@ impl ChatListKind {
 
 /// One server `ChatPosition` applied to a dialog row: the order sort
 /// key for its list and whether that list pins the chat. Order 0 means
-/// "removed from this list" (TDLib semantics), not "unknown".
+/// "removed from this list" (`TDLib` semantics), not "unknown".
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ChatPositionPatch {
     pub chat_id: ChatId,
@@ -265,7 +271,7 @@ pub struct ChatPositionPatch {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProxyInfo {
     pub id: i32,
-    /// Display kind: "MTProto", "SOCKS5" or "HTTP".
+    /// Display kind: "`MTProto`", "SOCKS5" or "HTTP".
     pub kind: String,
     pub host: String,
     pub port: u16,
@@ -284,7 +290,7 @@ pub struct ProxySpec {
     pub kind: ProxySpecKind,
     pub host: String,
     pub port: u16,
-    /// MTProto hex secret (Mtproto kind only).
+    /// `MTProto` hex secret (Mtproto kind only).
     pub secret: String,
     /// SOCKS5 credentials (Socks5 kind only; may be empty).
     pub username: String,
@@ -292,7 +298,7 @@ pub struct ProxySpec {
 }
 
 /// Folder create/edit request (Settings folders manager, Track 3).
-/// `icon_name` is the TDLib server icon name ("Group", "Bots", …).
+/// `icon_name` is the `TDLib` server icon name ("Group", "Bots", …).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FolderSpec {
     pub title: String,
@@ -406,11 +412,10 @@ impl Reply {
     pub(crate) fn from_message(message: &Message) -> Self {
         let mut reply = Self::from_text(message.id, message.sender_name.clone(), &message.text);
         if reply.snippet.is_empty() {
-            reply.snippet = message
+            message
                 .media
-                .map(MediaKind::label)
-                .unwrap_or("Message")
-                .to_owned();
+                .map_or("Message", MediaKind::label)
+                .clone_into(&mut reply.snippet);
         }
         reply
     }
@@ -452,7 +457,7 @@ pub struct Folder {
 
 /// One sendable sticker from the picker's fixture/server list. The
 /// picker shows the emoji glyph; sending uses the remote file id, which
-/// TDLib resolves without the client holding the sticker bytes.
+/// `TDLib` resolves without the client holding the sticker bytes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StickerRef {
     pub emoji: String,
@@ -472,11 +477,12 @@ pub struct SearchHit {
 
 /// Telegram Desktop's seven peer colours.
 pub const SENDER_COLORS: [u32; 7] = [
-    0xe17076, 0xfaa774, 0xfdd761, 0x7bc862, 0x65aadd, 0xaf7fe1, 0xee7fde,
+    0xe1_70_76, 0xfa_a7_74, 0xfd_d7_61, 0x7b_c8_62, 0x65_aa_dd, 0xaf_7f_e1, 0xee_7f_de,
 ];
 
 /// Stable colour for a sender id, so a person keeps one accent across chats.
-pub fn sender_color(sender_id: i64) -> u32 {
+#[must_use]
+pub const fn sender_color(sender_id: i64) -> u32 {
     let index = (sender_id.unsigned_abs() % SENDER_COLORS.len() as u64) as usize;
     SENDER_COLORS[index]
 }
@@ -498,7 +504,7 @@ mod tests {
             }]
         );
         toggle_reaction(&mut reactions, "👍");
-        assert!(reactions.is_empty());
+        assert_eq!(reactions.len(), 0);
 
         toggle_reaction(&mut reactions, "❤️");
         toggle_reaction(&mut reactions, "👍");
@@ -518,7 +524,7 @@ mod tests {
             }]
         );
         toggle_reaction(&mut reactions, "🛸");
-        assert!(reactions.is_empty());
+        assert_eq!(reactions.len(), 0);
     }
 
     #[test]
@@ -534,7 +540,7 @@ mod tests {
         assert_eq!(MediaKind::Sticker.label(), "Sticker");
         let preview = Preview::Sender {
             name: "Ada".into(),
-            color: 0x5288c1,
+            color: 0x52_88_c1,
             text: "hello".into(),
         };
         assert_eq!(preview.label(), "Ada: hello");

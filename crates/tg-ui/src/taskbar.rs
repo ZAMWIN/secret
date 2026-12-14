@@ -24,6 +24,7 @@ const GLYPHS: [[u8; 3]; 11] = [
 ];
 
 /// Draw a badge into BGRA pixels; `count > 9` renders `9+`.
+#[must_use]
 pub fn icon_pixels(count: u32) -> Vec<u8> {
     let label: Vec<usize> = if count > 9 {
         vec![9, 10]
@@ -36,8 +37,8 @@ pub fn icon_pixels(count: u32) -> Vec<u8> {
     let mut pixels = vec![0u8; EDGE * EDGE * 4];
     for y in 0..EDGE {
         for x in 0..EDGE {
-            let dx = x as i32 - 7;
-            let dy = y as i32 - 7;
+            let dx = x.abs_diff(7);
+            let dy = y.abs_diff(7);
             let inside_circle = dx * dx + dy * dy <= 56;
             let index = (y * EDGE + x) * 4;
             if inside_circle {
@@ -100,41 +101,44 @@ fn install(count: u32) {
     // SAFETY: pid outlives the call and &mut pid is valid for its duration;
     // an invalid hwnd simply leaves pid untouched at 0.
     unsafe {
-        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        GetWindowThreadProcessId(hwnd, Some(&raw mut pid));
     }
     if pid != std::process::id() {
         return;
     }
     // CLSID_TaskbarList.
     let clsid = GUID::from_values(
-        0x56FDF344,
+        0x56FD_F344,
         0xFD6D,
         0x11D0,
         [0x95, 0x8A, 0x00, 0x60, 0x97, 0xC9, 0xA0, 0x90],
     );
     // SAFETY: standard in-process COM activation of the shell taskbar object.
     let taskbar: ITaskbarList3 =
-        match unsafe { CoCreateInstance(&clsid, None, CLSCTX_INPROC_SERVER) } {
+        match unsafe { CoCreateInstance(&raw const clsid, None, CLSCTX_INPROC_SERVER) } {
             Ok(taskbar) => taskbar,
             Err(_) => return,
         };
     if count == 0 {
         // SAFETY: a null icon clears the overlay.
-        let _ = unsafe { taskbar.SetOverlayIcon(hwnd, Default::default(), None) };
+        let _ = unsafe {
+            taskbar.SetOverlayIcon(
+                hwnd,
+                windows::Win32::UI::WindowsAndMessaging::HICON::default(),
+                None,
+            )
+        };
         return;
     }
     let pixels = icon_pixels(count);
+    let Ok(edge) = i32::try_from(EDGE) else {
+        return;
+    };
     let mask = [0u8; EDGE * EDGE / 8];
     // SAFETY: the buffers live for the duration of the DIB calls.
     let (color, mask_bitmap) = unsafe {
-        let color = CreateBitmap(
-            EDGE as i32,
-            EDGE as i32,
-            1,
-            32,
-            Some(pixels.as_ptr().cast()),
-        );
-        let mask_bitmap = CreateBitmap(EDGE as i32, EDGE as i32, 1, 1, Some(mask.as_ptr().cast()));
+        let color = CreateBitmap(edge, edge, 1, 32, Some(pixels.as_ptr().cast()));
+        let mask_bitmap = CreateBitmap(edge, edge, 1, 1, Some(mask.as_ptr().cast()));
         (color, mask_bitmap)
     };
     if color.is_invalid() || mask_bitmap.is_invalid() {
@@ -148,9 +152,8 @@ fn install(count: u32) {
         hbmColor: color,
     };
     // SAFETY: both bitmaps are valid DIB sections created above.
-    let icon = match unsafe { CreateIconIndirect(&info) } {
-        Ok(icon) => icon,
-        Err(_) => return,
+    let Ok(icon) = (unsafe { CreateIconIndirect(&raw const info) }) else {
+        return;
     };
     // SAFETY: the icon handle is owned by the taskbar after the call.
     let _ = unsafe { taskbar.SetOverlayIcon(hwnd, icon, None) };

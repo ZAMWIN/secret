@@ -1,7 +1,4 @@
-//! Single dark theme token table.
-//!
-//! Palette values follow the Telegram Desktop dark theme fallback recorded in
-//! the phase A spec. Only one theme exists; the light theme is out of scope.
+//! Night and day palettes shared by the shell and its widgets.
 
 use iced::widget::{button, container, scrollable, text_input};
 use iced::{color, Color, Theme};
@@ -64,11 +61,11 @@ impl Default for ThemeTokens {
 
 impl ThemeTokens {
     /// Shipped night theme defaults (the historical `default()` body).
-    fn dark() -> Self {
+    const fn dark() -> Self {
         Self {
             window_bg: color!(0x17, 0x21, 0x2b),
             chat_bg: color!(0x0e, 0x16, 0x21),
-            rail_bg: color!(0x17, 0x21, 0x2b),
+            rail_bg: color!(0x0e, 0x16, 0x21),
             rail_active: color!(0x25, 0x30, 0x3e),
             search_bg: color!(0x20, 0x2b, 0x36),
             dialog_active: color!(0x2b, 0x52, 0x78),
@@ -96,7 +93,8 @@ impl ThemeTokens {
     /// Shipped day-blue theme values (generator `-Day -Emit` output;
     /// `rail_active` is a documented day override — the palette
     /// fallback is the night sidebar value, unusable on white).
-    pub fn day() -> Self {
+    #[must_use]
+    pub const fn day() -> Self {
         Self {
             window_bg: color!(0xff, 0xff, 0xff),
             chat_bg: color!(0x74, 0xb4, 0xe0),
@@ -127,18 +125,44 @@ impl ThemeTokens {
 }
 
 /// Convert a `0xRRGGBB` peer colour into an Iced colour.
+#[must_use]
 pub fn rgb(value: u32) -> Color {
-    Color::from_rgb(
-        ((value >> 16) & 0xff) as f32 / 255.0,
-        ((value >> 8) & 0xff) as f32 / 255.0,
-        (value & 0xff) as f32 / 255.0,
-    )
+    let [_, r, g, b] = value.to_be_bytes();
+    Color::from_rgb8(r, g, b)
 }
 
 impl ThemeTokens {
     /// Iced theme selector; the token table drives the actual widget styles.
+    #[must_use]
     pub fn theme() -> Theme {
-        Theme::Dark
+        if Self::default().window_bg.r > 0.5 {
+            Theme::Light
+        } else {
+            Theme::Dark
+        }
+    }
+
+    /// Edge-to-edge list rows keep the selected fill when hovered.
+    pub fn list_row(
+        &self,
+        background: Color,
+        selected: bool,
+    ) -> impl Fn(&Theme, button::Status) -> button::Style + 'static {
+        let hover = self.search_bg;
+        let text_color = self.text;
+        move |_, status| button::Style {
+            background: Some(
+                if !selected && matches!(status, button::Status::Hovered | button::Status::Pressed)
+                {
+                    hover
+                } else {
+                    background
+                }
+                .into(),
+            ),
+            text_color,
+            ..button::Style::default()
+        }
     }
 
     /// Container style with a flat background.
@@ -290,6 +314,7 @@ impl ThemeTokens {
     }
 
     /// Thin themed scrollbar: transparent track, 8 px thumb, 4 px radius.
+    #[must_use]
     pub fn themed_scrollbar(_theme: &Theme, status: scrollable::Status) -> scrollable::Style {
         let tokens = Self::default();
         let hovered = matches!(
@@ -363,6 +388,7 @@ mod tests {
     fn palette_matches_tdesktop_fallback() {
         let tokens = ThemeTokens::default();
         assert_eq!(tokens.window_bg, color!(0x17, 0x21, 0x2b));
+        assert_eq!(tokens.rail_bg, color!(0x0e, 0x16, 0x21));
         assert_eq!(tokens.out_bubble, color!(0x2b, 0x52, 0x78));
         assert_eq!(tokens.online, color!(0x4d, 0xcd, 0x5e));
         // Owner 7.5.3 night screenshots (docs/DESIGN.md slice 1).

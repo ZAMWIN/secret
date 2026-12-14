@@ -5,11 +5,11 @@
 use layout_core::{bubble_width, format_dialog_date, wrap_text, wrap_text_with_stats};
 
 fn chars(s: &str) -> u32 {
-    s.chars().count() as u32
+    u32::try_from(s.chars().count()).unwrap_or(u32::MAX)
 }
 
 fn double_chars(s: &str) -> u32 {
-    s.chars().count() as u32 * 2
+    u32::try_from(s.chars().count()).unwrap_or(u32::MAX) * 2
 }
 
 #[test]
@@ -59,13 +59,17 @@ fn long_word_flow_sticks_following_words() {
 #[test]
 fn bubble_width_bounds() {
     assert_eq!(
-        bubble_width("hello", 200, |s| s.chars().count() as u32 * 10),
+        bubble_width("hello", 200, |s| u32::try_from(s.chars().count())
+            .unwrap_or(u32::MAX)
+            * 10),
         104
     );
     assert_eq!(bubble_width("hello", 4000, chars), 160);
     assert_eq!(bubble_width("", 4000, chars), 160);
     assert_eq!(
-        bubble_width(&"x".repeat(100), 4000, |s| s.chars().count() as u32 * 10),
+        bubble_width(&"x".repeat(100), 4000, |s| u32::try_from(s.chars().count())
+            .unwrap_or(u32::MAX)
+            * 10),
         422
     );
 }
@@ -93,7 +97,7 @@ fn extreme_measure_saturates() {
     let huge = |_s: &str| u32::MAX - 10;
     let _ = bubble_width("abcdefghij", 4, huge);
     let lines = wrap_text("abc", 2, huge);
-    assert!(!lines.is_empty());
+    assert_ne!(lines, [] as [std::string::String; 0]);
 }
 
 #[test]

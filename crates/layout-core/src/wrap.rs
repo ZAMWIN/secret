@@ -19,7 +19,8 @@ pub struct WrapStats {
 
 impl WrapStats {
     /// Total number of `measure` invocations.
-    pub fn total(self) -> u32 {
+    #[must_use]
+    pub const fn total(self) -> u32 {
         self.word_measure_calls
             .saturating_add(self.line_measure_calls)
             .saturating_add(self.split_measure_calls)
@@ -54,6 +55,7 @@ pub fn wrap_text_with_stats(
 /// full em, and everything else takes roughly half. It is the single width
 /// heuristic shared by the sidebar and the message feed; pixel-exact layout
 /// still requires the real renderer font metrics.
+#[must_use]
 pub fn text_width(text: &str, font_size: u16) -> u32 {
     text.chars().fold(0u32, |width, ch| {
         let codepoint = ch as u32;
@@ -157,7 +159,7 @@ fn grapheme_ends(text: &str) -> Vec<usize> {
     ends
 }
 
-fn is_grapheme_extension(ch: char) -> bool {
+const fn is_grapheme_extension(ch: char) -> bool {
     matches!(
         ch as u32,
         0x0300..=0x036f
@@ -171,7 +173,7 @@ fn is_grapheme_extension(ch: char) -> bool {
     )
 }
 
-fn is_regional_indicator(ch: char) -> bool {
+const fn is_regional_indicator(ch: char) -> bool {
     matches!(ch as u32, 0x1f1e6..=0x1f1ff)
 }
 
@@ -273,7 +275,7 @@ mod tests {
     use super::*;
 
     fn chars(s: &str) -> u32 {
-        s.chars().count() as u32
+        u32::try_from(s.chars().count()).unwrap_or(u32::MAX)
     }
 
     #[test]
@@ -299,7 +301,9 @@ mod tests {
 
     #[test]
     fn no_trailing_spaces() {
-        let lines = wrap_text("one two three", 70, |s| s.chars().count() as u32 * 10);
+        let lines = wrap_text("one two three", 70, |s| {
+            u32::try_from(s.chars().count()).unwrap_or(u32::MAX) * 10
+        });
         assert!(lines.iter().all(|line| !line.ends_with(' ')));
     }
 
@@ -342,7 +346,8 @@ mod tests {
 
         assert_eq!(output, format!("{family}…"));
         assert_eq!(
-            truncate_with_ellipsis("first\nsecond", 100, |text| text.len() as u32),
+            truncate_with_ellipsis("first\nsecond", 100, |text| u32::try_from(text.len())
+                .unwrap()),
             "first second"
         );
     }

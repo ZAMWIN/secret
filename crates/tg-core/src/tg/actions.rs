@@ -20,6 +20,7 @@ mod upload;
 const PHOTO_EXTENSIONS: [&str; 5] = ["jpg", "jpeg", "png", "webp", "gif"];
 
 /// Whether `path` should be uploaded as a photo (instead of a document).
+#[must_use]
 pub fn is_photo(path: &Path) -> bool {
     path.extension()
         .and_then(|extension| extension.to_str())
@@ -55,8 +56,7 @@ pub async fn send_file(
     } else {
         input.document(uploaded)
     };
-    let sent = client
-        .send_message(peer, input)
+    let sent = Box::pin(client.send_message(peer, input))
         .await
         .context("send attachment")?;
     Ok(Some(sent))
@@ -151,13 +151,16 @@ pub async fn mark_as_read_up_to(client: &Client, peer: &PeerRef, max_id: i64) ->
 
 /// Clamp a UI message id into the protocol's `i32` range.
 fn read_max_id(id: i64) -> i32 {
-    id.clamp(0, i64::from(i32::MAX)) as i32
+    i32::try_from(id.max(0)).unwrap_or(i32::MAX)
 }
 
 /// Forward one accepted message, preserving its attribution and media.
 ///
 /// The second value is the opaque download handle for the forwarded copy, so
 /// its preview can still be fetched even though it is not in a history page.
+///
+/// # Errors
+/// Returns the error from the forwarding request.
 pub async fn forward_message(
     client: &Client,
     source: PeerRef,
@@ -175,6 +178,9 @@ pub async fn forward_message(
 }
 
 /// Move a chat into or out of Telegram's archive.
+///
+/// # Errors
+/// Fails if the server rejects the archive change.
 pub async fn archive_dialog(client: &Client, peer: PeerRef, archive: bool) -> Result<()> {
     let request = tl::functions::folders::EditPeerFolders {
         folder_peers: vec![tl::types::InputFolderPeer {
@@ -188,6 +194,9 @@ pub async fn archive_dialog(client: &Client, peer: PeerRef, archive: bool) -> Re
 }
 
 /// Set the chat's main-list or archive pin on Telegram.
+///
+/// # Errors
+/// Fails if the server rejects the pin change.
 pub async fn pin_dialog(client: &Client, peer: PeerRef, pinned: bool) -> Result<()> {
     let request = tl::functions::messages::ToggleDialogPin {
         pinned,

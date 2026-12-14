@@ -66,6 +66,7 @@ pub struct App {
     /// Persisted preferences.
     pub preferences: Preferences,
     feed_revision: u64,
+    show_latest: bool,
     window_width: u32,
     window_height: u32,
     sidebar_offset: f32,
@@ -110,7 +111,7 @@ pub struct App {
     proxy_error: Option<String>,
     /// Folder form state (Track 3): title input.
     folder_form_title: String,
-    /// Index into FOLDER_ICON_CHOICES.
+    /// Index into `FOLDER_ICON_CHOICES`.
     folder_form_icon: usize,
     /// Server id being edited; `None` = creating a new folder.
     folder_editing: Option<i32>,
@@ -123,7 +124,7 @@ pub struct App {
     /// Installed tray icon (Windows, real mode; ADR 0012 phase 2).
     tray: Option<std::sync::Arc<crate::tray::TrayShared>>,
     window_focused: bool,
-    /// Measured TDLib files-directory size (bytes), refreshed on open.
+    /// Measured `TDLib` files-directory size (bytes), refreshed on open.
     storage_bytes: Option<u64>,
     /// Active composer panel tab; reset to Emoji when the panel closes.
     emoji_tab: composer::EmojiTab,
@@ -310,6 +311,7 @@ impl Default for App {
             actions: None,
             config: LayoutConfig::load(&config_path),
             feed_revision: 0,
+            show_latest: false,
             window_width: preferences.window.width,
             window_height: preferences.window.height,
             sidebar_offset: 0.0,
@@ -335,6 +337,7 @@ impl Default for App {
 }
 
 /// Create the application and ask the worker to bootstrap.
+#[must_use]
 pub fn new() -> App {
     App::default()
 }
@@ -494,7 +497,7 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
                 app.feed_revision = app.feed_revision.wrapping_add(1);
             }
             if let Delta::Toast(text) = &delta {
-                app.notice = text.clone();
+                app.notice.clone_from(text);
                 app.notice_since = Some(Instant::now());
             }
             match &delta {
@@ -511,7 +514,7 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
                     return update(app, Message::Reconnect);
                 }
                 Delta::Login(LoginStep::Phone) => reset_account(app),
-                Delta::Login(_) => {
+                Delta::Login(_) | Delta::LoginIdle => {
                     app.login_pending = false;
                     app.login_error = None;
                 }
@@ -602,7 +605,8 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
                 app.last_typing = None;
                 app.older_request = None;
                 app.newer_request = None;
-                feed::latest()
+                app.show_latest = false;
+                Task::batch([feed::latest(), operation::focus(composer::input_id())])
             } else if reset_sidebar {
                 let task = sidebar_top(app);
                 if request_sidebar_avatars {
@@ -664,7 +668,12 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
                 app.state.apply(Delta::Reply(None));
                 // Your own send always lands at the bottom, even when the
                 // feed was scrolled up into history.
-                return Task::batch([save_draft(app), feed::latest()]);
+                app.show_latest = false;
+                return Task::batch([
+                    save_draft(app),
+                    feed::latest(),
+                    operation::focus(composer::input_id()),
+                ]);
             }
             if let UserAction::InsertEmoji(emoji) = action {
                 let mut draft = app.state.draft.clone();
@@ -772,7 +781,7 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             });
             let (task, handle) = Task::perform(
                 async { tokio::time::sleep(Duration::from_millis(300)).await },
-                move |_| Message::CommitSearch { query, epoch },
+                move |()| Message::CommitSearch { query, epoch },
             )
             .abortable();
             if let Some(previous) = app.search_timer.replace(handle) {
@@ -846,7 +855,7 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
                     })
                     .await;
                 },
-                |_| Message::Copied,
+                |()| Message::Copied,
             )
         }
         Message::Copied => {
@@ -1215,17 +1224,16 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             app.proxy_error = None;
             Task::none()
         }
-        Message::FoldersNew => {
-            reset_folder_form(app);
-            Task::none()
-        }
-        Message::FolderFormCancel => {
+        Message::FoldersNew | Message::FolderFormCancel => {
             reset_folder_form(app);
             Task::none()
         }
         Message::FoldersEdit { folder_id } => {
             if let Some(folder) = app.state.folders.iter().find(|f| f.id == folder_id) {
-                app.folder_editing = Some((folder_id - 1000) as i32);
+                let Some(id) = folder_server_id(folder_id) else {
+                    return Task::none();
+                };
+                app.folder_editing = Some(id);
                 app.folder_form_title = folder.title.clone();
                 app.folder_form_icon = FOLDER_ICON_CHOICES
                     .iter()
@@ -1252,13 +1260,13 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::FolderIconCycle { dir } => {
-            let len = FOLDER_ICON_CHOICES.len() as i64;
-            let next = (app.folder_form_icon as i64 + i64::from(dir)).rem_euclid(len);
-            app.folder_form_icon = next as usize;
+            let len = FOLDER_ICON_CHOICES.len();
+            let next = app.folder_form_icon % len + len;
+            app.folder_form_icon = next.saturating_add_signed(isize::from(dir)) % len;
             Task::none()
         }
         Message::FolderBoolToggle(index) => {
-            if let Some(flag) = app.folder_flags.get_mut(index as usize) {
+            if let Some(flag) = app.folder_flags.get_mut(index) {
                 *flag = !*flag;
             }
             Task::none()
@@ -1280,10 +1288,15 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
                 .map(|folder| folder.id)
                 .collect();
             if let Some(pos) = custom.iter().position(|id| *id == folder_id) {
-                let target = pos as i64 + i64::from(dir);
-                if target >= 0 && (target as usize) < custom.len() {
-                    custom.swap(pos, target as usize);
-                    let server_ids: Vec<i32> = custom.iter().map(|id| (id - 1000) as i32).collect();
+                if let Some(target) = pos
+                    .checked_add_signed(isize::from(dir))
+                    .filter(|&n| n < custom.len())
+                {
+                    custom.swap(pos, target);
+                    let Some(server_ids) = custom.into_iter().map(folder_server_id).collect()
+                    else {
+                        return Task::none();
+                    };
                     send(app, UserAction::ReorderFolders { server_ids });
                 }
             }
@@ -1410,6 +1423,7 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::ScrollBottom => {
+            app.show_latest = false;
             if let Some(chat) = app.state.selected {
                 request_newer(app, chat);
             }
@@ -1427,6 +1441,7 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             if app.state.selected != Some(chat) {
                 return Task::none();
             }
+            app.show_latest = !at_bottom;
             if !message_ids.is_empty() {
                 send(app, UserAction::RequestMedia { chat, message_ids });
             }
@@ -1810,7 +1825,6 @@ pub fn view(app: &App) -> Element<'_, Message> {
         return login_view(app);
     }
     let tokens = ThemeTokens::default();
-    let header = header(app, &tokens);
     let profile_visible = app.profile_open && app.state.selected.is_some();
     let chat_width = app
         .window_width
@@ -1828,16 +1842,21 @@ pub fn view(app: &App) -> Element<'_, Message> {
             app.menu,
             app.pending_delete,
         ),
-        None => container(
-            text("Select a chat to start messaging")
-                .size(14)
-                .color(tokens.text),
+        None => center_widget(
+            container(
+                text("Select a chat to start messaging")
+                    .size(14)
+                    .color(tokens.text),
+            )
+            .padding([4, 12])
+            .style(Tokens::badge(tokens.date_pill_bg)),
         )
-        .center_x(Fill)
-        .center_y(Fill)
         .into(),
     };
-    let mut chat = column![header].width(Fill).height(Fill);
+    let mut chat = Column::new().width(Fill).height(Fill);
+    if app.state.selected.is_some() {
+        chat = chat.push(header(app, &tokens));
+    }
     if !matches!(app.state.status, Status::Online) {
         chat = chat.push(status_banner(app, &tokens));
     } else if !app.notice.is_empty() {
@@ -1857,7 +1876,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
     // dark void and shifted messages). They are mutually exclusive, so
     // at most one is meaningful at a time; stacking keeps the invariant
     // even if a future opener forgets to close its siblings.
-    fn overlay<'a>(panel: Element<'a, Message>) -> Element<'a, Message> {
+    fn overlay(panel: Element<'_, Message>) -> Element<'_, Message> {
         container(panel)
             .width(Fill)
             .height(Fill)
@@ -1866,38 +1885,18 @@ pub fn view(app: &App) -> Element<'_, Message> {
             .into()
     }
     let mut center_stack = stack![container(center).width(Fill).height(Fill)];
-    if app.settings_open {
-        // Settings is a centred modal card (owner screenshot), unlike
-        // the top-left drawer/menu overlays.
+    if app.show_latest && app.state.selected.is_some() {
         center_stack = center_stack.push(
-            container(settings_panel(app, &tokens))
-                .width(Fill)
-                .height(Fill)
-                .align_x(iced::alignment::Horizontal::Center)
-                .align_y(iced::alignment::Vertical::Center),
+            container(
+                button(container(text("↓").size(21)).center(40))
+                    .padding(0)
+                    .on_press(Message::ScrollBottom)
+                    .style(Tokens::round_button(tokens.header_bg, tokens.link)),
+            )
+            .padding(16)
+            .align_right(Fill)
+            .align_bottom(Fill),
         );
-    }
-    if app.about_open {
-        if let Some(card) = confirm_card(app, &tokens) {
-            center_stack = center_stack.push(
-                container(card)
-                    .width(Fill)
-                    .height(Fill)
-                    .align_x(iced::alignment::Horizontal::Center)
-                    .align_y(iced::alignment::Vertical::Center),
-            );
-        }
-        // About is a centred modal card like Settings (port 2.6).
-        center_stack = center_stack.push(
-            container(about_panel(app, &tokens))
-                .width(Fill)
-                .height(Fill)
-                .align_x(iced::alignment::Horizontal::Center)
-                .align_y(iced::alignment::Vertical::Center),
-        );
-    }
-    if app.drawer_open {
-        center_stack = center_stack.push(overlay(drawer_panel(app, &tokens)));
     }
     if app
         .reaction_picker
@@ -1926,13 +1925,14 @@ pub fn view(app: &App) -> Element<'_, Message> {
             );
         }
     }
-    chat = chat
-        .push(center_stack.width(Fill).height(Fill))
-        .push(composer::view(
+    chat = chat.push(center_stack.width(Fill).height(Fill));
+    if app.state.selected.is_some() {
+        chat = chat.push(composer::view(
             &app.state,
             app.config.composer_min_height,
             app.emoji_tab,
         ));
+    }
     let rail_panel = rail::view(&app.state, &app.config);
     let sidebar_panel = sidebar::view(
         &app.state,
@@ -1965,6 +1965,36 @@ pub fn view(app: &App) -> Element<'_, Message> {
         .height(Fill)
         .style(Tokens::panel(tokens.window_bg))
         .into();
+    let modal = if let Some(card) = confirm_card(app, &tokens) {
+        Some((center_widget(opaque(card)).into(), Message::ConfirmNo))
+    } else if app.drawer_open {
+        Some((
+            overlay(opaque(drawer_panel(app, &tokens))),
+            Message::ToggleDrawer,
+        ))
+    } else if app.settings_open {
+        Some((
+            center_widget(opaque(settings_panel(app, &tokens))).into(),
+            Message::ToggleSettings,
+        ))
+    } else if app.about_open {
+        Some((
+            center_widget(opaque(about_panel(app, &tokens))).into(),
+            Message::ToggleAbout,
+        ))
+    } else {
+        None
+    };
+    if let Some((panel, close)) = modal {
+        let backdrop = mouse_area(opaque(
+            container(Space::new())
+                .width(Fill)
+                .height(Fill)
+                .style(Tokens::panel(Color::from_rgba(0., 0., 0., 0.55))),
+        ))
+        .on_press(close);
+        return stack![shell, backdrop, panel].into();
+    }
     if let Some(viewer) = &app.photo_viewer {
         let backdrop = mouse_area(container(Space::new()).width(Fill).height(Fill).style(|_| {
             container::Style {
@@ -2145,7 +2175,7 @@ const SEARCH_INPUT_ID: &str = "chat-search";
 /// How many search hits fit above the feed without hiding it.
 const SEARCH_RESULT_LIMIT: usize = 8;
 
-fn search_input_id() -> iced::widget::Id {
+const fn search_input_id() -> iced::widget::Id {
     iced::widget::Id::new(SEARCH_INPUT_ID)
 }
 
@@ -2321,7 +2351,7 @@ fn settings_card<'a>(
             .style(Tokens::flat_button(tokens.window_bg, tokens.muted))
             .into()
     } else {
-        Space::new().width(28).into()
+        Space::new().width(4).into()
     };
     let header = row![
         back,
@@ -2347,12 +2377,12 @@ fn settings_card<'a>(
         .spacing(8)
         .padding(16),
     )
-    .width(440)
+    .width(400)
     .style(Tokens::card(tokens.window_bg, tokens.divider))
     .into()
 }
 
-fn route_short(app: &App) -> &'static str {
+const fn route_short(app: &App) -> &'static str {
     match app.proxy_route {
         tg_app::td_real::ProxyRoute::Direct => "Direct",
         tg_app::td_real::ProxyRoute::Native => "MTProto",
@@ -2368,9 +2398,10 @@ fn nav_row<'a>(
     message: Message,
     tokens: &ThemeTokens,
 ) -> Element<'a, Message> {
-    let glyph: Element<'a, Message> = crate::icons::td_icon(td_name, 22)
-        .map(|img| img.into())
-        .unwrap_or_else(|| crate::icons::icon(fallback, 20).into());
+    let glyph: Element<'a, Message> = crate::icons::td_icon(td_name, 22).map_or_else(
+        || crate::icons::icon(fallback, 20).into(),
+        std::convert::Into::into,
+    );
     let mut row = row![glyph, text(label).size(14).color(tokens.text)]
         .spacing(14)
         .align_y(iced::alignment::Vertical::Center);
@@ -2629,7 +2660,7 @@ fn reset_folder_form(app: &mut App) {
 }
 
 /// Validate the folder form into a creation/edit spec. Title limit
-/// 1–12 chars comes from the TDLib ChatFolderName contract.
+/// 1–12 chars comes from the `TDLib` `ChatFolderName` contract.
 fn build_folder_spec(app: &App) -> Result<tg_app::model::FolderSpec, String> {
     let title = app.folder_form_title.trim().to_owned();
     let chars = title.chars().count();
@@ -2698,6 +2729,12 @@ fn build_proxy_spec(app: &App) -> Result<tg_app::model::ProxySpec, String> {
     }
 }
 
+fn folder_server_id(id: i64) -> Option<i32> {
+    i32::try_from(id.checked_sub(tg_app::td_real::FOLDER_OFFSET)?)
+        .ok()
+        .filter(|id| *id > 0)
+}
+
 fn settings_folders_page<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message> {
     const FLAG_LABELS: [&str; 8] = [
         "Contacts",
@@ -2722,11 +2759,14 @@ fn settings_folders_page<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, 
         body = body.push(text("No custom folders yet.").size(13).color(tokens.muted));
     }
     for folder in &custom {
-        let server_id = (folder.id - 1000) as i32;
+        let Some(server_id) = folder_server_id(folder.id) else {
+            continue;
+        };
         let glyph: Element<'a, Message> =
-            crate::icons::td_icon(&format!("{}__light", folder.icon), 22)
-                .map(|img| img.into())
-                .unwrap_or_else(|| crate::icons::icon("folder", 20).into());
+            crate::icons::td_icon(&format!("{}__light", folder.icon), 22).map_or_else(
+                || crate::icons::icon("folder", 20).into(),
+                std::convert::Into::into,
+            );
         body = body.push(
             row![
                 glyph,
@@ -2786,8 +2826,7 @@ fn settings_folders_page<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, 
                 .on_press(Message::FolderIconCycle { dir: -1 })
                 .style(Tokens::flat_button(tokens.window_bg, tokens.muted)),
             crate::icons::td_icon(&format!("{td_base}__light"), 24)
-                .map(Element::from)
-                .unwrap_or_else(|| crate::icons::icon("folder", 22).into()),
+                .map_or_else(|| crate::icons::icon("folder", 22).into(), Element::from),
             text(server_name).size(13).color(tokens.muted),
             button(text("›").size(18).color(tokens.muted))
                 .on_press(Message::FolderIconCycle { dir: 1 })
@@ -2801,7 +2840,7 @@ fn settings_folders_page<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, 
         body = body.push(toggle_row(
             label,
             app.folder_flags[index],
-            Message::FolderBoolToggle(index as u8),
+            Message::FolderBoolToggle(index),
             tokens,
         ));
     }
@@ -3098,9 +3137,10 @@ fn drawer_panel<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message> 
         // tdesktop main-menu rows (owner drawer screenshot): tinted
         // original glyph at 24 px when generated (port 0.3), 15 px
         // label, ~44 px row height, inset 16 px.
-        let glyph: Element<'a, Message> = crate::icons::td_icon(td_name, 24)
-            .map(|img| img.into())
-            .unwrap_or_else(|| crate::icons::icon(fallback_icon, 22).into());
+        let glyph: Element<'a, Message> = crate::icons::td_icon(td_name, 24).map_or_else(
+            || crate::icons::icon(fallback_icon, 22).into(),
+            std::convert::Into::into,
+        );
         button(
             row![glyph, text(label).size(15).color(tokens.text)]
                 .spacing(14)
@@ -3125,8 +3165,8 @@ fn drawer_panel<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message> 
         };
         panel = panel
             .push(
-                row![
-                    container(text(me.initials.clone()).size(20).color(tokens.text))
+                column![
+                    container(text(me.initials.clone()).size(20).color(Color::WHITE))
                         .center(52)
                         .style(Tokens::avatar(tokens.accent)),
                     column![
@@ -3137,13 +3177,12 @@ fn drawer_panel<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message> 
                             })
                             .size(16)
                             .color(tokens.text),
-                        text(subtitle).size(13).color(tokens.muted),
+                        text(subtitle).size(13).color(tokens.link),
                     ]
                     .spacing(1),
                 ]
                 .spacing(12)
-                .padding([10, 16])
-                .align_y(iced::alignment::Vertical::Center),
+                .padding([10, 20]),
             )
             .push(
                 container(Space::new().height(1).width(Fill))
@@ -3204,6 +3243,19 @@ fn drawer_panel<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message> 
             Message::DrawerAction(UserAction::Logout),
             tokens,
         ));
+    panel = panel.push(
+        row![
+            text("Night Mode").size(15).color(tokens.text),
+            Space::new().width(Fill),
+            crate::controls::toggle(
+                app.preferences.theme == persist::ThemePref::Dark,
+                Message::ToggleTheme,
+                tokens
+            )
+        ]
+        .align_y(iced::Center)
+        .padding([8, 16]),
+    );
     // Muted footer pinned to the drawer bottom (owner screenshot:
     // app name + version/About lines).
     let footer = column![
@@ -3262,9 +3314,10 @@ fn pinned_bar<'a>(app: &'a App, tokens: &ThemeTokens) -> Option<Element<'a, Mess
     } else {
         crate::sidebar::ellipsis(&pinned.text, 90)
     };
-    let glyph: Element<'a, Message> = crate::icons::td_icon("menu_pin__muted", 18)
-        .map(|img| img.into())
-        .unwrap_or_else(|| crate::icons::icon("map-pin", 18).into());
+    let glyph: Element<'a, Message> = crate::icons::td_icon("menu_pin__muted", 18).map_or_else(
+        || crate::icons::icon("map-pin", 18).into(),
+        std::convert::Into::into,
+    );
     let jump = button(
         row![
             glyph,
@@ -3330,8 +3383,10 @@ fn confirm_card<'a>(app: &'a App, tokens: &ThemeTokens) -> Option<Element<'a, Me
                 .iter()
                 .find(|folder| folder.id == i64::from(server_id) + 1000)
                 .and_then(|folder| crate::icons::td_icon(&format!("{}__light", folder.icon), 24))
-                .map(|img| img.into())
-                .unwrap_or_else(|| crate::icons::icon("folder", 22).into());
+                .map_or_else(
+                    || crate::icons::icon("folder", 22).into(),
+                    std::convert::Into::into,
+                );
             container(glyph)
                 .center(40)
                 .style(Tokens::avatar(tokens.accent))
@@ -3340,9 +3395,10 @@ fn confirm_card<'a>(app: &'a App, tokens: &ThemeTokens) -> Option<Element<'a, Me
         Some(ConfirmAction::ClearHistory(chat_id) | ConfirmAction::DeleteChat(chat_id)) => {
             match app.state.chats.iter().find(|chat| chat.id == chat_id) {
                 Some(chat) if chat.kind == tg_app::model::ChatKind::Saved => container(
-                    crate::icons::td_icon("menu_saved_messages__light", 22)
-                        .map(Element::from)
-                        .unwrap_or_else(|| crate::icons::icon("book-bookmark", 22).into()),
+                    crate::icons::td_icon("menu_saved_messages__light", 22).map_or_else(
+                        || crate::icons::icon("book-bookmark", 22).into(),
+                        Element::from,
+                    ),
                 )
                 .center(40)
                 .style(Tokens::avatar(tokens.accent))
@@ -3402,9 +3458,10 @@ fn profile_panel<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message>
         value: String,
         tokens: &ThemeTokens,
     ) -> Element<'a, Message> {
-        let glyph: Element<'a, Message> = crate::icons::td_icon(td_name, 18)
-            .map(|img| img.into())
-            .unwrap_or_else(|| crate::icons::icon(fallback, 18).into());
+        let glyph: Element<'a, Message> = crate::icons::td_icon(td_name, 18).map_or_else(
+            || crate::icons::icon(fallback, 18).into(),
+            std::convert::Into::into,
+        );
         row![
             glyph,
             column![
@@ -3565,8 +3622,7 @@ fn header<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message> {
     let selected = app.state.selected;
     let title = selected
         .and_then(|id| app.state.chats.iter().find(|chat| chat.id == id))
-        .map(|chat| chat.title.clone())
-        .unwrap_or_else(|| "tg-rs".to_owned());
+        .map_or_else(|| "tg-rs".to_owned(), |chat| chat.title.clone());
     let presence = header_presence(app);
     // The unread count lives in the window title and taskbar overlay, never in
     // the chat header (tdesktop shows the peer name only).
@@ -3611,7 +3667,10 @@ fn header<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message> {
                 Some(pic)
             });
             let block: Element<'a, Message> = match avatar {
-                Some(pic) => row![pic, identity_col].spacing(10).into(),
+                Some(pic) => row![pic, identity_col]
+                    .spacing(10)
+                    .align_y(iced::Center)
+                    .into(),
                 None => identity_col.into(),
             };
             button(block)
@@ -3622,24 +3681,36 @@ fn header<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message> {
         }
         None => identity_col.into(),
     };
-    let mut actions = row![button(crate::icons::icon("search", 20))
-        .on_press(Message::ToggleSearch)
-        .style(Tokens::flat_button(tokens.header_bg, tokens.muted))];
-    if app.state.selected.is_some() {
-        actions = actions.push(
-            button(text("↓ Latest").size(12))
-                .on_press(Message::ScrollBottom)
-                .style(Tokens::flat_button(tokens.header_bg, tokens.muted)),
-        );
-    }
-    actions = actions.push(
-        button(crate::icons::icon("settings", 20))
-            .on_press(Message::ToggleSettings)
-            .style(Tokens::flat_button(tokens.header_bg, tokens.muted)),
-    );
+    let mut actions = row![button(
+        container(crate::icons::icon("search", 18).style({
+            let color = tokens.muted;
+            move |_, _| iced::widget::svg::Style { color: Some(color) }
+        }))
+        .center(38)
+    )
+    .padding(0)
+    .on_press(Message::ToggleSearch)
+    .style(Tokens::flat_button(tokens.header_bg, tokens.muted))];
     if let Some(id) = app.state.selected {
         actions = actions.push(
-            button(text("⋮").size(16).color(tokens.muted))
+            button(
+                container(crate::icons::icon("info", 18).style({
+                    let color = tokens.muted;
+                    move |_, _| iced::widget::svg::Style { color: Some(color) }
+                }))
+                .center(38),
+            )
+            .padding(0)
+            .on_press(if app.profile_open {
+                Message::CloseProfile
+            } else {
+                Message::Action(UserAction::OpenProfile(id))
+            })
+            .style(Tokens::flat_button(tokens.header_bg, tokens.muted)),
+        );
+        actions = actions.push(
+            button(container(text("⋮").size(20).color(tokens.muted)).center(38))
+                .padding(0)
                 .on_press(Message::OpenMenu(ContextTarget::Chat(id)))
                 .style(Tokens::flat_button(tokens.header_bg, tokens.muted)),
         );
@@ -3651,7 +3722,7 @@ fn header<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message> {
         .align_y(iced::alignment::Vertical::Center);
     container(bar)
         .width(Fill)
-        .height(u32::from(app.config.header_height))
+        .center_y(u32::from(app.config.header_height))
         .style(Tokens::panel(tokens.header_bg))
         .into()
 }
@@ -3700,9 +3771,10 @@ fn chat_menu(
         tokens: &ThemeTokens,
         label_color: iced::Color,
     ) -> Element<'a, Message> {
-        let glyph: Element<'a, Message> = crate::icons::td_icon(td_name, 18)
-            .map(|img| img.into())
-            .unwrap_or_else(|| crate::icons::icon(icon, 18).into());
+        let glyph: Element<'a, Message> = crate::icons::td_icon(td_name, 18).map_or_else(
+            || crate::icons::icon(icon, 18).into(),
+            std::convert::Into::into,
+        );
         button(
             row![glyph, text(label).size(14).color(label_color)]
                 .spacing(10)
@@ -4033,7 +4105,7 @@ fn worker_stream(attempt: &u64) -> impl Stream<Item = Message> {
                             .await;
                     }
                     let live = client.subscribe();
-                    run_worker(client, live, authorized, &mut output).await;
+                    Box::pin(run_worker(client, live, authorized, &mut output)).await;
                 }
                 Err(error) => {
                     if !tg_app::worker::is_ignored_error(&error) {
@@ -4049,11 +4121,11 @@ fn worker_stream(attempt: &u64) -> impl Stream<Item = Message> {
                             .send(Message::Delta(Delta::Status(Status::Online)))
                             .await;
                         let live = client.subscribe();
-                        run_worker(client, live, false, &mut output).await;
+                        Box::pin(run_worker(client, live, false, &mut output)).await;
                     }
                     Ok(None) => {
                         let live = client.subscribe();
-                        run_worker(client, live, true, &mut output).await;
+                        Box::pin(run_worker(client, live, true, &mut output)).await;
                     }
                     Err(error) => {
                         if !tg_app::worker::is_ignored_error(&error) {
@@ -4224,6 +4296,9 @@ fn format_bytes(bytes: u64) -> String {
     }
 }
 
+///
+/// # Errors
+/// Returns a window, renderer or event loop initialization error.
 pub fn run() -> iced::Result {
     if std::env::args().any(|arg| arg == "--mem-report") {
         if crate::mem::run().is_err() {
@@ -4290,7 +4365,9 @@ mod tests {
         assert!(!perf_snapshot_due(Some(now), now));
         assert!(!perf_snapshot_due(
             Some(now),
-            now + PERF_SNAPSHOT_INTERVAL - Duration::from_secs(1)
+            (now + PERF_SNAPSHOT_INTERVAL)
+                .checked_sub(Duration::from_secs(1))
+                .unwrap()
         ));
         assert!(perf_snapshot_due(Some(now), now + PERF_SNAPSHOT_INTERVAL));
     }
@@ -4370,7 +4447,7 @@ mod tests {
             notice: "Loaded 451 dialogs".into(),
             ..App::default()
         };
-        assert!(header_presence(&app).is_empty());
+        assert_eq!(header_presence(&app), "");
     }
 
     #[test]
@@ -4734,7 +4811,7 @@ mod tests {
         assert_eq!(spec.title, "Work");
         assert!(spec.include_groups);
         assert_eq!(spec.pinned_chat_ids, vec![42]);
-        assert!(!spec.icon_name.is_empty());
+        assert_ne!(spec.icon_name, "");
     }
 
     #[test]
@@ -4855,6 +4932,19 @@ mod tests {
         assert!(app.about_open);
         assert!(app.menu.is_none(), "about opening closes the chat menu");
         assert!(!app.settings_open);
+    }
+
+    #[test]
+    fn silent_login_failure_releases_submit_and_keeps_prompt() {
+        let mut app = App::default();
+        app.state.login = LoginStep::Code {
+            hint: String::new(),
+        };
+        app.login_pending = true;
+        let _ = update(&mut app, Message::Delta(Delta::LoginIdle));
+        assert!(!app.login_pending);
+        assert!(app.login_error.is_none());
+        assert!(matches!(app.state.login, LoginStep::Code { .. }));
     }
 
     #[test]

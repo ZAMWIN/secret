@@ -68,7 +68,7 @@ pub struct Settings {
     pub show_sender_avatars: bool,
     /// Renderer backend preference (applied at startup).
     pub renderer: crate::persist::RendererPref,
-    /// TDLib files-directory cap enforced periodically.
+    /// `TDLib` files-directory cap enforced periodically.
     pub storage_limit: crate::persist::StorageLimit,
     /// Interface theme (dark night vs day-blue), applied at startup.
     pub theme: crate::persist::ThemePref,
@@ -132,7 +132,7 @@ pub enum Delta {
         messages: Vec<Message>,
         prepend: bool,
     },
-    /// Append a newer page to an existing feed window (LoadNewer).
+    /// Append a newer page to an existing feed window (`LoadNewer`).
     MessagesAppend {
         chat_id: ChatId,
         messages: Vec<Message>,
@@ -192,12 +192,14 @@ pub enum Delta {
     Presence(Option<String>),
     Unread(u32),
     Login(LoginStep),
+    /// A silent sign-in failure finished the current submission.
+    LoginIdle,
     /// The current credential was rejected; the login step is unchanged.
     LoginError(String),
     /// The authenticated account signed out and its in-memory data is invalid.
     SignedOut,
     Profile(Option<Profile>),
-    /// The signed-in account (bootstrap `getMe` on the TDLib path).
+    /// The signed-in account (bootstrap `getMe` on the `TDLib` path).
     Me(Me),
     /// Registered proxies refreshed for the Settings proxy page.
     Proxies(Vec<crate::model::ProxyInfo>),

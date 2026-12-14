@@ -29,30 +29,33 @@ pub enum EmojiTab {
 
 impl EmojiTab {
     /// Tab caption in panel order.
-    pub const ALL: [EmojiTab; 3] = [EmojiTab::Emoji, EmojiTab::Stickers, EmojiTab::Gifs];
+    pub const ALL: [Self; 3] = [Self::Emoji, Self::Stickers, Self::Gifs];
 
     /// Short tab label.
-    pub fn label(self) -> &'static str {
+    #[must_use]
+    pub const fn label(self) -> &'static str {
         match self {
-            EmojiTab::Emoji => "Emoji",
-            EmojiTab::Stickers => "Stickers",
-            EmojiTab::Gifs => "GIFs",
+            Self::Emoji => "Emoji",
+            Self::Stickers => "Stickers",
+            Self::Gifs => "GIFs",
         }
     }
 }
 
 /// Composer input id (profile Message button focuses it).
-pub fn input_id() -> iced::widget::Id {
+#[must_use]
+pub const fn input_id() -> iced::widget::Id {
     iced::widget::Id::new("composer-input")
 }
 
 /// Render the composer from local draft state.
-pub fn view<'a>(state: &'a State, min_height: u16, tab: EmojiTab) -> Element<'a, Message> {
+pub fn view(state: &State, min_height: u16, tab: EmojiTab) -> Element<'_, Message> {
     let tokens = ThemeTokens::default();
     let height = composer_height(&state.draft, min_height);
     let submit = send_action(state).map(Message::Action);
     let enter_submit = submit_action(state).map(Message::Action);
-    let input = text_input("Write a message...", &state.draft)
+    let input = text_input("Write a message…", &state.draft)
+        .size(14)
         .id(input_id())
         .on_input(Message::ComposerInput)
         .on_submit_maybe(enter_submit)
@@ -70,8 +73,10 @@ pub fn view<'a>(state: &'a State, min_height: u16, tab: EmojiTab) -> Element<'a,
             .open_messages()
             .iter()
             .find(|message| message.id == id)
-            .map(|message| crate::sidebar::ellipsis(&message.text, 40))
-            .unwrap_or_else(|| format!("Message {id}"));
+            .map_or_else(
+                || format!("Message {id}"),
+                |message| crate::sidebar::ellipsis(&message.text, 40),
+            );
         top = top.push(banner(
             "Replying",
             &snippet,
@@ -84,8 +89,10 @@ pub fn view<'a>(state: &'a State, min_height: u16, tab: EmojiTab) -> Element<'a,
             .open_messages()
             .iter()
             .find(|message| message.id == id)
-            .map(|message| crate::sidebar::ellipsis(&message.text, 40))
-            .unwrap_or_else(|| format!("Message {id}"));
+            .map_or_else(
+                || format!("Message {id}"),
+                |message| crate::sidebar::ellipsis(&message.text, 40),
+            );
         top = top.push(banner(
             "Editing",
             &snippet,
@@ -102,57 +109,70 @@ pub fn view<'a>(state: &'a State, min_height: u16, tab: EmojiTab) -> Element<'a,
     // mic/send slot — round accent send only when there is text to
     // send, ghost mic otherwise (voice recording is Phase B).
     let send_slot: Element<'_, Message> = if submit.is_some() {
-        button(svg(icons::handle("send")).width(18).height(18))
-            .width(38)
-            .height(38)
-            .padding(0)
-            .on_press_maybe(submit)
-            .style(ThemeTokens::round_button(tokens.accent, tokens.text))
-            .into()
+        button(
+            container(icons::icon("send", 20).style(|_, _| svg::Style {
+                color: Some(iced::Color::WHITE),
+            }))
+            .center(38),
+        )
+        .width(38)
+        .height(38)
+        .padding(0)
+        .on_press_maybe(submit)
+        .style(ThemeTokens::round_button(tokens.accent, tokens.text))
+        .into()
     } else {
-        button(svg(icons::handle("mic")).width(20).height(20))
-            .width(38)
-            .height(38)
-            .padding(0)
-            .style(ThemeTokens::flat_button(tokens.header_bg, tokens.muted))
-            .into()
+        button(
+            container(icons::icon("mic", 22).style(move |_, _| svg::Style {
+                color: Some(tokens.muted),
+            }))
+            .center(38),
+        )
+        .width(38)
+        .height(38)
+        .padding(0)
+        .style(ThemeTokens::flat_button(tokens.header_bg, tokens.muted))
+        .into()
     };
     let controls = row![
-        button(svg(icons::handle("paperclip")).width(20).height(20))
-            .width(38)
-            .height(38)
-            .padding(0)
-            .on_press(Message::PickFile)
-            .style(ThemeTokens::flat_button(tokens.header_bg, tokens.muted)),
+        button(
+            container(icons::icon("paperclip", 22).style(move |_, _| svg::Style {
+                color: Some(tokens.muted)
+            }))
+            .center(38)
+        )
+        .width(38)
+        .height(38)
+        .padding(0)
+        .on_press(Message::PickFile)
+        .style(ThemeTokens::flat_button(tokens.header_bg, tokens.muted)),
         input,
         // Hand-drawn outline smiley SVG: the ☺ glyph rendered as a
         // colour emoji through the Windows color-font fallback even
         // with U+FE0E (owner screenshot check).
-        button(svg(icons::handle("smile")).width(22).height(22))
-            .width(38)
-            .height(38)
-            .padding(0)
-            .on_press(Message::Action(UserAction::ToggleEmoji))
-            .style(ThemeTokens::flat_button(tokens.header_bg, tokens.muted)),
+        button(
+            container(icons::icon("smile", 22).style(move |_, _| svg::Style {
+                color: Some(tokens.muted)
+            }))
+            .center(38)
+        )
+        .width(38)
+        .height(38)
+        .padding(0)
+        .on_press(Message::Action(UserAction::ToggleEmoji))
+        .style(ThemeTokens::flat_button(tokens.header_bg, tokens.muted)),
         send_slot,
     ]
     .width(Length::Fill)
+    .align_y(iced::Center)
     .spacing(2)
-    .padding([4, 8]);
+    .padding([0, 6]);
 
     top.push(
         container(controls)
             .width(Length::Fill)
-            .height(Length::Fixed(height as f32))
-            .style(move |_theme| container::Style {
-                background: Some(tokens.header_bg.into()),
-                border: iced::Border {
-                    width: 1.0,
-                    color: tokens.divider,
-                    ..iced::Border::default()
-                },
-                ..container::Style::default()
-            }),
+            .center_y(height)
+            .style(ThemeTokens::panel(tokens.header_bg)),
     )
     .into()
 }
@@ -182,8 +202,8 @@ fn composer_height(draft: &str, min_height: u16) -> u32 {
     if draft.is_empty() {
         return base;
     }
-    let lines = draft.matches('\n').count().saturating_add(1);
-    base.saturating_add(lines as u32 * 18).min(160)
+    let extra = u32::try_from(draft.matches('\n').take(9).count()).unwrap_or(9);
+    base.saturating_add(extra * 18).min(160)
 }
 
 fn banner<'a>(
@@ -331,6 +351,7 @@ mod tests {
     #[test]
     fn composer_height_stays_within_bounds() {
         assert_eq!(composer_height("", 52), 52);
+        assert_eq!(composer_height("Hello", 52), 52);
         assert_eq!(composer_height("", 20), 36);
         assert_eq!(composer_height("", 90), 90);
         assert_eq!(composer_height("a\nb\nc\nd\ne\nf\ng\nh", 52), 160);
@@ -373,7 +394,7 @@ mod tests {
         }
         assert_eq!(EmojiTab::default(), EmojiTab::Emoji);
         assert_eq!(
-            EmojiTab::ALL.map(|tab| tab.label()),
+            EmojiTab::ALL.map(super::EmojiTab::label),
             ["Emoji", "Stickers", "GIFs"]
         );
     }

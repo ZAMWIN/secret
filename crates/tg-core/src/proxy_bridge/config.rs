@@ -12,7 +12,7 @@ pub struct Config {
     pub listen: SocketAddr,
     /// Where the obfuscated2 handshake is sent.
     pub upstream: SocketAddr,
-    /// 16-byte MTProxy secret (the `dd` link prefix is stripped).
+    /// 16-byte `MTProxy` secret (the `dd` link prefix is stripped).
     pub secret: [u8; 16],
 }
 
@@ -33,7 +33,7 @@ pub fn parse_secret(raw: &str) -> Result<[u8; 16]> {
         let lo = (chunk[1] as char)
             .to_digit(16)
             .context("secret is not hex")?;
-        secret[index] = ((hi << 4) | lo) as u8;
+        secret[index] = u8::try_from((hi << 4) | lo)?;
     }
     Ok(secret)
 }
@@ -42,6 +42,9 @@ pub fn parse_secret(raw: &str) -> Result<[u8; 16]> {
 ///
 /// Returns `None` when `TG_MT_PROXY_SECRET` is unset, which disables the
 /// bridge for users connecting directly to Telegram.
+///
+/// # Errors
+/// Fails for malformed proxy configuration.
 pub fn from_env() -> Result<Option<Config>> {
     let Ok(raw) = std::env::var("TG_MT_PROXY_SECRET") else {
         return Ok(None);

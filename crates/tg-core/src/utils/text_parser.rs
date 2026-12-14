@@ -3,7 +3,7 @@
 //! Ported from `Data::ParseText` in tdesktop's export data model: entities are
 //! consumed in server order, invalid ranges are skipped, and the untouched
 //! gaps between them stay plain. The resulting parts are rendered as the
-//! CommonMark subset understood by Slint's `StyledText` element.
+//! `CommonMark` subset understood by Slint's `StyledText` element.
 
 use grammers_client::tl::enums::MessageEntity;
 
@@ -52,12 +52,12 @@ fn byte_at(text: &str, units: i32) -> Option<usize> {
     if units < 0 {
         return None;
     }
-    let mut seen = 0;
+    let mut seen = 0_i32;
     for (byte, ch) in text.char_indices() {
         if seen == units {
             return Some(byte);
         }
-        seen += ch.len_utf16() as i32;
+        seen = seen.checked_add(i32::try_from(ch.len_utf16()).ok()?)?;
         if seen > units {
             return None;
         }
@@ -88,6 +88,7 @@ fn describe(entity: &MessageEntity, slice: &str) -> (PartKind, Option<String>) {
 }
 
 /// Split `text` into styled parts, mirroring tdesktop's `ParseText`.
+#[must_use]
 pub fn parse_entities(text: &str, entities: &[MessageEntity]) -> Vec<TextPart> {
     let mut parts = Vec::with_capacity(entities.len() + 1);
     let mut offset = 0;
@@ -131,6 +132,7 @@ pub fn parse_entities(text: &str, entities: &[MessageEntity]) -> Vec<TextPart> {
 }
 
 /// Render text and entities directly as Slint `StyledText` markup.
+#[must_use]
 pub fn format_markdown(text: &str, entities: &[MessageEntity]) -> String {
     to_markdown(&parse_entities(text, entities))
 }

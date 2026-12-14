@@ -32,6 +32,7 @@ impl From<&UserStatus> for Presence {
 }
 
 impl Presence {
+    #[must_use]
     pub fn label(self, now: i64) -> &'static str {
         match self {
             Self::Unknown => "",
@@ -60,6 +61,9 @@ impl std::fmt::Debug for PeerProfile {
     }
 }
 
+///
+/// # Errors
+/// Returns the error from fetching the peer profile.
 pub async fn get(client: &Client, reference: PeerRef) -> Result<PeerProfile> {
     let peer = client
         .resolve_peer(reference)

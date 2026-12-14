@@ -62,7 +62,7 @@ pub enum MediaKind {
 
 impl MediaKind {
     /// File extension used for the cached copy.
-    fn extension(self) -> &'static str {
+    const fn extension(self) -> &'static str {
         match self {
             Self::Photo => "jpg",
             Self::Sticker => "webp",
@@ -87,11 +87,13 @@ pub struct DownloadableMessage(Message);
 
 impl DownloadableMessage {
     /// Wrap a grammers message so it can be downloaded later.
-    pub fn from_message(message: Message) -> Self {
+    #[must_use]
+    pub const fn from_message(message: Message) -> Self {
         Self(message)
     }
 
     /// Return the Telegram message identifier.
+    #[must_use]
     pub fn id(&self) -> i32 {
         self.0.id()
     }
@@ -118,6 +120,7 @@ impl DownloadableMessage {
 }
 
 /// Identify a supported attachment in a media object.
+#[must_use]
 pub fn media_ref(media: &Media) -> Option<MediaRef> {
     match media {
         // A photo without usable sizes has no id to cache and `Photo::id()`
@@ -163,32 +166,38 @@ pub fn message_media_ref(message: &Message) -> Option<MediaRef> {
 }
 
 /// Path of the cached copy of `file_id` inside `cache_dir`.
+#[must_use]
 pub fn cache_path(cache_dir: &Path, file_id: i64, kind: MediaKind) -> PathBuf {
     cache_dir.join(format!("{file_id}.{}", kind.extension()))
 }
 
 /// Path of the small thumbnail cached for a photo.
+#[must_use]
 pub fn thumb_path(cache_dir: &Path, file_id: i64) -> PathBuf {
     cache_dir.join(format!("{file_id}_thumb.jpg"))
 }
 
 /// Path of the normalized, size-limited feed preview for a media file.
+#[must_use]
 pub fn preview_path(cache_dir: &Path, file_id: i64) -> PathBuf {
     cache_dir.join(format!("{file_id}_preview.png"))
 }
 
 /// Return the normalized feed preview only when it is already cached.
+#[must_use]
 pub fn cached_preview_path(cache_dir: &Path, file_id: i64) -> Option<PathBuf> {
     let path = preview_path(cache_dir, file_id);
     cache::hit(&path).then_some(path)
 }
 
 /// Path of the high-resolution copy cached for the lightbox.
+#[must_use]
 pub fn full_path(cache_dir: &Path, file_id: i64) -> PathBuf {
     cache_dir.join(format!("{file_id}_full.jpg"))
 }
 
 /// Return the cached high-resolution photo, if it has already been downloaded.
+#[must_use]
 pub fn cached_full_path(cache_dir: &Path, file_id: i64) -> Option<PathBuf> {
     let path = full_path(cache_dir, file_id);
     cache::hit(&path).then_some(path)
@@ -197,6 +206,7 @@ pub fn cached_full_path(cache_dir: &Path, file_id: i64) -> Option<PathBuf> {
 /// Return the cached path only when the file is already on disk.
 ///
 /// Photos prefer their thumbnail: the feed never needs the original file.
+#[must_use]
 pub fn cached_media_path(cache_dir: &Path, file_id: i64, kind: MediaKind) -> Option<PathBuf> {
     if kind == MediaKind::Photo {
         let thumb = thumb_path(cache_dir, file_id);
@@ -213,7 +223,7 @@ pub fn cached_media_path(cache_dir: &Path, file_id: i64, kind: MediaKind) -> Opt
 /// `PhotoPathSize` ("j") carries a vector outline, not a JPEG, so downloading
 /// it and handing the bytes to the image decoder always fails. `Empty` has no
 /// payload at all. Both must never be chosen as a feed preview.
-fn is_raster_thumb(size: &PhotoSize) -> bool {
+const fn is_raster_thumb(size: &PhotoSize) -> bool {
     matches!(
         size,
         PhotoSize::Size(_)
@@ -224,6 +234,7 @@ fn is_raster_thumb(size: &PhotoSize) -> bool {
 }
 
 /// Smallest photo size that can still be decoded and drawn in the feed.
+#[must_use]
 pub fn smallest_thumb(photo: &Photo) -> Option<PhotoSize> {
     let mut sizes = photo.thumbs();
     sizes.retain(|size| size.size() > 0 && is_raster_thumb(size));
@@ -235,12 +246,13 @@ pub fn smallest_thumb(photo: &Photo) -> Option<PhotoSize> {
 }
 
 /// Largest photo size that can be decoded and drawn in the lightbox.
+#[must_use]
 pub fn largest_thumb(photo: &Photo) -> Option<PhotoSize> {
     photo
         .thumbs()
         .into_iter()
         .filter(|size| size.size() > 0)
-        .max_by_key(|size| size.size())
+        .max_by_key(grammers_client::media::PhotoSize::size)
 }
 
 /// Default media cache directory under the application data directory.
@@ -254,18 +266,27 @@ pub fn media_cache_dir() -> Option<PathBuf> {
 }
 
 /// Remove interrupted downloads and enforce cache headroom before use.
+///
+/// # Errors
+/// Fails if the cache directory cannot be prepared.
 pub async fn prepare_media_cache() -> Result<()> {
     let dir = media_cache_dir().context("no media cache directory")?;
     cache::prepare(dir).await
 }
 
 /// Clear cached attachments and avatar files without touching the session.
+///
+/// # Errors
+/// Fails when cache inspection or deletion fails.
 pub async fn clear_media_cache() -> Result<usize> {
     let dir = media_cache_dir().context("no media cache directory")?;
     cache::clear(&dir).await.context("clear media cache")
 }
 
 /// Sum regular files in the flat attachment cache.
+///
+/// # Errors
+/// Fails if the cache cannot be measured.
 pub async fn media_cache_size() -> Result<u64> {
     let dir = media_cache_dir().context("no media cache directory")?;
     let mut entries = match tokio::fs::read_dir(dir).await {
@@ -291,7 +312,7 @@ pub async fn media_cache_size() -> Result<u64> {
 /// # Errors
 ///
 /// Returns an error for unsupported media, filesystem failures, or a failed
-/// MTProto download.
+/// `MTProto` download.
 pub async fn download_media(client: &Client, msg: &Message, cache_dir: &Path) -> Result<PathBuf> {
     let media = msg.media().context("message has no media")?;
     if let Some(error) = unsupported(&media) {
@@ -324,17 +345,14 @@ pub async fn download_media_preview(
     }
 
     let source = download_from_media(client, &media, cache_dir).await?;
-    let decoded = match pixels::load_media(source.clone(), MediaSize::Preview).await {
-        Ok(decoded) => decoded,
-        Err(_) => {
-            // The bytes are not decodable, so re-downloading them cannot
-            // help. Drop the file and let a much later, explicit retry get
-            // fresh bytes.
-            if let Err(remove) = tokio::fs::remove_file(&source).await {
-                tracing::debug!(%remove, "could not drop undecodable media");
-            }
-            return Err(UndecodableMedia.into());
+    let Ok(decoded) = pixels::load_media(source.clone(), MediaSize::Preview).await else {
+        // The bytes are not decodable, so re-downloading them cannot
+        // help. Drop the file and let a much later, explicit retry get
+        // fresh bytes.
+        if let Err(remove) = tokio::fs::remove_file(&source).await {
+            tracing::debug!(%remove, "could not drop undecodable media");
         }
+        return Err(UndecodableMedia.into());
     };
     let encoded = tokio::task::spawn_blocking(move || encode_preview(decoded.into_pixels()))
         .await
@@ -410,7 +428,7 @@ pub async fn download_full_photo(
 }
 
 /// Fetch one downloadable into a temporary file, then publish it atomically.
-pub(super) async fn fetch_to_cache<D: Downloadable>(
+pub(super) async fn fetch_to_cache<D: Downloadable + Sync>(
     client: &Client,
     item: &D,
     path: &Path,

@@ -131,7 +131,7 @@ pub enum UserAction {
     RemoveProxy {
         id: i32,
     },
-    /// Register a new proxy (MTProto secret or SOCKS5 credentials).
+    /// Register a new proxy (`MTProto` secret or SOCKS5 credentials).
     AddProxy {
         spec: crate::model::ProxySpec,
     },

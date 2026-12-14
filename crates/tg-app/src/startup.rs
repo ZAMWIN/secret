@@ -21,11 +21,11 @@ pub enum Mode {
 pub enum Backend {
     /// grammers over the persisted SQLite session.
     Grammers,
-    /// TDLib over its own database directory.
+    /// `TDLib` over its own database directory.
     Tdlib,
 }
 
-/// Select the backend from `TG_BACKEND`; TDLib is the default and
+/// Select the backend from `TG_BACKEND`; `TDLib` is the default and
 /// `grammers` keeps the old adapter available until the live check passes.
 pub fn backend_from(value: Option<&str>) -> Backend {
     match value.map(str::trim) {
@@ -41,13 +41,13 @@ pub struct Startup {
     pub mode: Mode,
     pub backend: Backend,
     pub session_path: PathBuf,
-    /// TDLib's own database and file directory.
+    /// `TDLib`'s own database and file directory.
     pub tdlib_path: PathBuf,
     pub proxy_addr: String,
     pub has_session: bool,
     /// Whether a SOCKS5 proxy URL is configured (value never printed).
     pub has_proxy_url: bool,
-    /// Whether an MTProto bridge secret is configured (value never printed).
+    /// Whether an `MTProto` bridge secret is configured (value never printed).
     pub has_bridge_secret: bool,
     /// Telegram test data centers (`TG_TD_USE_TEST_DC=1`): isolated
     /// environment with its own database directory under `tdlib-test`.
@@ -55,28 +55,33 @@ pub struct Startup {
 }
 
 /// Parse the test-DC opt-in: exact `1` after trimming, like `TG_RS_PERF`.
+#[must_use]
 pub fn test_dc_from(value: Option<&str>) -> bool {
     value.is_some_and(|value| value.trim() == "1")
 }
 
-/// TDLib data directory for a data dir. Test DCs get their own tree so a
+/// `TDLib` data directory for a data dir. Test DCs get their own tree so a
 /// test session can never share (or lock) the production database.
+#[must_use]
 pub fn tdlib_dir(data_dir: &Path, use_test_dc: bool) -> PathBuf {
     tdlib_leaf_dir(&data_dir.join("tg-rs"), use_test_dc)
 }
 
-/// TDLib directory under an already-resolved `tg-rs` data dir
+/// `TDLib` directory under an already-resolved `tg-rs` data dir
 /// (e.g. `persist::data_dir()`), without appending `tg-rs` again.
 /// Passing a `tg-rs`-suffixed dir to [`tdlib_dir`] doubled the
 /// segment and measured nonexistent paths (About showed 0 B).
+#[must_use]
 pub fn tdlib_leaf_dir(tg_rs_data_dir: &Path, use_test_dc: bool) -> PathBuf {
     let leaf = if use_test_dc { "tdlib-test" } else { "tdlib" };
     tg_rs_data_dir.join(leaf)
 }
 
-/// Whether a TDLib directory is the isolated test tree (last component).
+/// Whether a `TDLib` directory is the isolated test tree (last component).
+///
 /// The connect path checks this when a test DC is requested so a wiring
 /// mistake can never fall back to the production database/session.
+#[must_use]
 pub fn tdlib_path_is_test(path: &Path) -> bool {
     path.file_name().is_some_and(|name| name == "tdlib-test")
 }
@@ -85,6 +90,7 @@ pub fn tdlib_path_is_test(path: &Path) -> bool {
 ///
 /// The `.env` file is read here, at the application boundary; neither the
 /// agent nor any test reads it.
+#[must_use]
 pub fn detect(args: &[String]) -> Startup {
     let mode = if args.iter().any(|arg| arg == "--mock") {
         Mode::Mock
@@ -140,13 +146,13 @@ fn display_proxy_addr(raw: Option<&str>) -> String {
         Some(value) => value
             .trim()
             .parse::<std::net::SocketAddr>()
-            .map(|addr| addr.to_string())
-            .unwrap_or_else(|_| "invalid".to_owned()),
+            .map_or_else(|_| "invalid".to_owned(), |addr| addr.to_string()),
         None => "127.0.0.1:1443".to_owned(),
     }
 }
 
 /// One-line-per-field banner with no secrets or credential values.
+#[must_use]
 pub fn banner(startup: &Startup) -> String {
     let proxy = format!(
         "{} (proxy_url={}, bridge={})",
@@ -197,6 +203,7 @@ pub fn banner(startup: &Startup) -> String {
 }
 
 /// Session path for a given data dir (testable without touching the real one).
+#[must_use]
 pub fn session_path_for(data_dir: &Path) -> PathBuf {
     tg_core::tg::auth::resolve_session_path(None, data_dir)
 }

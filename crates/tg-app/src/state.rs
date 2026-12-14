@@ -1,4 +1,4 @@
-﻿//! The immutable view kept by the UI and by worker tests.
+//! The immutable view kept by the UI and by worker tests.
 //!
 //! [`State::apply`] is the single place where a [`Delta`] changes data, which
 //! makes deltas easy to unit-test without rendering a single pixel.
@@ -130,6 +130,7 @@ impl Default for State {
 
 impl State {
     /// Create an empty state with the tdesktop-style defaults.
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
@@ -138,6 +139,7 @@ impl State {
     ///
     /// Only the offline stress workload uses this to measure memory beyond the
     /// steady-state cap; application code keeps the default [`HISTORY_CAP`].
+    #[must_use]
     pub fn with_history_cap(history_cap: usize) -> Self {
         Self {
             history_cap,
@@ -146,12 +148,13 @@ impl State {
     }
 
     /// Epoch of the current search query.
-    pub fn search_epoch(&self) -> u64 {
+    #[must_use]
+    pub const fn search_epoch(&self) -> u64 {
         self.search_epoch
     }
 
     /// Selection epoch, bumped whenever the open chat changes.
-    pub(crate) fn selection_epoch(&self) -> u64 {
+    pub(crate) const fn selection_epoch(&self) -> u64 {
         self.selection_epoch
     }
 
@@ -161,6 +164,7 @@ impl State {
             Delta::Chats(chats) => {
                 self.chats = chats;
                 Self::sort(&mut self.chats);
+                self.chats.truncate(crate::worker::DIALOG_CAP);
                 self.rebuild_title_keys();
                 self.refresh_folders();
             }
@@ -172,6 +176,7 @@ impl State {
                     }
                 }
                 Self::sort(&mut self.chats);
+                self.chats.truncate(crate::worker::DIALOG_CAP);
                 self.rebuild_title_keys();
                 self.refresh_folders();
             }
@@ -179,6 +184,11 @@ impl State {
                 self.title_keys.insert(chat.id, chat.title.to_lowercase());
                 let id = chat.id;
                 self.place_chat(chat);
+                if self.chats.len() > crate::worker::DIALOG_CAP {
+                    if let Some(evicted) = self.chats.pop() {
+                        self.title_keys.remove(&evicted.id);
+                    }
+                }
                 self.refresh_chat_folders(id);
                 self.refresh_unread();
             }
@@ -268,7 +278,11 @@ impl State {
                         .iter_mut()
                         .find(|row| row.random_id == message.random_id)
                     {
+                        let moved = message_order(old) != message_order(&message);
                         *old = message.clone();
+                        if moved {
+                            feed.sort_by_key(message_order);
+                        }
                         merged = true;
                     }
                 }
@@ -413,11 +427,12 @@ impl State {
             Delta::Status(status) => self.status = status,
             Delta::Loading(loading) => self.loading = loading,
             Delta::EmojiToggle => self.emoji_open = !self.emoji_open,
-            Delta::LoginError(_) | Delta::Toast(_) | Delta::ScrollTo { .. } => {}
+            Delta::LoginIdle | Delta::LoginError(_) | Delta::Toast(_) | Delta::ScrollTo { .. } => {}
         }
     }
 
     /// Visible chats for the active folder, already sorted.
+    #[must_use]
     pub fn visible_chats(&self) -> Vec<Chat> {
         self.visible_chat_rows().cloned().collect()
     }
@@ -474,7 +489,7 @@ impl State {
             if unread == 0 {
                 continue;
             }
-            let base = if chat.archived { 1 } else { 0 };
+            let base = i64::from(chat.archived);
             let folders =
                 std::iter::once(base).chain(chat.folders.iter().copied().filter(|id| *id > 1));
             for id in folders {
@@ -590,7 +605,7 @@ impl State {
             // Keep the shown avatar while a photo exists but has not been
             // decoded yet; a chat reported without a photo clears it.
             if chat.avatar.is_none() && chat.has_photo {
-                chat.avatar = self.chats[index].avatar.clone();
+                chat.avatar.clone_from(&self.chats[index].avatar);
             }
             self.chats.remove(index);
         }
@@ -701,7 +716,7 @@ pub(crate) fn apply_list_membership(
 
 /// Rebuild one chat's folder membership from the current folder rules.
 ///
-/// Server-supplied memberships (`server_folders`, from TDLib list
+/// Server-supplied memberships (`server_folders`, from `TDLib` list
 /// positions) are kept alongside rule matches: a chat manually placed in
 /// a folder may not match any rule, while a rule-derived membership
 /// (e.g. an unread-only folder) must still drop out when its rule stops
@@ -757,7 +772,7 @@ fn chat_unread(chat: &Chat) -> u32 {
     chat.unread.max(u32::from(chat.unread_mark))
 }
 
-fn message_order(message: &Message) -> (bool, i64, MsgId) {
+const fn message_order(message: &Message) -> (bool, i64, MsgId) {
     if message.id < 0 {
         (true, message.date, message.id)
     } else {
@@ -894,6 +909,34 @@ mod tests {
     }
 
     #[test]
+    fn out_of_order_acknowledgements_keep_the_server_order() {
+        let mut state = State::new();
+        for (id, random_id) in [(-11, 11), (-22, 22), (32, 22), (31, 11)] {
+            state.apply(Delta::MessageUpsert(Message {
+                id,
+                random_id,
+                ..message(0, 10, 0)
+            }));
+        }
+        assert_eq!(
+            state.messages[&10].iter().map(|m| m.id).collect::<Vec<_>>(),
+            [31, 32]
+        );
+    }
+
+    #[test]
+    fn live_dialog_inserts_obey_the_cache_limit() {
+        let mut state = State::new();
+        state.apply(Delta::Chats(
+            (1..=1000).map(|id| chat(id, id, false)).collect(),
+        ));
+        state.apply(Delta::ChatUpsert(chat(1001, 1001, false)));
+        state.apply(Delta::ChatsAppend(vec![chat(1002, 1002, false)]));
+        assert_eq!(state.chats.len(), crate::worker::DIALOG_CAP);
+        assert_eq!(state.chats[0].id, 1002);
+    }
+
+    #[test]
     fn optimistic_server_and_ack_copies_of_one_send_merge_to_one_row() {
         // Order 1: optimistic (-99) -> server NewMessage (id 50, no random
         // id) -> acknowledgement (id 50, carries the random id) -> the
@@ -945,7 +988,7 @@ mod tests {
             scope: DeleteScope::Chat(10),
             ids: vec![5],
         });
-        assert!(state.messages[&10].is_empty());
+        assert_eq!(state.messages[&10].len(), 0);
 
         let mut late_edit = message(5, 10, 0);
         late_edit.text = "edited meanwhile".into();
@@ -976,7 +1019,7 @@ mod tests {
 
         // Newest deletions are still tombstoned.
         state.apply(Delta::MessageUpsert(message(600, 10, 0)));
-        assert!(state.messages[&10].is_empty());
+        assert_eq!(state.messages[&10].len(), 0);
 
         // The oldest fell out of the bounded set and may reappear.
         state.apply(Delta::MessageUpsert(message(1, 10, 0)));
@@ -1106,7 +1149,7 @@ mod tests {
             epoch: 0,
             selection_epoch: 0,
         });
-        assert!(state.search.is_empty());
+        assert_eq!(state.search.len(), 0);
 
         state.apply(Delta::Search {
             query: "new".into(),
@@ -1120,7 +1163,7 @@ mod tests {
             query: "newer".into(),
             epoch: 2,
         });
-        assert!(state.search.is_empty());
+        assert_eq!(state.search.len(), 0);
     }
 
     #[test]
@@ -1193,14 +1236,14 @@ mod tests {
             epoch: 1,
             selection_epoch: 0,
         });
-        assert!(state.search.is_empty());
+        assert_eq!(state.search.len(), 0);
     }
 
     #[test]
     fn a_stickers_delta_replaces_the_picker_contents() {
         let mut state = State::new();
         let sticker = crate::model::StickerRef {
-            emoji: "рџђ±".into(),
+            emoji: "🐱".into(),
             remote_id: "remote-cat".into(),
             width: 512,
             height: 512,
@@ -1208,7 +1251,7 @@ mod tests {
         state.apply(Delta::Stickers(vec![sticker.clone()]));
         assert_eq!(state.stickers, vec![sticker]);
         state.apply(Delta::Stickers(Vec::new()));
-        assert!(state.stickers.is_empty());
+        assert_eq!(state.stickers.len(), 0);
     }
 
     #[test]
@@ -1265,14 +1308,14 @@ mod tests {
             query: "chat 1".into(),
             epoch: 3,
         });
-        assert!(state.visible_chats().is_empty());
+        assert_eq!(state.visible_chats().len(), 0);
 
         state.apply(Delta::ChatRemoved(1));
         state.apply(Delta::Query {
             query: "standup".into(),
             epoch: 4,
         });
-        assert!(state.visible_chats().is_empty());
+        assert_eq!(state.visible_chats().len(), 0);
     }
 
     #[test]
@@ -1330,7 +1373,7 @@ mod tests {
         ]));
         assert_eq!(state.visible_chats()[0].id, 2);
         state.apply(Delta::ActiveFolder(1));
-        assert!(state.visible_chats().is_empty());
+        assert_eq!(state.visible_chats().len(), 0);
     }
 
     #[test]
@@ -1599,7 +1642,7 @@ mod tests {
             prepend: false,
         });
         let reactions = vec![Reaction {
-            emoji: "рџ‘Ќ".into(),
+            emoji: "👍".into(),
             count: 2,
             chosen: false,
         }];
@@ -1621,7 +1664,7 @@ mod tests {
             message_id: 7,
             reactions: Vec::new(),
         });
-        assert!(state.messages[&1][0].reactions.is_empty());
+        assert_eq!(state.messages[&1][0].reactions.len(), 0);
     }
 
     #[test]
@@ -1634,17 +1677,17 @@ mod tests {
         });
         let reactions = vec![
             Reaction {
-                emoji: "вќ¤пёЏ".into(),
+                emoji: "❤️".into(),
                 count: 3,
                 chosen: false,
             },
             Reaction {
-                emoji: "рџ”Ґ".into(),
+                emoji: "🔥".into(),
                 count: 1,
                 chosen: true,
             },
             Reaction {
-                emoji: "рџ‘Ќ".into(),
+                emoji: "👍".into(),
                 count: 2,
                 chosen: false,
             },
@@ -1677,7 +1720,7 @@ mod tests {
             chat_id: 99,
             message_id: 7,
             reactions: vec![Reaction {
-                emoji: "рџ‘Ќ".into(),
+                emoji: "👍".into(),
                 count: 1,
                 chosen: false,
             }],
@@ -1686,7 +1729,7 @@ mod tests {
             chat_id: 1,
             message_id: 999,
             reactions: vec![Reaction {
-                emoji: "рџ‘Ќ".into(),
+                emoji: "👍".into(),
                 count: 1,
                 chosen: false,
             }],
@@ -1694,7 +1737,7 @@ mod tests {
 
         assert!(!state.messages.contains_key(&99));
         assert_eq!(state.messages[&1].len(), 1);
-        assert!(state.messages[&1][0].reactions.is_empty());
+        assert_eq!(state.messages[&1][0].reactions.len(), 0);
     }
 
     #[test]
@@ -1713,7 +1756,7 @@ mod tests {
             scope: DeleteScope::Chat(channel),
             ids: vec![42, 43],
         });
-        assert!(state.messages[&channel].is_empty());
+        assert_eq!(state.messages[&channel].len(), 0);
         assert_eq!(state.messages[&other_channel].len(), 2);
         assert_eq!(state.messages[&10].len(), 2);
 
@@ -1730,7 +1773,7 @@ mod tests {
         let mut state = State::new();
         let pending = message(-1, 1, 77);
         state.apply(Delta::MessageUpsert(pending.clone()));
-        let messages: Vec<_> = (1..=HISTORY_CAP as i64 + 5)
+        let messages: Vec<_> = (1..=i64::try_from(HISTORY_CAP).unwrap() + 5)
             .map(|id| message(id, 1, 0))
             .collect();
 
@@ -1750,7 +1793,7 @@ mod tests {
     #[test]
     fn prepending_older_history_drops_the_newest_rows() {
         let mut state = State::new();
-        let current: Vec<_> = (100..100 + HISTORY_CAP as i64)
+        let current: Vec<_> = (100..100 + i64::try_from(HISTORY_CAP).unwrap())
             .map(|id| message(id, 1, 0))
             .collect();
         state.apply(Delta::Messages {
@@ -1794,7 +1837,7 @@ mod tests {
     #[test]
     fn appended_newer_history_drops_the_oldest_rows() {
         let mut state = State::new();
-        let current: Vec<_> = (100..100 + HISTORY_CAP as i64)
+        let current: Vec<_> = (100..100 + i64::try_from(HISTORY_CAP).unwrap())
             .map(|id| message(id, 1, 0))
             .collect();
         state.apply(Delta::Messages {
@@ -1818,7 +1861,7 @@ mod tests {
     #[test]
     fn a_live_upsert_past_the_cap_drops_the_oldest_row() {
         let mut state = State::new();
-        let messages: Vec<_> = (1..=HISTORY_CAP as i64)
+        let messages: Vec<_> = (1..=i64::try_from(HISTORY_CAP).unwrap())
             .map(|id| message(id, 1, 0))
             .collect();
         state.apply(Delta::Messages {
@@ -1827,12 +1870,19 @@ mod tests {
             prepend: false,
         });
 
-        state.apply(Delta::MessageUpsert(message(HISTORY_CAP as i64 + 1, 1, 0)));
+        state.apply(Delta::MessageUpsert(message(
+            i64::try_from(HISTORY_CAP).unwrap() + 1,
+            1,
+            0,
+        )));
 
         let feed = &state.messages[&1];
         assert_eq!(feed.len(), HISTORY_CAP);
         assert_eq!(feed.first().map(|row| row.id), Some(2));
-        assert_eq!(feed.last().map(|row| row.id), Some(HISTORY_CAP as i64 + 1));
+        assert_eq!(
+            feed.last().map(|row| row.id),
+            Some(i64::try_from(HISTORY_CAP).unwrap() + 1)
+        );
     }
 
     #[test]
@@ -1860,7 +1910,7 @@ mod tests {
 
         state.apply(Delta::SignedOut);
 
-        assert!(state.chats.is_empty());
+        assert_eq!(state.chats.len(), 0);
         assert_eq!(state.settings.font_percent, 130);
         assert!(!state.settings.send_by_enter);
     }

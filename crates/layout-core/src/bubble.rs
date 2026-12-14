@@ -44,7 +44,7 @@ pub fn bubble_geometry(
     let content_width = upper.saturating_sub(22);
     let lines = wrap_text(text, content_width, &measure);
     let natural = lines.iter().map(|line| measure(line)).max().unwrap_or(0);
-    let last_line_width = lines.last().map(|line| measure(line)).unwrap_or(0);
+    let last_line_width = lines.last().map_or(0, |line| measure(line));
     let mut width = natural.saturating_add(22).clamp(lower, upper);
     let mut footer_inline = false;
     if !text.is_empty() {
@@ -71,7 +71,7 @@ mod tests {
     use super::*;
 
     fn px(s: &str) -> u32 {
-        s.chars().count() as u32 * 10
+        u32::try_from(s.chars().count()).unwrap_or(u32::MAX) * 10
     }
 
     #[test]

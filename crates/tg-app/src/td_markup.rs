@@ -1,6 +1,6 @@
-//! Convert TDLib formatting entities into the app's inline-markup subset.
+//! Convert `TDLib` formatting entities into the app's inline-markup subset.
 //!
-//! TDLib reports styled ranges as UTF-16 offsets over the message text. The UI
+//! `TDLib` reports styled ranges as UTF-16 offsets over the message text. The UI
 //! parses a small Markdown-like subset (`**bold**`, `_italic_`, `~~strike~~`,
 //! `` `code` ``, `[label](url)`, `<u>underline</u>`), so this module projects
 //! the supported entity kinds onto it and escapes every marker character.
@@ -19,6 +19,7 @@ struct Styled {
 }
 
 /// Markup for `text`, or `None` when nothing supported is styled.
+#[must_use]
 pub fn rich_text(text: &str, entities: &[TextEntity]) -> Option<String> {
     if entities.is_empty() {
         return None;

@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-fn default_true() -> bool {
+const fn default_true() -> bool {
     true
 }
 
@@ -39,6 +39,7 @@ impl Default for WindowGeometry {
 
 impl WindowGeometry {
     /// Clamp to the supported minimum and never start maximized.
+    #[must_use]
     pub fn sanitized(self) -> Self {
         Self {
             width: self.width.max(940),
@@ -72,7 +73,7 @@ pub enum RendererPref {
     TinySkia,
 }
 
-/// Cap for TDLib's managed files directory, enforced periodically by
+/// Cap for `TDLib`'s managed files directory, enforced periodically by
 /// `optimizeStorage` (docs/STORAGE.md). The 200 MiB figure in older
 /// docs only ever bounded the frozen grammers cache.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -89,7 +90,8 @@ pub enum StorageLimit {
 }
 
 impl StorageLimit {
-    pub fn bytes(self) -> i64 {
+    #[must_use]
+    pub const fn bytes(self) -> i64 {
         match self {
             Self::MiB500 => 500 * 1024 * 1024,
             Self::Gib1 => 1024 * 1024 * 1024,
@@ -98,7 +100,8 @@ impl StorageLimit {
         }
     }
 
-    pub fn label(self) -> &'static str {
+    #[must_use]
+    pub const fn label(self) -> &'static str {
         match self {
             Self::MiB500 => "500 MiB",
             Self::Gib1 => "1 GiB",
@@ -107,7 +110,8 @@ impl StorageLimit {
         }
     }
 
-    pub fn next(self) -> Self {
+    #[must_use]
+    pub const fn next(self) -> Self {
         match self {
             Self::MiB500 => Self::Gib1,
             Self::Gib1 => Self::Gib2,
@@ -174,6 +178,7 @@ impl Preferences {
 }
 
 /// Application data directory.
+#[must_use]
 pub fn data_dir() -> PathBuf {
     dirs::data_dir()
         .unwrap_or_else(|| PathBuf::from("."))
@@ -181,21 +186,29 @@ pub fn data_dir() -> PathBuf {
 }
 
 /// Load preferences from the real data directory.
+#[must_use]
 pub fn load_preferences() -> Preferences {
     load_preferences_from(&data_dir())
 }
 
 /// Save preferences to the real data directory.
+///
+/// # Errors
+/// Fails if serialization or atomic replacement of the preferences fails.
 pub fn save_preferences(preferences: &Preferences) -> anyhow::Result<()> {
     save_preferences_from(&data_dir(), preferences)
 }
 
 /// Load all drafts from the real data directory.
+#[must_use]
 pub fn load_drafts() -> BTreeMap<i64, String> {
     load_drafts_from(&data_dir())
 }
 
 /// Save all drafts to the real data directory.
+///
+/// # Errors
+/// Fails if serialization or atomic replacement of the draft snapshot fails.
 pub fn save_drafts(drafts: &BTreeMap<i64, String>) -> anyhow::Result<()> {
     save_drafts_from(&data_dir(), drafts)
 }
@@ -205,13 +218,12 @@ fn load_preferences_from(dir: &Path) -> Preferences {
     let Ok(text) = std::fs::read_to_string(&path) else {
         return Preferences::default();
     };
-    match serde_json::from_str::<Preferences>(&text) {
-        Ok(preferences) => preferences.sanitized(),
-        Err(_) => {
-            tracing::warn!("preferences file is unreadable; keeping it");
-            keep_unreadable(&path);
-            Preferences::default()
-        }
+    if let Ok(preferences) = serde_json::from_str::<Preferences>(&text) {
+        preferences.sanitized()
+    } else {
+        tracing::warn!("preferences file is unreadable; keeping it");
+        keep_unreadable(&path);
+        Preferences::default()
     }
 }
 
@@ -247,14 +259,15 @@ fn load_drafts_from(dir: &Path) -> BTreeMap<i64, String> {
     // Legacy files were a bare map; the versioned file has a `drafts` object.
     let raw = match serde_json::from_str::<BTreeMap<String, String>>(&text) {
         Ok(map) => map,
-        Err(_) => match serde_json::from_str::<DraftsFile>(&text) {
-            Ok(file) => file.drafts,
-            Err(_) => {
+        Err(_) => {
+            if let Ok(file) = serde_json::from_str::<DraftsFile>(&text) {
+                file.drafts
+            } else {
                 tracing::warn!("drafts file is unreadable; keeping it");
                 keep_unreadable(&path);
                 return BTreeMap::new();
             }
-        },
+        }
     };
     raw.into_iter()
         .filter_map(|(key, value)| key.parse::<i64>().ok().map(|id| (id, value)))

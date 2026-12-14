@@ -1,4 +1,4 @@
-//! Shared modal controls ported from tdesktop/lib_ui widget specs
+//! Shared modal controls ported from `tdesktop/lib_ui` widget specs
 //! (port plan Track 1): pill toggle switch, checkbox and slider as
 //! button/slider compositions in our token palette. Views stay pure:
 //! every control emits the caller's `Message`, no local state.
@@ -12,6 +12,7 @@ use crate::theme::ThemeTokens;
 /// Pill toggle switch (44×24): accent track with a white knob when
 /// on, grey track with a muted knob when off (owner 7.5.3
 /// Notifications/Advanced screenshots).
+#[must_use]
 pub fn toggle(on: bool, message: Message, tokens: &ThemeTokens) -> Element<'static, Message> {
     let track = if on {
         tokens.accent
@@ -54,6 +55,7 @@ pub fn toggle(on: bool, message: Message, tokens: &ThemeTokens) -> Element<'stat
 
 /// Square checkbox (20×20, 5px radius): filled accent with a white
 /// check when on, divider outline when off.
+#[must_use]
 pub fn checkbox(
     checked: bool,
     message: Message,
@@ -91,6 +93,7 @@ pub fn checkbox(
 
 /// Font-scale slider (50–200%, snapped to 5-point steps): accent
 /// filled rail, circular accent handle (port 1.3).
+#[must_use]
 pub fn percent_slider(percent: u16, tokens: &ThemeTokens) -> Element<'static, Message> {
     let accent = tokens.accent;
     let rail_off = color!(0x3d, 0x4a, 0x5a);

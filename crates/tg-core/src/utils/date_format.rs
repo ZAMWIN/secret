@@ -32,11 +32,13 @@ fn local_time(timestamp: i32) -> Option<DateTime<Local>> {
 }
 
 /// Weekday name for `date`, as `langDayOfWeek` returns it.
+#[must_use]
 pub fn weekday_name(date: NaiveDate) -> &'static str {
     WEEKDAYS[date.weekday().num_days_from_monday() as usize]
 }
 
 /// `HH:MM` in the user's local time zone, replacing the old UTC arithmetic.
+#[must_use]
 pub fn format_time(timestamp: i32) -> String {
     match local_time(timestamp) {
         Some(time) => time.format("%H:%M").to_string(),
@@ -48,6 +50,7 @@ pub fn format_time(timestamp: i32) -> String {
 ///
 /// Today is a clock, yesterday is named, the current week is a weekday and
 /// older dates are `DD.MM.YYYY`, as required by the chat pane.
+#[must_use]
 pub fn format_date_at(timestamp: i32, now: DateTime<Local>) -> String {
     let Some(when) = local_time(timestamp) else {
         return String::new();
@@ -67,12 +70,14 @@ pub fn format_date_at(timestamp: i32, now: DateTime<Local>) -> String {
 }
 
 /// [`format_date_at`] against the current local clock.
+#[must_use]
 pub fn format_date(timestamp: i32) -> String {
     format_date_at(timestamp, Local::now())
 }
 
 /// Label for the dialog list: anything in the last 20 hours is a clock,
 /// the rest of the week is a weekday, and older dates are numeric.
+#[must_use]
 pub fn format_dialogs_date_at(timestamp: i32, now: DateTime<Local>) -> String {
     let Some(when) = local_time(timestamp) else {
         return String::new();
@@ -89,6 +94,7 @@ pub fn format_dialogs_date_at(timestamp: i32, now: DateTime<Local>) -> String {
 }
 
 /// [`format_dialogs_date_at`] against the current local clock.
+#[must_use]
 pub fn format_dialogs_date(timestamp: i32) -> String {
     format_dialogs_date_at(timestamp, Local::now())
 }
@@ -110,6 +116,7 @@ const MONTHS: [&str; 12] = [
 ];
 
 /// Label for a day separator above the first message of that day.
+#[must_use]
 pub fn format_day_separator_at(timestamp: i32, now: DateTime<Local>) -> String {
     let Some(when) = local_time(timestamp) else {
         return String::new();
@@ -126,6 +133,7 @@ pub fn format_day_separator_at(timestamp: i32, now: DateTime<Local>) -> String {
 }
 
 /// [`format_day_separator_at`] against the current local clock.
+#[must_use]
 pub fn format_day_separator(timestamp: i32) -> String {
     format_day_separator_at(timestamp, Local::now())
 }

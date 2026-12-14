@@ -72,6 +72,7 @@ pub enum DeleteScope {
 }
 
 impl DeleteScope {
+    #[must_use]
     pub fn matches(self, peer: PeerId) -> bool {
         match self {
             Self::NonChannel => peer.kind() != PeerKind::Channel,
@@ -180,6 +181,9 @@ fn typing(peer: Option<PeerId>, action: &tl::enums::SendMessageAction) -> Option
 /// Grammers needs `iter_dialogs` to have run at least once so peers are
 /// persisted before gaps can be resolved. Returns an error on any stream
 /// failure; the caller is responsible for the reconnect and backoff.
+///
+/// # Errors
+/// Fails if the protocol stream stops with an error.
 pub async fn stream_once(
     client: Client,
     updates: mpsc::Receiver<UpdatesLike>,
@@ -192,7 +196,7 @@ pub async fn stream_once(
 
     loop {
         let update = stream.next().await.context("read update")?;
-        if let Some(event) = classify(update).await {
+        if let Some(event) = Box::pin(classify(update)).await {
             events.send(event).await.context("update receiver closed")?;
         }
     }

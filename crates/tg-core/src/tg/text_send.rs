@@ -1,4 +1,4 @@
-//! Shared MTProto text send with an application-owned idempotency key.
+//! Shared `MTProto` text send with an application-owned idempotency key.
 
 use anyhow::{Context as _, Result};
 use grammers_client::{session::types::PeerRef, tl, Client};

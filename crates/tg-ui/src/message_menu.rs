@@ -7,7 +7,7 @@ use tg_app::model::{Message, SendState};
 use crate::message::{ContextTarget, Message as UiMessage};
 use crate::theme::ThemeTokens;
 
-pub(crate) fn matches(target: Option<ContextTarget>, message: &Message) -> bool {
+pub fn matches(target: Option<ContextTarget>, message: &Message) -> bool {
     target
         == Some(ContextTarget::Message {
             chat: message.chat_id,
@@ -15,7 +15,7 @@ pub(crate) fn matches(target: Option<ContextTarget>, message: &Message) -> bool 
         })
 }
 
-pub(crate) fn view(
+pub fn view(
     message: &Message,
     tokens: &ThemeTokens,
     confirm_delete: bool,
@@ -183,7 +183,7 @@ mod tests {
             chat_id: 9,
             sender_id: 3,
             sender_name: "Alex".into(),
-            sender_color: 0x5288c1,
+            sender_color: 0x52_88_c1,
             text: "hello".into(),
             rich_text: None,
             date: 1,

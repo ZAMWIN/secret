@@ -182,6 +182,9 @@ impl RealTg {
     ///
     /// No mutation of Telegram state happens here; this is safe for the
     /// read-only verification pass.
+    ///
+    /// # Errors
+    /// Fails if local storage or the protocol client cannot be initialized.
     pub async fn connect(api_id: i32, api_hash: &str, session_path: &Path) -> Result<Self> {
         let session_started = tg_core::perf::start();
         PROXY_BRIDGE
@@ -245,7 +248,7 @@ impl RealTg {
         let sender_peers = Arc::clone(&self.sender_peers);
         let self_id = *self.self_id.read().await;
         self.spawn_update_task(async move {
-            let stream = async move { updates::stream_once(client, raw, &core_tx).await };
+            let stream = async move { Box::pin(updates::stream_once(client, raw, &core_tx)).await };
             let forward = async {
                 while let Some(event) = core_rx.recv().await {
                     if let CoreLiveEvent::NewMessage {
@@ -287,6 +290,9 @@ impl RealTg {
     }
 
     /// True when the persisted session is already authorized.
+    ///
+    /// # Errors
+    /// Returns the error from the authorization check.
     pub async fn is_authorized(&self) -> Result<bool> {
         Ok(matches!(
             self.auth.current_step().await,
@@ -344,11 +350,12 @@ impl RealTg {
 const SELF_CHAT_ID: ChatId = 1 << 40;
 
 /// Stable numeric id for a peer reference.
+#[must_use]
 pub fn chat_id(peer: PeerId) -> ChatId {
     peer.bot_api_dialog_id().unwrap_or(SELF_CHAT_ID)
 }
 
-fn map_kind(kind: DialogKind) -> ChatKind {
+const fn map_kind(kind: DialogKind) -> ChatKind {
     match kind {
         DialogKind::Saved => ChatKind::Saved,
         DialogKind::Group => ChatKind::Group,
@@ -363,7 +370,7 @@ fn preview_of(info: &DialogInfo) -> Preview {
         if !name.is_empty() && !name.contains(' ') {
             return Preview::Sender {
                 name: name.to_owned(),
-                color: 0x6ab3f3,
+                color: 0x6a_b3_f3,
                 text: body.to_owned(),
             };
         }
@@ -402,7 +409,7 @@ fn map_chat(info: DialogInfo) -> Chat {
     Chat {
         id,
         initials: initials(&title),
-        color: 0x5288c1,
+        color: 0x52_88_c1,
         avatar,
         title,
         kind: map_kind(info.kind),
@@ -437,7 +444,7 @@ fn map_message(info: CoreMessage, chat: ChatId, self_id: Option<PeerId>) -> Mess
         SendState::Sent
     };
     let media_dimensions = info.media.as_ref().and_then(|media| media.dimensions);
-    let sender_id = info.sender.map(chat_id).unwrap_or(chat);
+    let sender_id = info.sender.map_or(chat, chat_id);
     Message {
         id: i64::from(info.id),
         chat_id: chat,
@@ -609,14 +616,13 @@ impl TgClient for RealTg {
                         }
                     }
                     Err(error) => {
-                        match first.take() {
-                            Some(tx) => {
-                                let _ = tx.send(Err(error));
-                            }
-                            None => tracing::warn!(
+                        if let Some(tx) = first.take() {
+                            let _ = tx.send(Err(error));
+                        } else {
+                            tracing::warn!(
                                 class = crate::td_live::error_class(&error),
                                 "dialog paging stopped"
-                            ),
+                            );
                         }
                         break;
                     }
@@ -925,10 +931,9 @@ impl TgClient for RealTg {
         .await?;
         Ok(Acknowledgement {
             id: i64::from(ack.id),
-            date: i64::from(
-                ack.date
-                    .unwrap_or_else(|| chrono::Utc::now().timestamp() as i32),
-            ),
+            date: ack
+                .date
+                .map_or_else(|| chrono::Utc::now().timestamp(), i64::from),
         })
     }
 
@@ -952,19 +957,24 @@ impl TgClient for RealTg {
         anyhow::bail!("sticker sending requires the TDLib backend")
     }
 
-    async fn send_file(&self, chat_id: ChatId, path: std::path::PathBuf) -> Result<Message> {
+    async fn send_file(
+        &self,
+        chat_id: ChatId,
+        path: std::path::PathBuf,
+        _random_id: i64,
+    ) -> Result<Message> {
         self.guard_write()?;
         let peer = self.peer(chat_id).await?;
         // Cancellation belongs to a future upload UI; a dropped sender never fires.
         let (_cancel_tx, cancel_rx) = tokio::sync::oneshot::channel();
-        let sent = tg_core::tg::actions::send_file(
+        let sent = Box::pin(tg_core::tg::actions::send_file(
             &self.client,
             peer,
             &path,
             String::new(),
             cancel_rx,
             |_| {},
-        )
+        ))
         .await?
         .ok_or_else(|| anyhow!("the upload was cancelled"))?;
         // The sent copy is not part of the history page, so remember it here or
@@ -1096,7 +1106,7 @@ impl TgClient for RealTg {
             phone: String::new(),
             bio: String::new(),
             initials: chat_id.to_string().chars().take(1).collect(),
-            color: 0x5288c1,
+            color: 0x52_88_c1,
             online: matches!(
                 info.presence,
                 tg_core::tg::profile::Presence::OnlineUntil(_)

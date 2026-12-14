@@ -1,8 +1,8 @@
-//! Client side of Telegram's obfuscated2 handshake with an MTProxy `dd` secret.
+//! Client side of Telegram's obfuscated2 handshake with an `MTProxy` `dd` secret.
 //!
 //! The layout and key derivation mirror Flowseal/tg-ws-proxy v1.10
 //! (`proxy/tg_ws_proxy.py`), so the bytes we send are accepted by the local
-//! MTProto listener. No cryptography is implemented by hand here: AES-256-CTR
+//! `MTProto` listener. No cryptography is implemented by hand here: AES-256-CTR
 //! comes from `aes`/`ctr`, hashing from `sha2`, randomness from `rand`.
 
 #[cfg(test)]
@@ -57,7 +57,7 @@ impl CipherStream {
 
 /// The 64-byte init and the two stream ciphers for the established tunnel.
 pub struct Handshake {
-    /// Bytes to write to the MTProxy before any tunneled data.
+    /// Bytes to write to the `MTProxy` before any tunneled data.
     pub init: [u8; INIT_LEN],
     up: CipherStream,
     down: CipherStream,

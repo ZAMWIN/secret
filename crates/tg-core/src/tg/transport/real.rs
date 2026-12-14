@@ -14,16 +14,20 @@ pub struct RealTg {
 }
 
 impl RealTg {
-    pub fn new(client: Client) -> Self {
+    #[must_use]
+    pub const fn new(client: Client) -> Self {
         Self { client }
     }
 
+    ///
+    /// # Errors
+    /// Fails when the update stream cannot be started or forwarded.
     pub async fn stream(
         self,
         raw: mpsc::Receiver<UpdatesLike>,
         events: mpsc::Sender<LiveEvent>,
     ) -> Result<()> {
-        updates::stream_once(self.client, raw, &events).await
+        Box::pin(updates::stream_once(self.client, raw, &events)).await
     }
 }
 

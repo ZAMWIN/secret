@@ -1,7 +1,7 @@
-//! TDLib implementation of the app client boundary.
+//! `TDLib` implementation of the app client boundary.
 //!
 //! This is the migration target for [`crate::real::RealTg`]. It drives the
-//! sign-in session from `td-core` and then translates TDLib objects into the
+//! sign-in session from `td-core` and then translates `TDLib` objects into the
 //! plain app models.
 
 use std::path::PathBuf;
@@ -22,7 +22,7 @@ use crate::td_live::{error_class, Download, LiveBridge};
 
 /// Upper bound for one dialog fetch, matching the app's dialog cap.
 const DIALOG_LIMIT: i32 = 1_000;
-/// Dialogs fetched from TDLib at once during `chats()` bootstrap; the rest
+/// Dialogs fetched from `TDLib` at once during `chats()` bootstrap; the rest
 /// wait on the semaphore, so round-trips overlap without unbounded tasks
 /// in flight.
 const DIALOG_FETCH_CONCURRENCY: usize = 8;
@@ -39,14 +39,14 @@ fn history_page_limit(limit: usize) -> i32 {
     i32::try_from(limit.min(HISTORY_PAGE_MAX)).unwrap_or(i32::MAX)
 }
 /// Custom folders are offset past the reserved ids 0 (All) and 1 (Archived).
-pub(crate) const FOLDER_OFFSET: i64 = 1_000;
+pub const FOLDER_OFFSET: i64 = 1_000;
 
 /// TDLib-backed [`TgClient`].
 pub struct TdTg {
     client: TdClient,
     session: tokio::sync::Mutex<td_core::TdSession>,
     bridge: Arc<LiveBridge>,
-    /// Chat currently opened in TDLib (`openChat`/`closeChat` tracking).
+    /// Chat currently opened in `TDLib` (`openChat`/`closeChat` tracking).
     open_chat: std::sync::Mutex<Option<ChatId>>,
 }
 
@@ -55,6 +55,7 @@ impl TdTg {
     ///
     /// Must be constructed inside a Tokio runtime: the update bridge starts
     /// immediately so no live event is missed during sign-in.
+    #[must_use]
     pub fn from_session(session: td_core::TdSession) -> Self {
         let client = session.client().clone();
         let bridge = Arc::new(LiveBridge::new());
@@ -72,7 +73,10 @@ impl TdTg {
         self.bridge.subscribe()
     }
 
-    /// Current sign-in step, submitting TDLib parameters first if needed.
+    /// Current sign-in step, submitting `TDLib` parameters first if needed.
+    ///
+    /// # Errors
+    /// Fails if setup or waiting for the next authorization update fails.
     pub async fn current_step(&self) -> Result<td_core::AuthStep> {
         let mut session = self.session.lock().await;
         loop {
@@ -86,16 +90,44 @@ impl TdTg {
     /// Chat ids of one list, loading the list first when needed.
     async fn chat_ids(&self, list: Option<ChatList>) -> Result<Vec<i64>> {
         // TDLib reports an error once every chat is loaded; ignore it.
-        let _ = tdlib_rs::functions::load_chats(list.clone(), DIALOG_LIMIT, self.client.id()).await;
-        match tdlib_rs::functions::get_chats(list, DIALOG_LIMIT, self.client.id())
-            .await
-            .map_err(td_error)?
+        let _ = td_core::call(tdlib_rs::functions::load_chats(
+            list.clone(),
+            DIALOG_LIMIT,
+            self.client.id(),
+        ))
+        .await;
+        match td_core::call(tdlib_rs::functions::get_chats(
+            list,
+            DIALOG_LIMIT,
+            self.client.id(),
+        ))
+        .await?
         {
             tdlib_rs::enums::Chats::Chats(chats) => Ok(chats.chat_ids),
         }
     }
 
-    /// Ask TDLib for one file and route its completion to `target`.
+    /// A queued send is still pending. Only the terminal event assigns the server id.
+    async fn accepted(&self, sent: &TdMessage, random_id: i64) -> Result<Acknowledgement> {
+        let id = match &sent.sending_state {
+            Some(tdlib_rs::enums::MessageSendingState::Failed(failed)) => {
+                return Err(td_error(failed.error.clone()))
+            }
+            Some(tdlib_rs::enums::MessageSendingState::Pending(_)) => {
+                self.bridge
+                    .register_ack(sent.chat_id, sent.id, random_id)
+                    .await;
+                -random_id
+            }
+            None => sent.id,
+        };
+        Ok(Acknowledgement {
+            id,
+            date: i64::from(sent.date),
+        })
+    }
+
+    /// Ask `TDLib` for one file and route its completion to `target`.
     async fn start_download(&self, file_id: i32, target: Download) -> Result<()> {
         // Register before the request so a fast completion update is not lost.
         self.bridge.pending().lock().await.insert(file_id, target);
@@ -110,6 +142,9 @@ impl TdTg {
     }
 
     /// The sign-in screen for the current state, or `None` when signed in.
+    ///
+    /// # Errors
+    /// Fails if the current authorization step cannot be determined.
     pub async fn login_prompt(&self) -> Result<Option<LoginStep>> {
         match self.current_step().await? {
             td_core::AuthStep::Ready => Ok(None),
@@ -118,9 +153,14 @@ impl TdTg {
     }
 }
 
-/// Wait for one sign-in step, giving TDLib time to answer.
+/// Wait for one sign-in step, giving `TDLib` time to answer.
 async fn next_step(session: &mut td_core::TdSession) -> Result<td_core::AuthStep> {
-    match tokio::time::timeout(std::time::Duration::from_secs(30), session.next_step()).await {
+    match Box::pin(tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        session.next_step(),
+    ))
+    .await
+    {
         Ok(result) => result,
         Err(_) => Err(anyhow::anyhow!(
             "TDLib did not report a sign-in state after {:?}; check the network/proxy \
@@ -130,12 +170,12 @@ async fn next_step(session: &mut td_core::TdSession) -> Result<td_core::AuthStep
     }
 }
 
-/// How TDLib reaches Telegram: directly (e.g. through a VPN), via a native
-/// MTProto proxy (tg-ws-proxy), or via the local SOCKS5 bridge. SELECTED at
+/// How `TDLib` reaches Telegram: directly (e.g. through a VPN), via a native
+/// `MTProto` proxy (tg-ws-proxy), or via the local SOCKS5 bridge. SELECTED at
 /// connect time from the UI override, else from the environment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProxyRoute {
-    /// No proxy; any proxy from a previous session is disabled in TDLib.
+    /// No proxy; any proxy from a previous session is disabled in `TDLib`.
     Direct,
     /// `addProxy` with `ProxyTypeMtproto` straight to tg-ws-proxy.
     Native,
@@ -145,7 +185,8 @@ pub enum ProxyRoute {
 
 impl ProxyRoute {
     /// Short label for the login-screen toggle.
-    pub fn label(self) -> &'static str {
+    #[must_use]
+    pub const fn label(self) -> &'static str {
         match self {
             Self::Direct => "Proxy: Direct (VPN)",
             Self::Native => "Proxy: MTProto (1443)",
@@ -154,7 +195,8 @@ impl ProxyRoute {
     }
 
     /// Next route in the toggle cycle.
-    pub fn next(self) -> Self {
+    #[must_use]
+    pub const fn next(self) -> Self {
         match self {
             Self::Direct => Self::Native,
             Self::Native => Self::Socks,
@@ -186,7 +228,7 @@ fn proxy_route_override() -> Option<ProxyRoute> {
 }
 
 /// The route the environment alone selects: SOCKS URL wins, then an
-/// MTProxy secret, else direct.
+/// `MTProxy` secret, else direct.
 pub fn configured_proxy_route() -> ProxyRoute {
     resolve_proxy_route(
         None,
@@ -199,7 +241,7 @@ pub fn configured_proxy_route() -> ProxyRoute {
     )
 }
 
-fn resolve_proxy_route(
+const fn resolve_proxy_route(
     override_route: Option<ProxyRoute>,
     socks_configured: bool,
     secret_configured: bool,
@@ -219,7 +261,10 @@ fn resolve_proxy_route(
 /// Start the shared SOCKS5 bridge once; reconnects reuse it.
 static PROXY_BRIDGE: tokio::sync::OnceCell<()> = tokio::sync::OnceCell::const_new();
 
-/// Build a TDLib adapter for `startup`, routed through the proxy if configured.
+/// Build a `TDLib` adapter for `startup`, routed through the proxy if configured.
+///
+/// # Errors
+/// Fails if local storage or the protocol client cannot be initialized.
 pub async fn connect(
     startup: &crate::startup::Startup,
     api_id: i32,
@@ -284,7 +329,7 @@ pub async fn connect(
     Ok(TdTg::from_session(session))
 }
 
-/// MTProxy listener address from `TG_MT_PROXY_ADDR`, defaulting to the
+/// `MTProxy` listener address from `TG_MT_PROXY_ADDR`, defaulting to the
 /// local tg-ws-proxy port. A configured but unparsable value is an error,
 /// never a silent fallback to direct connection.
 fn mtproto_addr() -> Result<(String, u16)> {
@@ -355,7 +400,7 @@ fn percent_decode_userinfo(raw: &str) -> String {
 }
 
 /// Value of one ASCII hex digit, or `None` for any other byte.
-fn hex_value(byte: u8) -> Option<u8> {
+const fn hex_value(byte: u8) -> Option<u8> {
     match byte {
         b'0'..=b'9' => Some(byte - b'0'),
         b'a'..=b'f' => Some(byte - b'a' + 10),
@@ -371,7 +416,7 @@ fn td_error(error: tdlib_rs::types::Error) -> anyhow::Error {
     })
 }
 
-/// Display name for a sender id (TDLib users are positive, chats negative).
+/// Display name for a sender id (`TDLib` users are positive, chats negative).
 pub(crate) async fn resolve_sender(id: i64, client: &TdClient) -> String {
     if id > 0 {
         match td_core::call(tdlib_rs::functions::get_user(id, client.id())).await {
@@ -394,7 +439,7 @@ pub(crate) async fn resolve_sender(id: i64, client: &TdClient) -> String {
     }
 }
 
-/// Map a TDLib sign-in step to the login screen.
+/// Map a `TDLib` sign-in step to the login screen.
 fn login_step(step: td_core::AuthStep) -> LoginStep {
     match step {
         td_core::AuthStep::Parameters | td_core::AuthStep::Phone => LoginStep::Phone,
@@ -423,15 +468,12 @@ async fn fetch_dialog(
     semaphore: Arc<tokio::sync::Semaphore>,
 ) -> Option<Chat> {
     // Held across the awaits below on purpose: the permit is the bound.
-    let _permit = match semaphore.acquire().await {
-        Ok(permit) => permit,
-        Err(_) => {
-            tracing::warn!(
-                chat_id = id,
-                "skipping dialog after failed semaphore acquire"
-            );
-            return None;
-        }
+    let Ok(_permit) = semaphore.acquire().await else {
+        tracing::warn!(
+            chat_id = id,
+            "skipping dialog after failed semaphore acquire"
+        );
+        return None;
     };
     // A chat whose payload the generated types cannot parse (schema drift
     // in tdjson) is skipped instead of killing the bootstrap.
@@ -461,7 +503,7 @@ async fn fetch_dialog(
     Some(mapped)
 }
 
-/// Map a TDLib folder icon name ("Groups", "Bots", …) to the
+/// Map a `TDLib` folder icon name ("Groups", "Bots", …) to the
 /// generated tinted-icon base name in `assets/icons-td/` (port 2.2;
 /// the rail falls back to the generic folder glyph when absent).
 fn folder_icon_name(icon_name: &str) -> String {
@@ -520,7 +562,7 @@ async fn fetch_folder_info(
         .ok_or_else(|| anyhow::anyhow!("folder definition unavailable after save"))
 }
 
-/// Build the TDLib `ChatFolder` object for create/edit requests.
+/// Build the `TDLib` `ChatFolder` object for create/edit requests.
 fn folder_spec_to_td(spec: &crate::model::FolderSpec) -> tdlib_rs::types::ChatFolder {
     tdlib_rs::types::ChatFolder {
         name: tdlib_rs::types::ChatFolderName {
@@ -913,7 +955,7 @@ impl TgClient for TdTg {
                 entry.insert(name);
             }
             if let Some(name) = names.get(&message.sender_id) {
-                message.sender_name = name.clone();
+                message.sender_name.clone_from(name);
             }
         }
         // Replies without a quote/content payload carry only a placeholder.
@@ -982,25 +1024,17 @@ impl TgClient for TdTg {
                 },
             )
         });
-        let sent = tdlib_rs::functions::send_message(
+        let sent = td_core::call_mutating(tdlib_rs::functions::send_message(
             message.chat_id,
             None,
             reply,
             None,
             content,
             self.client.id(),
-        )
-        .await
-        .map_err(td_error)?;
+        ))
+        .await?;
         let tdlib_rs::enums::Message::Message(sent) = sent;
-        // The async succeeded/failed updates reference the local id from
-        // this response; register it so they can ack the optimistic row
-        // even if this direct response path is later bypassed or lost.
-        self.bridge.register_ack(sent.id, random_id).await;
-        Ok(Acknowledgement {
-            id: sent.id,
-            date: i64::from(sent.date),
-        })
+        self.accepted(&sent, random_id).await
     }
 
     async fn stickers(&self) -> Result<Vec<crate::model::StickerRef>> {
@@ -1033,46 +1067,49 @@ impl TgClient for TdTg {
                 emoji: sticker.emoji,
             },
         );
-        let sent = tdlib_rs::functions::send_message(
+        let sent = td_core::call_mutating(tdlib_rs::functions::send_message(
             message.chat_id,
             None,
             None,
             None,
             content,
             self.client.id(),
-        )
-        .await
-        .map_err(td_error)?;
+        ))
+        .await?;
         let tdlib_rs::enums::Message::Message(sent) = sent;
-        self.bridge.register_ack(sent.id, random_id).await;
-        Ok(Acknowledgement {
-            id: sent.id,
-            date: i64::from(sent.date),
-        })
+        self.accepted(&sent, random_id).await
     }
 
     async fn edit(&self, chat_id: ChatId, id: MsgId, text: String) -> Result<()> {
-        tdlib_rs::functions::edit_message_text(
+        td_core::call_mutating(tdlib_rs::functions::edit_message_text(
             chat_id,
             id,
             text_content(outgoing_text(text)),
             self.client.id(),
-        )
-        .await
-        .map_err(td_error)?;
+        ))
+        .await?;
         Ok(())
     }
 
     async fn delete(&self, chat_id: ChatId, ids: Vec<MsgId>, revoke: bool) -> Result<()> {
-        tdlib_rs::functions::delete_messages(chat_id, ids, revoke, self.client.id())
-            .await
-            .map_err(td_error)
+        td_core::call_mutating(tdlib_rs::functions::delete_messages(
+            chat_id,
+            ids,
+            revoke,
+            self.client.id(),
+        ))
+        .await
     }
 
     async fn read(&self, chat_id: ChatId, id: MsgId) -> Result<()> {
-        tdlib_rs::functions::view_messages(chat_id, vec![id], None, true, self.client.id())
-            .await
-            .map_err(td_error)
+        td_core::call_mutating(tdlib_rs::functions::view_messages(
+            chat_id,
+            vec![id],
+            None,
+            true,
+            self.client.id(),
+        ))
+        .await
     }
 
     async fn typing(&self, chat_id: ChatId) -> Result<()> {
@@ -1167,25 +1204,25 @@ impl TgClient for TdTg {
 
     async fn login_phone(&self, phone: String) -> Result<LoginStep> {
         let mut session = self.session.lock().await;
-        session.submit_phone(&phone).await?;
+        session.submit_phone(&phone);
         Ok(login_step(next_step(&mut session).await?))
     }
 
     async fn login_code(&self, code: String) -> Result<LoginStep> {
         let mut session = self.session.lock().await;
-        session.submit_code(&code).await?;
+        session.submit_code(&code);
         Ok(login_step(next_step(&mut session).await?))
     }
 
     async fn login_password(&self, password: String) -> Result<LoginStep> {
         let mut session = self.session.lock().await;
-        session.submit_password(&password).await?;
+        session.submit_password(&password);
         Ok(login_step(next_step(&mut session).await?))
     }
 
     async fn login_qr(&self) -> Result<LoginStep> {
         let mut session = self.session.lock().await;
-        session.request_qr_code().await?;
+        session.request_qr_code();
         Ok(login_step(next_step(&mut session).await?))
     }
 
@@ -1198,20 +1235,19 @@ impl TgClient for TdTg {
         let mut session = self.session.lock().await;
         let mut last_link = String::new();
         for _ in 0..10 {
-            match tokio::time::timeout(std::time::Duration::from_secs(10), session.next_step())
-                .await
+            if let Ok(step) =
+                tokio::time::timeout(std::time::Duration::from_secs(10), session.next_step()).await
             {
-                Ok(step) => match step? {
+                match step? {
                     td_core::AuthStep::QrCode(link) => last_link = link,
                     other => return Ok(login_step(other)),
-                },
-                Err(_) => {
-                    let current = session.step().clone();
-                    return Ok(match current {
-                        td_core::AuthStep::QrCode(link) => LoginStep::QrCode(link),
-                        other => login_step(other),
-                    });
                 }
+            } else {
+                let current = session.step().clone();
+                return Ok(match current {
+                    td_core::AuthStep::QrCode(link) => LoginStep::QrCode(link),
+                    other => login_step(other),
+                });
             }
         }
         Ok(LoginStep::QrCode(last_link))
@@ -1308,7 +1344,7 @@ impl TgClient for TdTg {
         Ok(())
     }
 
-    async fn send_file(&self, chat_id: ChatId, path: PathBuf) -> Result<Message> {
+    async fn send_file(&self, chat_id: ChatId, path: PathBuf, random_id: i64) -> Result<Message> {
         let content = tdlib_rs::enums::InputMessageContent::InputMessageDocument(
             tdlib_rs::types::InputMessageDocument {
                 document: tdlib_rs::enums::InputFile::Local(tdlib_rs::types::InputFileLocal {
@@ -1330,7 +1366,10 @@ impl TgClient for TdTg {
         ))
         .await?;
         let tdlib_rs::enums::Message::Message(sent) = sent;
-        Ok(map_message(&sent))
+        let ack = self.accepted(&sent, random_id).await?;
+        let mut row = map_message(&sent);
+        row.id = ack.id;
+        Ok(row)
     }
 
     async fn forward(&self, from: ChatId, ids: Vec<MsgId>, to: ChatId) -> Result<Vec<Message>> {
@@ -1375,20 +1414,23 @@ impl TgClient for TdTg {
         let reaction =
             tdlib_rs::enums::ReactionType::Emoji(tdlib_rs::types::ReactionTypeEmoji { emoji });
         if chosen {
-            tdlib_rs::functions::remove_message_reaction(chat_id, id, reaction, self.client.id())
-                .await
-                .map_err(td_error)
+            td_core::call_mutating(tdlib_rs::functions::remove_message_reaction(
+                chat_id,
+                id,
+                reaction,
+                self.client.id(),
+            ))
+            .await
         } else {
-            tdlib_rs::functions::add_message_reaction(
+            td_core::call_mutating(tdlib_rs::functions::add_message_reaction(
                 chat_id,
                 id,
                 reaction,
                 false,
                 true,
                 self.client.id(),
-            )
+            ))
             .await
-            .map_err(td_error)
         }
     }
 
@@ -1416,11 +1458,15 @@ impl TgClient for TdTg {
                 {
                     ChatList::Archive
                 }
-                _ => ChatList::Main,
+                tdlib_rs::enums::Chat::Chat(_) => ChatList::Main,
             };
-        tdlib_rs::functions::toggle_chat_is_pinned(list, chat_id, pin, self.client.id())
-            .await
-            .map_err(td_error)
+        td_core::call_mutating(tdlib_rs::functions::toggle_chat_is_pinned(
+            list,
+            chat_id,
+            pin,
+            self.client.id(),
+        ))
+        .await
     }
 
     async fn archive(&self, chat_id: ChatId, archive: bool) -> Result<()> {
@@ -1429,9 +1475,12 @@ impl TgClient for TdTg {
         } else {
             ChatList::Main
         };
-        tdlib_rs::functions::add_chat_to_list(chat_id, list, self.client.id())
-            .await
-            .map_err(td_error)
+        td_core::call_mutating(tdlib_rs::functions::add_chat_to_list(
+            chat_id,
+            list,
+            self.client.id(),
+        ))
+        .await
     }
 
     async fn mute(&self, chat_id: ChatId, muted: bool) -> Result<()> {
@@ -1471,7 +1520,7 @@ impl TgClient for TdTg {
     async fn clear_cache(&self) -> Result<usize> {
         // Optimize to (almost) zero bytes: every cached file is deleted and the
         // returned statistics count what went away.
-        let stats = tdlib_rs::functions::optimize_storage(
+        let stats = td_core::call_mutating(tdlib_rs::functions::optimize_storage(
             1,
             0,
             0,
@@ -1482,9 +1531,8 @@ impl TgClient for TdTg {
             true,
             100,
             self.client.id(),
-        )
-        .await
-        .map_err(td_error)?;
+        ))
+        .await?;
         let tdlib_rs::enums::StorageStatistics::StorageStatistics(stats) = stats;
         Ok(usize::try_from(stats.count).unwrap_or_default())
     }
@@ -1492,14 +1540,18 @@ impl TgClient for TdTg {
 
 impl TdTg {
     async fn search_hits(&self, messages: Vec<tdlib_rs::types::Message>) -> Result<Vec<SearchHit>> {
-        let mut hits = Vec::new();
+        let mut hits = Vec::with_capacity(messages.len());
+        let mut titles = std::collections::HashMap::new();
         for message in messages {
-            let title = match tdlib_rs::functions::get_chat(message.chat_id, self.client.id())
-                .await
-                .map_err(td_error)?
+            if let std::collections::hash_map::Entry::Vacant(entry) = titles.entry(message.chat_id)
             {
-                tdlib_rs::enums::Chat::Chat(chat) => chat.title,
-            };
+                let tdlib_rs::enums::Chat::Chat(chat) = td_core::call(
+                    tdlib_rs::functions::get_chat(message.chat_id, self.client.id()),
+                )
+                .await?;
+                entry.insert(chat.title);
+            }
+            let title = titles[&message.chat_id].clone();
             hits.push(SearchHit {
                 chat_id: message.chat_id,
                 message_id: Some(message.id),
@@ -1511,7 +1563,9 @@ impl TdTg {
     }
 }
 
-fn text_content(text: tdlib_rs::types::FormattedText) -> tdlib_rs::enums::InputMessageContent {
+const fn text_content(
+    text: tdlib_rs::types::FormattedText,
+) -> tdlib_rs::enums::InputMessageContent {
     tdlib_rs::enums::InputMessageContent::InputMessageText(tdlib_rs::types::InputMessageText {
         text,
         link_preview_options: None,
@@ -1519,9 +1573,9 @@ fn text_content(text: tdlib_rs::types::FormattedText) -> tdlib_rs::enums::InputM
     })
 }
 
-/// Convert the app's inline markup into TDLib text and entities.
+/// Convert the app's inline markup into `TDLib` text and entities.
 ///
-/// Offsets are UTF-16 code units, matching TDLib's convention.
+/// Offsets are UTF-16 code units, matching `TDLib`'s convention.
 fn outgoing_text(markup: String) -> tdlib_rs::types::FormattedText {
     let mut text = String::new();
     let mut entities = Vec::new();
@@ -1585,7 +1639,7 @@ fn map_proxy(added: &tdlib_rs::types::AddedProxy) -> crate::model::ProxyInfo {
     }
 }
 
-/// Build the TDLib proxy object for a Settings-page add request.
+/// Build the `TDLib` proxy object for a Settings-page add request.
 fn proxy_spec_to_td(spec: &crate::model::ProxySpec) -> tdlib_rs::types::Proxy {
     let r#type = match spec.kind {
         crate::model::ProxySpecKind::Mtproto => {
@@ -1613,7 +1667,8 @@ fn extend_unique(ids: &mut Vec<i64>, more: Vec<i64>) {
     ids.extend(more.into_iter().filter(|id| seen.insert(*id)));
 }
 
-/// Map one TDLib chat into the sidebar model.
+/// Map one `TDLib` chat into the sidebar model.
+#[must_use]
 pub fn map_chat(chat: &TdChat) -> Chat {
     let title = chat.title.clone();
     // Server order (descending) from the main list position, falling back
@@ -1647,7 +1702,7 @@ pub fn map_chat(chat: &TdChat) -> Chat {
         }
     }
     if folders.is_empty() {
-        folders.push(if archived { 1 } else { 0 });
+        folders.push(i64::from(archived));
     }
     // Sidebar preview ticks: last message ours + outbox read cursor.
     let preview_outgoing = chat
@@ -1669,8 +1724,7 @@ pub fn map_chat(chat: &TdChat) -> Chat {
         preview: chat
             .last_message
             .as_ref()
-            .map(|message| preview_of(&message.content))
-            .unwrap_or(Preview::Empty),
+            .map_or(Preview::Empty, |message| preview_of(&message.content)),
         preview_outgoing,
         preview_read,
         // Private chats get this from get_user in fetch_dialog;
@@ -1700,17 +1754,17 @@ pub fn map_chat(chat: &TdChat) -> Chat {
     }
 }
 
-fn chat_kind(chat_type: &ChatType) -> ChatKind {
+const fn chat_kind(chat_type: &ChatType) -> ChatKind {
     match chat_type {
         ChatType::Private(_) | ChatType::Secret(_) => ChatKind::Private,
-        ChatType::BasicGroup(_) => ChatKind::Group,
         ChatType::Supergroup(group) if group.is_channel => ChatKind::Channel,
-        ChatType::Supergroup(_) => ChatKind::Group,
+        ChatType::BasicGroup(_) | ChatType::Supergroup(_) => ChatKind::Group,
     }
 }
 
 fn accent_color(accent_color_id: i32) -> u32 {
-    let index = accent_color_id.rem_euclid(crate::model::SENDER_COLORS.len() as i32) as usize;
+    let count = i32::try_from(crate::model::SENDER_COLORS.len()).unwrap_or(1);
+    let index = usize::try_from(accent_color_id.rem_euclid(count)).unwrap_or_default();
     crate::model::SENDER_COLORS[index]
 }
 
@@ -1798,7 +1852,7 @@ fn content_text(content: &MessageContent) -> String {
 }
 
 /// The formatted text carried by one message content, when it has any.
-fn formatted(content: &MessageContent) -> Option<&tdlib_rs::types::FormattedText> {
+const fn formatted(content: &MessageContent) -> Option<&tdlib_rs::types::FormattedText> {
     match content {
         MessageContent::MessageText(text) => Some(&text.text),
         MessageContent::MessagePhoto(photo) => Some(&photo.caption),
@@ -1810,7 +1864,7 @@ fn formatted(content: &MessageContent) -> Option<&tdlib_rs::types::FormattedText
     }
 }
 
-/// Map one TDLib message into the feed model.
+/// Map one `TDLib` message into the feed model.
 pub fn map_message(message: &TdMessage) -> Message {
     let sender_id = match &message.sender_id {
         MessageSender::User(user) => user.user_id,
@@ -1865,8 +1919,8 @@ pub fn map_message(message: &TdMessage) -> Message {
 
 /// Reply reference of one message, without fetching the original.
 ///
-/// Snippet priority mirrors TDLib's payload: an explicit quote first,
-/// then the replied message's own content when TDLib carries it (media
+/// Snippet priority mirrors `TDLib`'s payload: an explicit quote first,
+/// then the replied message's own content when `TDLib` carries it (media
 /// and cross-chat replies), else the placeholder below. The placeholder
 /// sender/snippet pair marks the reply as unresolved; history and live
 /// paths replace it by fetching the original message.
@@ -1895,7 +1949,7 @@ fn map_reply(reply: &tdlib_rs::enums::MessageReplyTo) -> Option<crate::model::Re
     }
 }
 
-/// Sendable sticker references, skipping entries TDLib cannot resolve
+/// Sendable sticker references, skipping entries `TDLib` cannot resolve
 /// remotely (no remote file id). Unknown dimensions fall back to 512.
 fn sticker_refs(stickers: &[tdlib_rs::types::Sticker]) -> Vec<crate::model::StickerRef> {
     stickers
@@ -1918,7 +1972,7 @@ fn sticker_refs(stickers: &[tdlib_rs::types::Sticker]) -> Vec<crate::model::Stic
 
 /// `mute_for` value for a mute toggle: indefinite mute uses the
 /// largest int32; unmuting is zero.
-fn mute_for_seconds(muted: bool) -> i32 {
+const fn mute_for_seconds(muted: bool) -> i32 {
     if muted {
         i32::MAX
     } else {
@@ -1947,7 +2001,7 @@ pub(crate) struct StoragePlan {
     pub immunity_delay: i32,
 }
 
-pub(crate) fn storage_plan(limit: crate::persist::StorageLimit) -> StoragePlan {
+pub(crate) const fn storage_plan(limit: crate::persist::StorageLimit) -> StoragePlan {
     StoragePlan {
         size_bytes: limit.bytes(),
         ttl_days: 14,
@@ -1956,7 +2010,7 @@ pub(crate) fn storage_plan(limit: crate::persist::StorageLimit) -> StoragePlan {
     }
 }
 
-/// Map TDLib reaction counters, skipping kinds the client cannot draw.
+/// Map `TDLib` reaction counters, skipping kinds the client cannot draw.
 pub(crate) fn map_reactions(reactions: &tdlib_rs::types::MessageReactions) -> Vec<Reaction> {
     reactions
         .reactions
@@ -2214,7 +2268,7 @@ mod tests {
         assert!(folder.include_groups);
         let blank = super::folder_spec_to_td(&crate::model::FolderSpec {
             icon_name: String::new(),
-            ..spec.clone()
+            ..spec
         });
         assert!(blank.icon.is_none(), "empty icon name stays null");
     }
@@ -2265,8 +2319,8 @@ mod tests {
         assert_eq!(me.username, "ada");
         assert_eq!(me.phone, "+1000");
         let blank = map_me_fields("", "", "", "");
-        assert!(blank.name.is_empty());
-        assert!(blank.initials.is_empty());
+        assert_eq!(blank.name.len(), 0);
+        assert_eq!(blank.initials.len(), 0);
     }
     use crate::model::{ChatKind, MediaKind, Preview};
 
