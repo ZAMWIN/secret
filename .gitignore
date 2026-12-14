@@ -9,7 +9,9 @@ target/
 *.session
 *.session-journal
 *.sqlite
-session*
+*.sqlite-*
+# A bare session dump at the repo root; source modules named session.rs stay tracked.
+/session
 perf_runs/
 *.patch
 *.log
