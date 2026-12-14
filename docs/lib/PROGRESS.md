@@ -341,5 +341,9 @@ Gates after the zip 9 change:
 - Root `Cargo.lock` now resolves `zip 9.9.0`; committed separately as
   `chore: lockfile after vendor hardening`.
 
-Manual-pending: rebuild `dist/` via `tools/package-release.ps1`
-before live smoke (old zip predates hardening); live checks unchanged.
+Release zip rebuilt 2026-12-14: `tools/package-release.ps1` → exit 0,
+release build 20m04s, hash
+`7ceebee66bdcb567d8653052be17cb0fddbd811a24390b747e6d033ee494eb74`;
+SHA256SUMS/FIRST_RUN/NOTICE regenerated in `dist/tg-rs-0.1.0/`.
+Manual-pending: owner live smoke on the NEW zip only (ADR 0010 gate);
+other live checks unchanged.
