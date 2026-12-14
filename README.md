@@ -144,3 +144,88 @@ or-later text; tdesktop-derived ported code remains under its own
 GPLv3 + OpenSSL-exception terms as cited in PORTING/NOTICE). See [LICENSE](LICENSE),
 [NOTICE](NOTICE), [PORTING.md](PORTING.md), `assets/icons/NOTICE.md` and
 [vendor/README.md](vendor/README.md).
+
+---
+
+# tg-rs — русская версия
+
+> Решение владельца (2026-12-14 +04:00): прежние маркеры гейтов оставлены только в HTML-комментариях; разработка продолжается в публичном репозитории. Живые проверки не объявлены пройденными — результаты PASS фиксируются в журнале доказательств.
+
+Независимый нативный клиент Telegram для Windows: Rust/Iced для интерфейса и состояния приложения, протокол на TDLib (C++) через вендорированный `tdlib-rs`. Это не форк Telegram Desktop; интерфейс сходится к его привычному поведению. Управление с клавиатуры.
+
+## Статус
+
+- **Публичная разработка:** репозиторий открыт для публичной разработки с 2026-12-14 (решение владельца). Гейты релиза и их доказательства — в [MVP.md](docs/MVP.md) и [PROGRESS.md](docs/PROGRESS.md); результаты живых проверок записываются там и не утверждаются в этом README.
+- **TDLib — backend по умолчанию** (ADR 0009/0010). grammers — **замороженный запасной путь** (`TG_BACKEND=grammers`, новые функции не добавляются); он упраздняется только после прохождения live-smoke гейта ADR 0010.
+- **tiny-skia — рендерер по умолчанию** (ADR 0011); wgpu включается опционально (`ICED_BACKEND=wgpu` или настройка в Settings; на Windows без явной настройки закреплён DX12).
+- **Порт дизайна (2026-12-13):** интерфейс портируется модуль за модулем из Telegram Desktop (палитра, метрики, ассеты — см. [DESIGN.md](docs/DESIGN.md)): многостраничные Settings с прокси и папками, панель закреплённого сообщения, блокировка/разблокировка, светлая тема day-blue (Settings → Theme) и иконка в системном трее Windows с уведомлениями в реальном режиме.
+- «Полная безопасность памяти» не заявляется: сгенерированный код `tdlib-rs` содержит `unwrap`, изолированные через `td_core::call` (panic превращаются в типизированные ошибки).
+
+## Документация
+
+Начните с [карты документации](docs/INDEX.md). Ключевые документы:
+
+| Область | Документы |
+| --- | --- |
+| Продукт и релиз | [MVP.md](docs/MVP.md), [ROADMAP.md](docs/ROADMAP.md), [BACKLOG.md](docs/BACKLOG.md), [FEATURES.md](docs/FEATURES.md) |
+| Архитектура и решения | [ARCHITECTURE.md](docs/ARCHITECTURE.md), [указатель ADR](docs/adr/README.md), [реестр решений](docs/decisions/DECISIONS.md) |
+| Доказательства и проверка | [PROGRESS.md](docs/PROGRESS.md), [STATUS.md](docs/STATUS.md), [MANUAL_TESTS.md](docs/MANUAL_TESTS.md), [AUDIT.md](docs/AUDIT.md), [проверка](docs/verification.md) |
+| Дизайн и происхождение | [DESIGN.md](docs/DESIGN.md), [PORTING.md](PORTING.md), [детали портинга](docs/PORTING-details.md), [уведомление об иконках](assets/icons/NOTICE.md) |
+| Память и хранилище | [MEMORY.md](docs/MEMORY.md), [STORAGE.md](docs/STORAGE.md) |
+| Вендор tdlib-rs | [README вендора](vendor/README.md), [текущее состояние](docs/TDLIB_RS_VENDOR.md), [cookbook](docs/tdlib-cookbook.md), [пакет библиотеки](docs/lib/README.md) |
+| Отчёты | [FINAL_REPORT.md](docs/FINAL_REPORT.md), [HANDOFF.md](docs/HANDOFF.md) |
+
+## Установка
+
+1. Получите `api_id` / `api_hash` на https://my.telegram.org (API development tools).
+2. Скопируйте `.env.example` в `.env` и заполните `TG_API_ID` и `TG_API_HASH`.
+3. Запустите `cargo run` с Rust 1.88 или новее. Если сессии нет, откроется GUI-вход (телефон → код → 2FA).
+
+## Офлайн-проверка
+
+`cargo run -- --mock` запускает оболочку Iced на встроенных фикстурах: без сети, без файла сессии и без учётных данных. Тесты никогда не обращаются к реальному аккаунту.
+
+`cargo run -- --mock --smoke` самостоятельно завершается по таймеру (рецепта `just smoke`); это автоматическая проверка с кодом выхода 0.
+
+`cargo run -- --mem-report` выполняет **безголовую** офлайн-нагрузку и печатает время запуска, загруженный working set и замеры прокрутки только для неё. Это **не** память GUI (нет рендерера и tdjson в этом пути). См. [FINAL_REPORT.md](docs/FINAL_REPORT.md) и словарь метрик в [MEMORY.md](docs/MEMORY.md).
+
+## Прокси (tg-ws-proxy)
+
+`tg-ws-proxy` поднимает только MTProto-слушатель на `127.0.0.1:1443` с секретом `dd`. tg-rs запускает локальный мост SOCKS5→MTProto на `127.0.0.1:1081`.
+
+1. Запустите `tg-ws-proxy` и скопируйте его секрет `dd<hex>`.
+2. В `.env` укажите `TG_PROXY_URL=socks5://127.0.0.1:1081`, `TG_MT_PROXY_SECRET=dd<32 hex-символа>` и при необходимости `TG_MT_PROXY_ADDR=127.0.0.1:1443`.
+3. Выполните `cargo run -- --login` для существующего сценария создания сессии или запустите GUI обычным образом.
+
+С TDLib (по умолчанию) доступны три маршрута, переключаемые кнопкой **Proxy** на экране входа (Direct / MTProto / SOCKS-мост); переключение переподключает клиент на месте. Приоритет переменных окружения, если кнопка не нажата: задан `TG_PROXY_URL` → SOCKS-мост (устаревший путь, локальный мост на `127.0.0.1:1081`); иначе задан `TG_MT_PROXY_SECRET` → **нативный MTProto-прокси** через TDLib `addProxy`/`ProxyTypeMtproto` напрямую на `TG_MT_PROXY_ADDR` (по умолчанию `127.0.0.1:1443`, например tg-ws-proxy), без моста; иначе прямое соединение (например, через VPN), при котором вызывается `disableProxy`, чтобы прокси из прошлой сессии общего клиента не остался. Принудительный выбор маршрута без соответствующей конфигурации завершается именованной ошибкой (например, «выбран SOCKS-маршрут, но TG_PROXY_URL не задан») вместо тихого отката. Ошибки маршрута видны в ошибке входа, состояния соединения логируются в `td_core::session` при `RUST_LOG=debug`.
+
+Маршруты трафика:
+
+- Direct: `tdjson -> Telegram DC` (по желанию через VPN пользователя).
+- Нативный MTProto: `tdjson addProxy(MTProto, TG_MT_PROXY_ADDR) -> tg-ws-proxy -> WSS -> Telegram DC`.
+- SOCKS-мост (устаревший): `tdjson -> SOCKS5:1081 -> obfuscated2 -> 127.0.0.1:1443 -> tg-ws-proxy -> WSS -> Telegram DC` (замороженный путь grammers использует тот же мост).
+
+Различение трёх маршрутов вживую остаётся за владельцем (smoke).
+
+## Сборка
+
+- `cargo build` — для закреплённой сборки под Windows не нужен C++-инструментарий: вендорированный `tdlib-rs` 1.4.0 скачивает tdjson 1.8.61 с SHA-256-пином в кэш пользователя (`%LOCALAPPDATA%\tg-rs\td-cache`). См. [vendor/README.md](vendor/README.md), [PORTING.md](PORTING.md) и [TDLIB_RS_REVIEW.md](docs/TDLIB_RS_REVIEW.md).
+- `cargo test --all` — офлайн-тесты приложения, вёрстки и протокольных фикстур. Количество тестов здесь не повторяется; текущий прогон записан в [PROGRESS.md](docs/PROGRESS.md).
+- `just check` — форматирование, строгий Clippy и тесты.
+- Геометрия панелей хранится в `data_dir/tg-rs/config.toml`; удалите файл, чтобы вернуть пресэт Telegram Desktop.
+
+## Память (честная рамка, без абсолютных обещаний)
+
+Важны названия метрик (см. [MEMORY.md](docs/MEMORY.md)): загруженный working set безголового `--mem-report` ≠ Working Set в диспетчере задач ≠ WMI `WorkingSetPrivate`. Ориентировочные записанные значения: безголовый mock `--mem-report` ~13–14 MiB; Working Set release GUI зависит от рендерера (tiny-skia ~110 MB против wgpu ~220–280 MB на машине владельца). Численный бюджет памяти — **≤200 MB Private Working Set** (release GUI, сценарий после прокрутки; решение от 2026-12-12 — см. [MVP.md](docs/MVP.md) и [MEMORY.md](docs/MEMORY.md) §0); абсолютного обещания «малой памяти» сверх этого гейта нет.
+
+## Безопасность
+
+- `.env` и файлы сессии игнорируются git; `envsitter-guard` блокирует доступ агента к ним.
+- Pre-commit-hook запускает `gitleaks protect --staged` и отклоняет секреты.
+- База TDLib на диске хранится **в открытом виде** (`database_encryption_key = ""`): принятое решение для личного клиента. Защита — учётная запись Windows пользователя на `%APPDATA%\tg-rs\tdlib`.
+- Файлы открываются системным плеером только через список разрешённых расширений (`links::is_openable_media_path`); исполняемые файлы и скрипты запрещены полностью.
+- Пользовательские ошибки скрывают абсолютные пути (`sanitize_error_text`, аудит A08 закрыт в коде).
+
+## Лицензия
+
+GPL-3.0-or-later (подтверждено владельцем 2026-12-12: сохранить формулировку or-later; портированный код из tdesktop остаётся под своими условиями GPLv3 + исключение OpenSSL, как указано в PORTING/NOTICE). См. [LICENSE](LICENSE), [NOTICE](NOTICE), [PORTING.md](PORTING.md), `assets/icons/NOTICE.md` и [vendor/README.md](vendor/README.md).
