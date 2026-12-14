@@ -41,6 +41,12 @@ pub enum Message {
     Delta(Delta),
     /// Forward an intent to the single writer.
     Action(UserAction),
+    /// Edit the local selection before submitting a multiple-choice vote.
+    PollSelection {
+        chat: i64,
+        id: i64,
+        selected: Vec<i32>,
+    },
     /// Send the forwarded message to every collected target chat.
     ConfirmForward,
     /// Open a downloaded media file in the system player/viewer.

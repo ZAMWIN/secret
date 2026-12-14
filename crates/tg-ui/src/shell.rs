@@ -132,6 +132,7 @@ pub struct App {
     drawer_open: bool,
     /// Reaction picker target (chat, message); options live in State.
     reaction_picker: Option<(i64, i64)>,
+    poll_selection: Option<(i64, i64, Vec<i32>)>,
     /// Read-only text-selection overlay: (chat, message, editor content).
     text_selection: Option<(i64, i64, TextContent)>,
     /// About/diagnostics panel visibility.
@@ -281,6 +282,7 @@ impl Default for App {
             emoji_tab: composer::EmojiTab::Emoji,
             drawer_open: false,
             reaction_picker: None,
+            poll_selection: None,
             text_selection: None,
             about_open: false,
             profile_open: false,
@@ -634,7 +636,19 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             };
             Task::batch([minimize_task, task])
         }
+        Message::PollSelection { chat, id, selected } => {
+            if app.state.selected == Some(chat) {
+                app.poll_selection = Some((chat, id, selected));
+            }
+            Task::none()
+        }
         Message::Action(action) => {
+            if matches!(
+                action,
+                UserAction::SelectChat(_) | UserAction::Vote { .. } | UserAction::Logout
+            ) {
+                app.poll_selection = None;
+            }
             app.notice.clear();
             app.notice_since = None;
             if matches!(
@@ -1841,6 +1855,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
             app.preferences.font_percent,
             app.menu,
             app.pending_delete,
+            app.poll_selection.clone(),
         ),
         None => center_widget(
             container(
@@ -4562,6 +4577,7 @@ mod tests {
                 sender_color: 0,
                 text: "old".into(),
                 rich_text: None,
+                detail: None,
                 date: 1,
                 outgoing: false,
                 state: tg_app::model::SendState::Sent,
@@ -4610,6 +4626,7 @@ mod tests {
                 sender_color: 0,
                 text: "new".into(),
                 rich_text: None,
+                detail: None,
                 date: 1,
                 outgoing: false,
                 state: tg_app::model::SendState::Sent,
@@ -4670,6 +4687,7 @@ mod tests {
                 sender_color: 0,
                 text: "old".into(),
                 rich_text: None,
+                detail: None,
                 date: 1,
                 outgoing: false,
                 state: tg_app::model::SendState::Sent,
@@ -5393,6 +5411,7 @@ mod tests {
                 sender_color: 0,
                 text: String::new(),
                 rich_text: None,
+                detail: None,
                 date: 0,
                 outgoing: false,
                 state: tg_app::model::SendState::Sent,
@@ -5442,6 +5461,7 @@ mod tests {
                 sender_color: 0,
                 text: String::new(),
                 rich_text: None,
+                detail: None,
                 date: 0,
                 outgoing: false,
                 state: tg_app::model::SendState::Sent,

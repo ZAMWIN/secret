@@ -363,6 +363,73 @@ pub fn toggle_reaction(reactions: &mut Vec<Reaction>, emoji: &str) {
     reactions.retain(|row| row.count > 0);
 }
 
+/// Structured content shared by feed snapshots. `Message::text` stays compact
+/// for notifications, search, reply excerpts and dialog previews.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MessageDetail {
+    Service,
+    Link {
+        site: String,
+        title: String,
+        description: String,
+        url: String,
+        above: bool,
+    },
+    Poll(Poll),
+    Checklist {
+        tasks: Vec<ChecklistItem>,
+        editable: bool,
+    },
+    Info {
+        body: String,
+    },
+}
+
+/// Server-provided checklist item. Identifiers need not be contiguous.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChecklistItem {
+    pub id: i32,
+    pub text: String,
+    pub done: bool,
+}
+
+/// Poll option in wire order. Results are hidden until available.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PollOption {
+    pub text: String,
+    pub chosen: bool,
+    pub percent: Option<i32>,
+}
+
+/// A regular poll or single-attempt quiz.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Poll {
+    pub options: Vec<PollOption>,
+    pub voters: i32,
+    pub anonymous: bool,
+    pub multiple: bool,
+    pub closed: bool,
+    pub pending: bool,
+    pub quiz: bool,
+    pub correct: Option<usize>,
+    pub explanation: String,
+}
+
+impl Poll {
+    /// Validate a sorted selection against the latest message snapshot.
+    pub fn can_submit(&self, selected: &[i32]) -> bool {
+        !self.closed
+            && !self.pending
+            && !selected.is_empty()
+            && (self.multiple || selected.len() == 1)
+            && !(self.quiz && self.options.iter().any(|o| o.chosen))
+            && selected.windows(2).all(|pair| pair[0] < pair[1])
+            && selected
+                .iter()
+                .all(|&i| usize::try_from(i).is_ok_and(|i| i < self.options.len()))
+    }
+}
+
 /// One feed message. Text spans are resolved by `crate::text`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Message {
@@ -375,6 +442,7 @@ pub struct Message {
     /// Entity-annotated markup (`**bold**`, `` `code` ``, links) when the
     /// protocol supplied entities; `None` means `text` is already plain.
     pub rich_text: Option<String>,
+    pub detail: Option<Arc<MessageDetail>>,
     pub date: i64,
     pub outgoing: bool,
     pub state: SendState,
@@ -398,6 +466,22 @@ pub struct Message {
 }
 
 impl Message {
+    /// Only ordinary outgoing text can use the text-edit RPC.
+    pub fn can_edit_text(&self) -> bool {
+        self.id > 0
+            && self.outgoing
+            && self.media.is_none()
+            && matches!(
+                self.detail.as_deref(),
+                None | Some(MessageDetail::Link { .. })
+            )
+    }
+
+    /// Service events occupy a separate row between conversation groups.
+    pub fn is_service(&self) -> bool {
+        matches!(self.detail.as_deref(), Some(MessageDetail::Service))
+    }
+
     /// Whether this row still needs its media fetched/decoded: no file
     /// yet, or an image kind whose preview raster is not decoded.
     pub fn media_pending(&self) -> bool {
@@ -608,6 +692,7 @@ mod tests {
             sender_color: 0,
             text: format!("{}\nsecond line", "x".repeat(90)),
             rich_text: None,
+            detail: None,
             date: 0,
             outgoing: false,
             state: SendState::Sent,

@@ -57,6 +57,19 @@ pub enum UserAction {
         chat: ChatId,
         id: MsgId,
     },
+    /// Submit the complete set of selected, zero-based poll options.
+    Vote {
+        chat: ChatId,
+        id: MsgId,
+        options: Vec<i32>,
+    },
+    /// Change a checklist item using its server task identifier.
+    SetTask {
+        chat: ChatId,
+        id: MsgId,
+        task: i32,
+        done: bool,
+    },
     /// Add or remove the account's reaction on one message.
     React {
         chat: ChatId,

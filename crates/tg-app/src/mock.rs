@@ -76,7 +76,7 @@ impl MockTg {
         let chats = fixture_chats();
         let mut messages = BTreeMap::new();
         messages.insert(10, fixture_history(10));
-        messages.insert(11, fixture_history(11));
+        messages.insert(11, team_history());
         Self {
             data: Arc::new(Mutex::new(MockData {
                 chats,
@@ -237,6 +237,7 @@ impl MockTg {
                 sender_color: 0x52_88_c1,
                 text: text.into(),
                 rich_text: None,
+                detail: None,
                 date: chrono::Utc::now().timestamp(),
                 outgoing: false,
                 state: SendState::Sent,
@@ -279,6 +280,7 @@ impl MockTg {
                 sender_color: 0,
                 text: String::new(),
                 rich_text: None,
+                detail: None,
                 date: 0,
                 outgoing: false,
                 state: SendState::Sent,
@@ -416,6 +418,67 @@ fn chat(
     }
 }
 
+fn team_history() -> Vec<Message> {
+    use crate::model::{ChecklistItem, MessageDetail as Detail, Poll, PollOption};
+    let mut rows = fixture_history(11);
+    for (row, (label, detail)) in rows.iter_mut().skip(4).zip([
+        ("Group created: Design Team", Detail::Service),
+        (
+            "Poll: Which design should we try?",
+            Detail::Poll(Poll {
+                options: ["Light", "Dark", "High contrast"]
+                    .into_iter()
+                    .map(|text| PollOption {
+                        text: text.into(),
+                        chosen: false,
+                        percent: None,
+                    })
+                    .collect(),
+                voters: 0,
+                anonymous: true,
+                multiple: true,
+                closed: false,
+                pending: false,
+                quiz: false,
+                correct: None,
+                explanation: String::new(),
+            }),
+        ),
+        (
+            "Checklist: Review",
+            Detail::Checklist {
+                editable: true,
+                tasks: vec![
+                    ChecklistItem {
+                        id: 7,
+                        text: "Prepare mockups".into(),
+                        done: true,
+                    },
+                    ChecklistItem {
+                        id: 42,
+                        text: "Review colours".into(),
+                        done: false,
+                    },
+                ],
+            },
+        ),
+        (
+            "https://telegram.org",
+            Detail::Link {
+                site: "Telegram".into(),
+                title: "Telegram Messenger".into(),
+                description: "Messaging on mobile and desktop.".into(),
+                url: "https://telegram.org".into(),
+                above: false,
+            },
+        ),
+    ]) {
+        row.text = label.into();
+        row.detail = Some(Arc::new(detail));
+    }
+    rows
+}
+
 fn fixture_history(chat_id: ChatId) -> Vec<Message> {
     let now = chrono::Utc::now().timestamp();
     (1..=8)
@@ -431,6 +494,7 @@ fn fixture_history(chat_id: ChatId) -> Vec<Message> {
             sender_color: 0x6a_b3_f3,
             text: format!("message {id}"),
             rich_text: None,
+            detail: None,
             date: now - (8 - id) * 600,
             outgoing: id % 3 != 0,
             state: SendState::Read,
@@ -720,6 +784,7 @@ impl TgClient for MockTg {
             sender_color: 0x52_88_c1,
             text: name,
             rich_text: None,
+            detail: None,
             date: chrono::Utc::now().timestamp(),
             outgoing: true,
             state: SendState::Sent,
@@ -748,6 +813,8 @@ impl TgClient for MockTg {
     async fn edit(&self, chat_id: ChatId, id: MsgId, text: String) -> anyhow::Result<()> {
         let mut edited = self.find(chat_id, id);
         edited.text = text;
+        edited.detail = None;
+        edited.rich_text = None;
         edited.edited = true;
         if let Ok(mut data) = self.data.lock() {
             if let Some(message) = data
@@ -827,6 +894,53 @@ impl TgClient for MockTg {
             }
         }
         self.emit(LiveEvent::Read { chat_id, id });
+        Ok(())
+    }
+
+    async fn vote(&self, chat: ChatId, id: MsgId, options: Vec<i32>) -> anyhow::Result<()> {
+        let mut data = self.lock();
+        let Some(row) = data
+            .messages
+            .get_mut(&chat)
+            .and_then(|rows| rows.iter_mut().find(|m| m.id == id))
+        else {
+            anyhow::bail!("missing poll")
+        };
+        let Some(crate::model::MessageDetail::Poll(poll)) = row.detail.as_mut().map(Arc::make_mut)
+        else {
+            anyhow::bail!("missing poll")
+        };
+        anyhow::ensure!(poll.can_submit(&options), "invalid vote");
+        poll.voters = 1;
+        for (index, option) in poll.options.iter_mut().enumerate() {
+            option.chosen = options.contains(&i32::try_from(index)?);
+            option.percent = Some(if option.chosen { 100 } else { 0 });
+        }
+        self.emit(LiveEvent::Edited(row.clone()));
+        Ok(())
+    }
+
+    async fn set_task(&self, chat: ChatId, id: MsgId, task: i32, done: bool) -> anyhow::Result<()> {
+        let mut data = self.lock();
+        let Some(row) = data
+            .messages
+            .get_mut(&chat)
+            .and_then(|rows| rows.iter_mut().find(|m| m.id == id))
+        else {
+            anyhow::bail!("missing list")
+        };
+        let Some(crate::model::MessageDetail::Checklist {
+            tasks,
+            editable: true,
+        }) = row.detail.as_mut().map(Arc::make_mut)
+        else {
+            anyhow::bail!("missing list")
+        };
+        let Some(item) = tasks.iter_mut().find(|item| item.id == task) else {
+            anyhow::bail!("missing task")
+        };
+        item.done = done;
+        self.emit(LiveEvent::Edited(row.clone()));
         Ok(())
     }
 
@@ -1072,6 +1186,7 @@ mod tests {
             sender_color: 0,
             text: "hello".into(),
             rich_text: None,
+            detail: None,
             date: 1,
             outgoing: true,
             state: SendState::Sending,

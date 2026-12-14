@@ -153,6 +153,10 @@ night captures in `reference/`:
 - TDLib message summaries — all 93 client constructors in the pinned build
   have explicit mappings for history, dialogs, search and reply excerpts.
   Captionless attachments retain a label. Manual-pending (T21).
+- Structured message cards — link previews, polls, quizzes, checklists and
+  service events now keep protocol detail in the app snapshot. Poll voting and
+  checklist task updates use typed TDLib calls and the mock covers their
+  server-confirmed refresh. Manual-pending (T22).
 
 ## Phase B — broader media
 

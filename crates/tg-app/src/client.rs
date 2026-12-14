@@ -332,6 +332,25 @@ pub trait TgClient: Send + Sync + 'static {
         to: ChatId,
     ) -> impl Future<Output = anyhow::Result<Vec<Message>>> + Send;
     fn read(&self, chat_id: ChatId, id: MsgId) -> impl Future<Output = anyhow::Result<()>> + Send;
+    /// Set the vote for a regular poll or quiz.
+    fn vote(
+        &self,
+        _chat: ChatId,
+        _id: MsgId,
+        _options: Vec<i32>,
+    ) -> impl Future<Output = anyhow::Result<()>> + Send {
+        async { anyhow::bail!("polls unavailable on this backend") }
+    }
+    /// Mark one task complete or reopen it.
+    fn set_task(
+        &self,
+        _chat: ChatId,
+        _id: MsgId,
+        _task: i32,
+        _done: bool,
+    ) -> impl Future<Output = anyhow::Result<()>> + Send {
+        async { anyhow::bail!("checklists unavailable on this backend") }
+    }
     /// Set the account's emoji reaction on one message.
     fn react(
         &self,

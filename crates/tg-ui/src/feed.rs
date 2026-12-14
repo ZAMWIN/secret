@@ -12,12 +12,16 @@ use iced::widget::{
     span, stack, text, Column, Row, Space,
 };
 use iced::{ContentFit, Element, Fill, Task};
-use tg_app::model::{AvatarTarget, ChatKind, MediaKind, Message, RasterImage, SendState};
+use tg_app::model::{
+    AvatarTarget, ChatKind, MediaKind, Message, MessageDetail, RasterImage, SendState,
+};
 use tg_app::state::State;
 use tg_app::text::SpanKind;
 
 use crate::message::{ContextTarget, Message as UiMessage};
 use crate::theme::{rgb, ThemeTokens};
+
+mod cards;
 
 const SCROLL_ID: &str = "chat-history";
 const FEED_AVATAR_SIZE: u32 = 34;
@@ -36,6 +40,7 @@ fn sender_label(name: &str) -> String {
 }
 
 struct FeedOptions {
+    poll_selection: Option<(i64, i64, Vec<i32>)>,
     chat_width: u32,
     scale: u16,
     chat_avatar: Option<Arc<RasterImage>>,
@@ -50,6 +55,7 @@ struct FeedOptions {
 }
 
 struct BubbleOptions<'a> {
+    selected: Option<&'a [i32]>,
     show_sender: bool,
     show_avatar: bool,
     grouped: bool,
@@ -137,9 +143,7 @@ fn estimate_row_heights(messages: &[Message], chat_width: u32, scale: u16) -> Ve
         .collect();
     let day = |index: usize| times[index].map(|time| time.date_naive());
     let same_group = |left: usize, right: usize| {
-        messages[left].sender_id == messages[right].sender_id
-            && day(left) == day(right)
-            && messages[right].date.saturating_sub(messages[left].date) < 300
+        day(left) == day(right) && grouped_pair(&messages[left], &messages[right])
     };
     let font = 14.0 * f32::from(scale) / 100.0;
     let line = font * 1.35;
@@ -152,6 +156,12 @@ fn estimate_row_heights(messages: &[Message], chat_width: u32, scale: u16) -> Ve
             let mut height = bottom_pad + ROW_BUBBLE_V_PADDING;
             if day(index).is_some() && (index == 0 || day(index) != day(index - 1)) {
                 height += ROW_DAY_PILL;
+            }
+            if message.is_service() {
+                return height + line;
+            }
+            if let Some(detail) = message.detail.as_deref() {
+                height += cards::estimated_height(detail, line);
             }
             if !grouped && !message.outgoing {
                 height += ROW_SENDER_LABEL;
@@ -186,7 +196,8 @@ fn estimate_row_heights(messages: &[Message], chat_width: u32, scale: u16) -> Ve
                         .last()
                         .map(|last| measure_text(last, scale))
                         .unwrap_or_default();
-                    footer_inline = message.rich_text.is_none()
+                    footer_inline = message.detail.is_none()
+                        && message.rich_text.is_none()
                         && message.reactions.is_empty()
                         && last_width.saturating_add(64) <= text_width;
                     height = (lines.len().max(1) as f32).mul_add(line, height);
@@ -459,6 +470,7 @@ pub fn view(
     scale: u16,
     menu_target: Option<ContextTarget>,
     pending_delete: Option<(i64, i64)>,
+    poll_selection: Option<(i64, i64, Vec<i32>)>,
 ) -> Element<'_, UiMessage> {
     let messages = state.open_messages();
     let selected_chat = state
@@ -497,11 +509,13 @@ pub fn view(
             pending_delete,
             state.settings.show_views,
             state.settings.show_sender_avatars,
+            poll_selection.clone(),
         ),
         move |_| {
             build_rows(
                 messages,
                 FeedOptions {
+                    poll_selection: poll_selection.clone(),
                     chat_width,
                     scale,
                     chat_avatar: chat_avatar.clone(),
@@ -558,8 +572,16 @@ pub fn view(
     .into()
 }
 
+fn grouped_pair(first: &Message, second: &Message) -> bool {
+    !first.is_service()
+        && !second.is_service()
+        && first.sender_id == second.sender_id
+        && second.date.saturating_sub(first.date) < 300
+}
+
 fn build_rows(messages: &[Message], options: FeedOptions) -> Element<'static, UiMessage> {
     let FeedOptions {
+        poll_selection,
         chat_width,
         scale,
         chat_avatar,
@@ -582,10 +604,12 @@ fn build_rows(messages: &[Message], options: FeedOptions) -> Element<'static, Ui
         if day(index).is_some() && (index == 0 || day(index) != day(index - 1)) {
             feed = feed.push(day_pill(messages[index].date, &tokens));
         }
+        if message.is_service() {
+            feed = feed.push(cards::service(message, &tokens, scale));
+            continue;
+        }
         let same_group = |left: usize, right: usize| {
-            messages[left].sender_id == messages[right].sender_id
-                && day(left) == day(right)
-                && messages[right].date.saturating_sub(messages[left].date) < 300
+            day(left) == day(right) && grouped_pair(&messages[left], &messages[right])
         };
         let grouped = index > 0 && same_group(index - 1, index);
         let group_last = index + 1 == messages.len() || !same_group(index, index + 1);
@@ -630,6 +654,11 @@ fn build_rows(messages: &[Message], options: FeedOptions) -> Element<'static, Ui
             })
             .unwrap_or_default();
         let bubble_width = text_width
+            .max(if message.detail.is_some() {
+                chat_width.saturating_sub(90).min(340)
+            } else {
+                0
+            })
             .max(media_width)
             .max(sender_width)
             .max(reply_width);
@@ -640,6 +669,7 @@ fn build_rows(messages: &[Message], options: FeedOptions) -> Element<'static, Ui
         let has_text =
             !message.text.is_empty() && !is_media_placeholder(message.media, &message.text);
         let footer_inline = has_text
+            && message.detail.is_none()
             && message.rich_text.is_none()
             && message.reactions.is_empty()
             && (geometry.footer_inline
@@ -652,6 +682,10 @@ fn build_rows(messages: &[Message], options: FeedOptions) -> Element<'static, Ui
             message,
             &tokens,
             BubbleOptions {
+                selected: poll_selection
+                    .as_ref()
+                    .filter(|(chat, id, _)| *chat == message.chat_id && *id == message.id)
+                    .map(|(_, _, s)| s.as_slice()),
                 show_sender,
                 show_avatar: show_sender && show_sender_avatars,
                 grouped,
@@ -907,6 +941,7 @@ fn bubble(
     options: BubbleOptions<'_>,
 ) -> Element<'static, UiMessage> {
     let BubbleOptions {
+        selected,
         show_sender,
         show_avatar,
         grouped,
@@ -1087,12 +1122,39 @@ fn bubble(
     };
     let inline =
         footer_inline && has_text && message.rich_text.is_none() && message.reactions.is_empty();
+    let above = matches!(
+        message.detail.as_deref(),
+        Some(MessageDetail::Link { above: true, .. })
+    );
+    let mut card = message
+        .detail
+        .as_deref()
+        .map(|detail| cards::view(message, detail, selected, tokens, size));
+    if above {
+        if let Some(preview) = card.take() {
+            body = body.push(preview);
+        }
+    }
     if inline {
         body = body.push(inline_text_row(
             message, &clock, body_size, scale, text_width, tokens, show_views,
         ));
+    } else if matches!(
+        message.detail.as_deref(),
+        Some(MessageDetail::Poll(_) | MessageDetail::Checklist { .. } | MessageDetail::Info { .. })
+    ) {
+        body = body.push(
+            text(message.text.clone())
+                .size(size)
+                .font(bold_font())
+                .color(tokens.text)
+                .width(text_width),
+        );
     } else if has_text {
         body = body.push(message_body(message, body_size, text_width, tokens));
+    }
+    if let Some(detail) = card {
+        body = body.push(detail);
     }
     if !message.reactions.is_empty() {
         let mut chips = Row::new().spacing(3);
@@ -1310,6 +1372,7 @@ mod tests {
             sender_color: 0x52_88_c1,
             text: "hello".into(),
             rich_text: None,
+            detail: None,
             date: 0,
             outgoing: false,
             state: SendState::Sent,
@@ -1343,6 +1406,24 @@ mod tests {
         assert!((offset - 100.0 / 120.0).abs() < 1e-6, "got {offset}");
         assert_eq!(height_relative_offset(&[], 0), 0.0);
         assert_eq!(height_relative_offset(&[0.0, 0.0], 0), 0.0);
+    }
+
+    #[test]
+    fn service_rows_break_groups_and_link_cards_reserve_space() {
+        let mut row = sample_message();
+        let plain = estimate_row_heights(&[row.clone(), row.clone()], 600, 100);
+        let mut event = row.clone();
+        event.detail = Some(Arc::new(MessageDetail::Service));
+        let separated = estimate_row_heights(&[event, row.clone()], 600, 100);
+        assert!(separated[1] > plain[1]);
+        row.detail = Some(Arc::new(MessageDetail::Link {
+            site: "Site".into(),
+            title: "Title".into(),
+            description: "Details".into(),
+            url: "https://example.org".into(),
+            above: false,
+        }));
+        assert!(estimate_row_heights(&[row], 600, 100)[0] > plain[0]);
     }
 
     #[test]
@@ -1566,6 +1647,7 @@ mod tests {
             message.text = "a fairly long plain message that wraps onto a second line here".into();
             message.rich_text = rich_text;
             let options = BubbleOptions {
+                selected: None,
                 show_sender: true,
                 show_avatar: true,
                 grouped: false,

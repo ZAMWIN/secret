@@ -93,7 +93,7 @@ pub fn view(
                 },
                 tokens,
             ));
-            if message.outgoing {
+            if message.can_edit_text() {
                 actions.push(action_button(
                     "Edit",
                     UiMessage::Action(tg_app::UserAction::BeginEdit {
@@ -186,6 +186,7 @@ mod tests {
             sender_color: 0x52_88_c1,
             text: "hello".into(),
             rich_text: None,
+            detail: None,
             date: 1,
             outgoing: false,
             state: SendState::Sent,

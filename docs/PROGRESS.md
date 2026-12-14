@@ -197,3 +197,5 @@
 - 2026-12-14 14:53 +04:00 ? Owner-requested checkpoint of the existing working tree. Send acknowledgements, attachment and sticker retries, late ordering, worker event tests, desktop layout and lint cleanup. `just` unavailable, recipes run directly. Manual-pending: owner verifies send status, order and retry in Saved Messages.
 
 - 2026-12-14 15:10 +04:00 - TDLib content summaries. Checked the generated client enum against the pinned TL schema. Formatting, strict Clippy and workspace tests passed, including paid captions, contacts, calls, expired media, service events and absent preview fixtures. Manual-pending: T21 in [MANUAL_TESTS.md](MANUAL_TESTS.md).
+
+- 2026-12-14 15:40 +04:00 - Structured message cards. Added typed poll voting and checklist task updates, MockTg fixtures with link/poll/checklist/service rows, centered service events, and Iced cards with server-confirmed refresh. Gates: fmt check, strict Clippy, full workspace tests (214 tg-app tests and 112 tg-ui tests) passed; generated API check and doc links passed. Manual-pending: T22 in [MANUAL_TESTS.md](MANUAL_TESTS.md).

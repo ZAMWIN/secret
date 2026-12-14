@@ -1393,6 +1393,28 @@ impl TgClient for TdTg {
             .collect())
     }
 
+    async fn vote(&self, chat: ChatId, id: MsgId, options: Vec<i32>) -> Result<()> {
+        td_core::call_mutating(tdlib_rs::functions::set_poll_answer(
+            chat,
+            id,
+            options,
+            self.client.id(),
+        ))
+        .await
+    }
+
+    async fn set_task(&self, chat: ChatId, id: MsgId, task: i32, done: bool) -> Result<()> {
+        let (completed, reopened) = task_change(task, done);
+        td_core::call_mutating(tdlib_rs::functions::mark_checklist_tasks_as_done(
+            chat,
+            id,
+            completed,
+            reopened,
+            self.client.id(),
+        ))
+        .await
+    }
+
     async fn react(&self, chat_id: ChatId, id: MsgId, emoji: String) -> Result<()> {
         let tdlib_rs::enums::Message::Message(message) = td_core::call(
             tdlib_rs::functions::get_message(chat_id, id, self.client.id()),
@@ -1995,6 +2017,128 @@ const fn formatted(content: &MessageContent) -> Option<&tdlib_rs::types::Formatt
     }
 }
 
+fn task_change(task: i32, done: bool) -> (Vec<i32>, Vec<i32>) {
+    if done {
+        (vec![task], vec![])
+    } else {
+        (vec![], vec![task])
+    }
+}
+
+fn message_detail(content: &MessageContent) -> Option<crate::model::MessageDetail> {
+    use crate::model::{ChecklistItem, MessageDetail as Detail, Poll, PollOption};
+    use tdlib_rs::enums::{MessageContent::*, PollType};
+    let info = |s: &str| (!s.trim().is_empty()).then(|| Detail::Info { body: s.to_owned() });
+    match content {
+        MessageText(m) => {
+            let link = m.link_preview.as_ref()?;
+            Some(Detail::Link {
+                site: if link.site_name.is_empty() {
+                    link.display_url.clone()
+                } else {
+                    link.site_name.clone()
+                },
+                title: link.title.clone(),
+                description: link.description.text.clone(),
+                url: link.url.clone(),
+                above: link.show_above_text,
+            })
+        }
+        MessagePoll(m) => {
+            let p = &m.poll;
+            let show = p.is_closed || p.options.iter().any(|o| o.is_chosen);
+            let (multiple, correct, explanation) = match &p.r#type {
+                PollType::Regular(r) => (r.allow_multiple_answers, None, String::new()),
+                PollType::Quiz(q) if show => (
+                    false,
+                    usize::try_from(q.correct_option_id).ok(),
+                    q.explanation.text.clone(),
+                ),
+                PollType::Quiz(_) => (false, None, String::new()),
+            };
+            Some(Detail::Poll(Poll {
+                options: p
+                    .options
+                    .iter()
+                    .map(|o| PollOption {
+                        text: o.text.text.clone(),
+                        chosen: o.is_chosen,
+                        percent: show.then_some(o.vote_percentage.clamp(0, 100)),
+                    })
+                    .collect(),
+                voters: p.total_voter_count,
+                anonymous: p.is_anonymous,
+                multiple,
+                closed: p.is_closed,
+                pending: p.options.iter().any(|o| o.is_being_chosen),
+                quiz: matches!(p.r#type, PollType::Quiz(_)),
+                correct,
+                explanation,
+            }))
+        }
+        MessageChecklist(m) => Some(Detail::Checklist {
+            editable: m.list.can_mark_tasks_as_done,
+            tasks: m
+                .list
+                .tasks
+                .iter()
+                .map(|task| ChecklistItem {
+                    id: task.id,
+                    text: task.text.text.clone(),
+                    done: task.completion_date > 0 || task.completed_by.is_some(),
+                })
+                .collect(),
+        }),
+        MessageContact(m) => info(&m.contact.phone_number),
+        MessageVenue(m) => info(&m.venue.address),
+        MessageLocation(m) => info(&format!(
+            "{:.6}, {:.6}",
+            m.location.latitude, m.location.longitude
+        )),
+        MessageInvoice(m) => info(&m.product_info.description.text),
+        MessageGame(m) => info(if m.game.text.text.is_empty() {
+            &m.game.description
+        } else {
+            &m.game.text.text
+        }),
+        MessagePaidMedia(m) => info(&format!("{} Stars", m.star_count)),
+        MessageVideoChatScheduled(_)
+        | MessageVideoChatStarted(_)
+        | MessageVideoChatEnded(_)
+        | MessageInviteVideoChatParticipants(_)
+        | MessageBasicGroupChatCreate(_)
+        | MessageSupergroupChatCreate(_)
+        | MessageChatChangeTitle(_)
+        | MessageChatChangePhoto(_)
+        | MessageChatDeletePhoto
+        | MessageChatOwnerLeft(_)
+        | MessageChatOwnerChanged(_)
+        | MessageChatAddMembers(_)
+        | MessageChatJoinByLink
+        | MessageChatJoinByRequest
+        | MessageChatDeleteMember(_)
+        | MessageChatUpgradeTo(_)
+        | MessageChatUpgradeFrom(_)
+        | MessagePinMessage(_)
+        | MessageScreenshotTaken
+        | MessageChatSetBackground(_)
+        | MessageChatSetTheme(_)
+        | MessageChatSetMessageAutoDeleteTime(_)
+        | MessageChatBoost(_)
+        | MessageForumTopicCreated(_)
+        | MessageForumTopicEdited(_)
+        | MessageForumTopicIsClosedToggled(_)
+        | MessageForumTopicIsHiddenToggled(_)
+        | MessageCustomServiceAction(_)
+        | MessageContactRegistered
+        | MessageBotWriteAccessAllowed(_)
+        | MessageProximityAlertTriggered(_)
+        | MessageChecklistTasksDone(_)
+        | MessageChecklistTasksAdded(_) => Some(Detail::Service),
+        _ => None,
+    }
+}
+
 /// Map one `TDLib` message into the feed model.
 pub fn map_message(message: &TdMessage) -> Message {
     let sender_id = match &message.sender_id {
@@ -2020,6 +2164,7 @@ pub fn map_message(message: &TdMessage) -> Message {
         text,
         rich_text: formatted(&message.content)
             .and_then(|text| crate::td_markup::rich_text(&text.text, &text.entities)),
+        detail: message_detail(&message.content).map(Arc::new),
         date: i64::from(message.date),
         outgoing: message.is_outgoing,
         state,
@@ -3066,6 +3211,92 @@ mod tests {
         )
         .expect("wire message parses");
         assert_eq!(super::map_message(&raw).author_signature, "Alice (admin)");
+    }
+
+    #[test]
+    fn checklist_changes_keep_the_server_task_id_in_exactly_one_list() {
+        assert_eq!(super::task_change(42, true), (vec![42], vec![]));
+        assert_eq!(super::task_change(42, false), (vec![], vec![42]));
+    }
+
+    #[test]
+    fn message_details_preserve_option_order_and_hide_unavailable_results() {
+        use crate::model::MessageDetail;
+        use tdlib_rs::{enums as e, types as t};
+        let mut poll = t::Poll {
+            id: 1,
+            question: t::FormattedText {
+                text: "When?".into(),
+                entities: vec![],
+            },
+            options: ["Now", "Tomorrow"]
+                .into_iter()
+                .map(|s| t::PollOption {
+                    text: t::FormattedText {
+                        text: s.into(),
+                        entities: vec![],
+                    },
+                    vote_percentage: 50,
+                    ..Default::default()
+                })
+                .collect(),
+            total_voter_count: 2,
+            recent_voter_ids: vec![],
+            is_anonymous: true,
+            r#type: e::PollType::Regular(t::PollTypeRegular {
+                allow_multiple_answers: true,
+            }),
+            open_period: 0,
+            close_date: 0,
+            is_closed: false,
+        };
+        for closed in [false, true] {
+            poll.is_closed = closed;
+            let content = e::MessageContent::MessagePoll(t::MessagePoll { poll: poll.clone() });
+            let Some(MessageDetail::Poll(card)) = super::message_detail(&content) else {
+                panic!("missing poll")
+            };
+            assert_eq!(card.options[1].text, "Tomorrow");
+            assert_eq!(card.options[1].percent, closed.then_some(50));
+            assert_eq!(card.can_submit(&[0, 1]), !closed);
+            assert!(!card.can_submit(&[2]));
+            assert!(!card.can_submit(&[0, 0]));
+        }
+    }
+
+    #[test]
+    fn message_details_preserve_link_position_and_service_identity() {
+        use crate::model::MessageDetail;
+        use tdlib_rs::{enums as e, types as t};
+        let content = e::MessageContent::MessageText(t::MessageText {
+            text: t::FormattedText {
+                text: "Read this".into(),
+                entities: vec![],
+            },
+            link_preview_options: None,
+            link_preview: Some(t::LinkPreview {
+                url: "https://example.org".into(),
+                display_url: String::new(),
+                site_name: "Site".into(),
+                title: "An article".into(),
+                author: String::new(),
+                description: t::FormattedText::default(),
+                r#type: e::LinkPreviewType::Article(t::LinkPreviewTypeArticle::default()),
+                has_large_media: false,
+                show_large_media: false,
+                show_media_above_description: false,
+                skip_confirmation: false,
+                show_above_text: true,
+                instant_view_version: 0,
+            }),
+        });
+        assert!(
+            matches!(super::message_detail(&content), Some(MessageDetail::Link { above: true, title, .. }) if title == "An article")
+        );
+        assert!(matches!(
+            super::message_detail(&e::MessageContent::MessageScreenshotTaken),
+            Some(MessageDetail::Service)
+        ));
     }
 
     #[test]

@@ -9,6 +9,7 @@ Iced shell and rendering of app snapshots; converts UI input into `UserAction`.
 - `src/composer.rs`
 - `src/controls.rs`
 - `src/feed.rs`
+- `src/feed/cards.rs` — structured message rows and poll selections.
 - `src/icons.rs`
 - `src/links.rs`
 - `src/mem.rs`

@@ -282,11 +282,9 @@ impl<C: TgClient> Worker<C> {
                 // in the action, not whatever is selected now. It is dropped
                 // only when the captured feed has no such outgoing row.
                 if text.trim().is_empty()
-                    || !self
-                        .state
-                        .messages
-                        .get(&chat)
-                        .is_some_and(|feed| feed.iter().any(|row| row.id == id && row.outgoing))
+                    || !self.state.messages.get(&chat).is_some_and(|feed| {
+                        feed.iter().any(|row| row.id == id && row.can_edit_text())
+                    })
                 {
                     return;
                 }
@@ -300,6 +298,8 @@ impl<C: TgClient> Worker<C> {
                             .cloned()
                         {
                             message.text = text;
+                            message.detail = None;
+                            message.rich_text = None;
                             message.edited = true;
                             self.apply(Delta::MessageUpsert(message));
                         }
@@ -333,6 +333,40 @@ impl<C: TgClient> Worker<C> {
             UserAction::Reply { chat, id } => {
                 if self.state.selected == Some(chat) {
                     self.apply(Delta::Reply(Some(id)));
+                }
+            }
+            UserAction::Vote { chat, id, options } => {
+                let Some(crate::model::MessageDetail::Poll(poll)) = self.detail(chat, id) else {
+                    return;
+                };
+                if !poll.can_submit(&options) {
+                    return;
+                }
+                if let Err(error) = self.client.vote(chat, id, options).await {
+                    self.report_error("Vote failed", &error);
+                }
+            }
+            UserAction::SetTask {
+                chat,
+                id,
+                task,
+                done,
+            } => {
+                let Some(crate::model::MessageDetail::Checklist {
+                    tasks,
+                    editable: true,
+                }) = self.detail(chat, id)
+                else {
+                    return;
+                };
+                if !tasks
+                    .iter()
+                    .any(|item| item.id == task && item.done != done)
+                {
+                    return;
+                }
+                if let Err(error) = self.client.set_task(chat, id, task, done).await {
+                    self.report_error("Checklist update failed", &error);
                 }
             }
             UserAction::React { chat, id, emoji } => {
@@ -529,7 +563,7 @@ impl<C: TgClient> Worker<C> {
                     .state
                     .open_messages()
                     .iter()
-                    .find(|m| m.id == id && m.id > 0 && m.outgoing)
+                    .find(|m| m.id == id && m.can_edit_text())
                     .map(|m| m.text.clone());
                 let Some(text) = text else {
                     return;
@@ -543,7 +577,7 @@ impl<C: TgClient> Worker<C> {
                     .open_messages()
                     .iter()
                     .rev()
-                    .find(|m| m.outgoing && m.id > 0)
+                    .find(|m| m.can_edit_text())
                 {
                     let id = message.id;
                     let text = message.text.clone();
@@ -669,6 +703,16 @@ impl<C: TgClient> Worker<C> {
             epoch: result.epoch,
             selection_epoch: result.selection_epoch,
         });
+    }
+
+    fn detail(&self, chat: i64, id: i64) -> Option<&crate::model::MessageDetail> {
+        self.state
+            .messages
+            .get(&chat)?
+            .iter()
+            .find(|m| m.id == id && id > 0)?
+            .detail
+            .as_deref()
     }
 
     /// Show a failure unless the server asked for silence (code 406).
@@ -1044,6 +1088,7 @@ impl<C: TgClient> Worker<C> {
             sender_color: 0x52_88_c1,
             text,
             rich_text: None,
+            detail: None,
             date: now(),
             outgoing: true,
             state: SendState::Sending,
@@ -1087,6 +1132,7 @@ impl<C: TgClient> Worker<C> {
             sender_color: 0x52_88_c1,
             text: String::new(),
             rich_text: None,
+            detail: None,
             date: now(),
             outgoing: true,
             state: SendState::Sending,
@@ -1185,6 +1231,7 @@ impl<C: TgClient> Worker<C> {
             sender_color: 0x52_88_c1,
             text: name,
             rich_text: None,
+            detail: None,
             date: now(),
             outgoing: true,
             state: SendState::Sending,
@@ -1915,6 +1962,7 @@ mod tests {
                 sender_color: 0x52_88_c1,
                 text: "hello".into(),
                 rich_text: None,
+                detail: None,
                 date: 1,
                 outgoing: false,
                 state: SendState::Sent,
@@ -1979,6 +2027,7 @@ mod tests {
                 sender_color: 0x52_88_c1,
                 text: "hello".into(),
                 rich_text: None,
+                detail: None,
                 date: 1,
                 outgoing: false,
                 state: SendState::Sent,
@@ -2022,6 +2071,7 @@ mod tests {
                 sender_color: 0x52_88_c1,
                 text: "post".into(),
                 rich_text: None,
+                detail: None,
                 date: 1,
                 outgoing: false,
                 state: SendState::Sent,
@@ -2086,6 +2136,7 @@ mod tests {
             sender_color: 0x52_88_c1,
             text: String::new(),
             rich_text: None,
+            detail: None,
             date: 1,
             outgoing: false,
             state: SendState::Sent,
@@ -2584,6 +2635,54 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn poll_and_checklist_changes_wait_for_the_targeted_server_row() {
+        use crate::model::MessageDetail;
+        let mock = MockTg::new();
+        let (_actions, action_rx) = mpsc::unbounded_channel();
+        let (delta_tx, _deltas) = mpsc::unbounded_channel();
+        let mut worker = Worker::new(mock.clone(), mock.subscribe(), action_rx, delta_tx);
+        worker.handle(UserAction::SelectChat(11)).await;
+        let row = |id| {
+            worker
+                .state
+                .open_messages()
+                .iter()
+                .find(|m| m.id == id)
+                .unwrap()
+                .clone()
+        };
+        let poll = row(6);
+        let list = row(7);
+        worker
+            .handle(UserAction::Vote {
+                chat: 11,
+                id: poll.id,
+                options: vec![1],
+            })
+            .await;
+        worker
+            .handle(UserAction::SetTask {
+                chat: 11,
+                id: list.id,
+                task: 42,
+                done: true,
+            })
+            .await;
+        assert_eq!(worker.state.open_messages()[5], poll);
+        assert_eq!(worker.state.open_messages()[6], list);
+        while let Ok(event) = worker.live.try_recv() {
+            worker.live_event(event).await;
+        }
+        let rows = worker.state.open_messages();
+        assert!(
+            matches!(rows[5].detail.as_deref(), Some(MessageDetail::Poll(p)) if p.options[1].chosen && !p.options[0].chosen)
+        );
+        assert!(
+            matches!(rows[6].detail.as_deref(), Some(MessageDetail::Checklist { tasks, .. }) if tasks[1].done && tasks[1].id == 42)
+        );
+    }
+
+    #[tokio::test]
     async fn reacting_updates_the_message_counters() {
         let mock = MockTg::new();
         let live = mock.subscribe();
@@ -3016,6 +3115,7 @@ mod tests {
                 sender_color: 0x52_88_c1,
                 text: "sunday hello".into(),
                 rich_text: None,
+                detail: None,
                 date: 1_797_200_000,
                 outgoing: false,
                 state: SendState::Sent,
@@ -3226,6 +3326,7 @@ mod tests {
                 sender_color: 0x52_88_c1,
                 text: "stale".into(),
                 rich_text: None,
+                detail: None,
                 date: 1,
                 outgoing: false,
                 state: SendState::Sent,
@@ -3320,6 +3421,7 @@ mod tests {
             sender_color: 0x52_88_c1,
             text: "hi".into(),
             rich_text: None,
+            detail: None,
             date: 1,
             outgoing: true,
             state: SendState::Sending,
@@ -3555,6 +3657,7 @@ mod tests {
             sender_color: 0,
             text: String::new(),
             rich_text: None,
+            detail: None,
             date: id,
             outgoing,
             state: SendState::Sent,

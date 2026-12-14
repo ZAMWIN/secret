@@ -106,6 +106,14 @@ leaves the original message text available.
 | `delete_chat_history` | Clear history from the header menu (confirm modal first; revoke=true). |
 | `delete_chat` | Delete a chat from the header menu (confirm modal first); worker removes the row and selects the next chat. |
 | `add_chat_to_list` | Archive/unarchive (`ChatList::Archive` / main). |
+| `set_poll_answer` | Submit one or more validated zero-based poll option ids; worker waits for the edited message update. |
+| `mark_checklist_tasks_as_done` | Complete or reopen one checklist task by its server task id; the two request vectors are mutually exclusive. |
+
+`MessageDetail` carries structured rendering data without changing the compact
+`Message::text` used by previews and search. The UI renders link cards, poll
+and quiz options, checklist rows, and centered service events from that detail.
+Poll selections are local UI state until `Vote`; server-confirmed content is
+then applied through the normal edited-message path.
 
 ## Files and cache
 

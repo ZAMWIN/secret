@@ -78,6 +78,7 @@ fn fixture_message(id: i64, chat_id: i64) -> Message {
         sender_color: 0x6a_b3_f3,
         text: format!("message {id} with enough words to exercise wrapping"),
         rich_text: None,
+        detail: None,
         date: chrono::Utc::now().timestamp() - id * 60,
         outgoing: false,
         state: SendState::Sent,
