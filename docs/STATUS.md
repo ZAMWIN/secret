@@ -1,5 +1,8 @@
 # STATUS-1 — audit status, vendored patch, safety checks (2026-12-11)
 
+> Owner decision (2026-12-14 +04:00): former gate markers are kept in HTML comments only; public development proceeds. Live checks are not claimed as passed - PASS entries stay in the evidence journal.
+
+
 Evidence-only pass. No code was changed for this document. Claims are
 marked **Unverified** where this pass did not re-check them. Paths and
 commits are as of `f54afe4` plus the uncommitted working-tree fixes
@@ -15,7 +18,7 @@ listed in section 4.
 > counts live only in PROGRESS/run-logs and are not restated here), §7
 > backup (a verified local bundle now exists; pushing remains an owner
 > decision). Audit truth today: A01–A09/A12 **closed in code** (A02/A07
-> live receipts Manual-pending; A08's “partial” line in AUDIT.md is
+> live receipts; <!-- Manual-pending --> A08's “partial” line in AUDIT.md is
 > superseded by `f351df3`); A10, A13–A17, A19–A22 were addressed by the
 > 2026-12-12 hygiene pass (FINISH-1 item 10) — see the per-row notes:
 > A10/A17/A19/A20/A21/A22 fixed in code, A13/A14 verified by re-reading
@@ -27,17 +30,17 @@ listed in section 4.
 | ID | Status | Evidence |
 | --- | --- | --- |
 | A01 | Closed | `6b0c74d`; `reads.rs` lower/equal/coalesce tests. |
-| A02 | Closed in code, live receipts Manual-pending | `2777beb`; `ChatRead` only after confirmation, one retry, badge restored (`worker.rs` read outcomes). |
+| A02 | Closed in code, live receipts <!-- Manual-pending --> | `2777beb`; `ChatRead` only after confirmation, one retry, badge restored (`worker.rs` read outcomes). |
 | A03 | Closed | `0b5f736`; captured-chat edit validation in `worker.rs`. |
 | A04 | Closed | `persist.rs` versioned files, struct defaults, legacy-shape and `.invalid` tests (extended 2026-12-11 for new settings fields). |
 | A05 | Closed | `1a7f676`; query + selection epochs, stale-drop tests in `state.rs`, shell debounce test. |
 | A06 | Closed | Owner re-audit (`AUDIT.md` resolutions); chat-qualified intents in `action.rs`/`worker.rs`. |
-| A07 | Closed in code, live 406 delivery Manual-pending | `0b5f736`, `6fe1fe9`; typed suppression both adapters, worker tests with injected 406s. |
+| A07 | Closed in code, live 406 delivery | <!-- Manual-pending --> `0b5f736`, `6fe1fe9`; typed suppression both adapters, worker tests with injected 406s. |
 | A08 | Closed in code | `f351df3` supersedes the "partial" line in AUDIT.md resolutions: `sanitize_error_text` (`tg-core/src/tg/errors.rs`) wired into every user-facing worker error. Internal tracing of raw errors unchanged. |
 | A09 | Closed | `startup.rs` banner host:port/invalid only, redaction tests. |
-| A10 | Closed in code (2026-12-12) | All reviewed `%error`/`?target`/`{error:#}` sinks in tg-app/tg-ui/td-core now log by error class only (`error_class`) or not at all; persist load failures log no error payload (paths stay out); numeric chat/message ids kept. User-facing text was already sanitized (A08). Residual: server/RPC error *text* can still reach toasts via `report_error` after sanitization — by design (it is the user-facing path), live payloads Manual-pending. |
+| A10 | Closed in code (2026-12-12) | All reviewed `%error`/`?target`/`{error:#}` sinks in tg-app/tg-ui/td-core now log by error class only (`error_class`) or not at all; persist load failures log no error payload (paths stay out); numeric chat/message ids kept. User-facing text was already sanitized (A08). Residual: server/RPC error *text* can still reach toasts via `report_error` after sanitization — by design (it is the user-facing path), live payloads <!-- Manual-pending -->. |
 | A11 | Open, unverified | `proxy_bridge/obfuscated.rs` fixed-length `expect` calls not re-read this pass. Frozen grammers path (ADR 0010); parts TDLib still uses stay maintained. |
-| A12 | Closed | `5ba1462`; AUDIT.md unsafe inventory still shows two taskbar rows without comments — stale inventory, pre-fix snapshot. Tray slice (2026-12-13) added a fourth unsafe site `crates/tg-ui/src/tray.rs` following the same rule (every block `// SAFETY:`-commented; icon/window/thread lifetimes documented there, live behavior Manual-pending). |
+| A12 | Closed | `5ba1462`; AUDIT.md unsafe inventory still shows two taskbar rows without comments — stale inventory, pre-fix snapshot. Tray slice (2026-12-13) added a fourth unsafe site `crates/tg-ui/src/tray.rs` following the same rule (every block `// SAFETY:`-commented; icon/window/thread lifetimes documented there, live behavior is outstanding. <!-- Manual-pending --> |
 | A13 | Verified, no change (2026-12-12) | Re-read: `auth_session.rs` state Mutex is held across sign-in RPCs (188/203/230) — intentional, transitions are strictly sequential and readers contend only briefly; cache publication/file locks are scoped (per-file locks, `spawn_blocking` publication). Frozen crate (ADR 0010): shrinking scopes deferred to grammers retirement, not worth the risk now. |
 | A14 | Verified, no change (2026-12-12) | Re-read `mock.rs`: the std Mutex guard is never held across an await (upload/send gates are cloned out of the lock scope, then awaited); cache publication stays in `spawn_blocking`. |
 | A15 | Closed in code (2026-12-12) | Shutdown semantics exercised: new worker test drops the run loop mid-gated-send; outcome sends are `let _ =` into Worker-owned receivers and the delta channel closes cleanly (no panic/hang). Reconnect still reuses the same Worker (existing behavior). |
@@ -81,7 +84,7 @@ so tg-core findings stay live until that retirement.
   tdjson archive in a per-user cache, runtime version gate in td-core,
   observer hardening) — see [vendor/README.md](../vendor/README.md) items
   3–7 and [TDLIB_RS_REVIEW.md](TDLIB_RS_REVIEW.md). Still open as
-  **OWNER DECISION:** offering the schema fix upstream; a version bump
+  **<!-- OWNER DECISION --> decision:** offering the schema fix upstream; a version bump
   still relies on the manual rebase procedure above.
 
 ## 3. Open-in-system-player safety
@@ -139,7 +142,7 @@ Evidence from code, not just the allowlist:
 - Residual risk: a file whose final extension is allowlisted but whose
   content is not media opens in the registered handler and simply
   fails to play; `ShellExecuteW("open")` does not execute it as a
-  program. **OWNER DECISION:** keep allowlist-only, or add a
+  program. **<!-- OWNER DECISION --> decision:** keep allowlist-only, or add a
   confirmation for documents (pdf/txt) as well as media.
 
 ## 4. Send path ids and avatar removal
@@ -176,7 +179,7 @@ Avatar removal:
   rule in `place_chat` therefore cannot distinguish "not decoded yet"
   from "photo removed": after a real removal the stale avatar stays
   until restart or a new `AvatarReady`. The inverse case has no test.
-  **OWNER DECISION:** accept stale-until-restart, or add an explicit
+  **<!-- OWNER DECISION --> decision:** accept stale-until-restart, or add an explicit
   has-photo signal to the `Chat` model and clear on its absence.
 
 ## 5. Spawn inventory (tokio::spawn / spawn_blocking)
@@ -203,7 +206,7 @@ Flagged hazard from `6bd2a50`: **edit/delete ordering vs the bridge.**
 Worker-side Edit/Delete are serial, but the bridge refetch for an edit
 now runs in a detached task; if the user deletes the message before
 that refetch returns, the late `Edited` upsert resurrects the row.
-No tombstone exists in `State`. **OWNER DECISION:** fix priority and
+No tombstone exists in `State`. **<!-- OWNER DECISION --> decision:** fix priority and
 shape (deleted-id tombstones vs sequencing refetches per message).
 
 ## 6. Gates run in this pass (working tree incl. uncommitted send/avatar fixes)
@@ -228,7 +231,7 @@ set) and the "measured × 1.1" budget idea is rejected at this number.
 Proposed budget ≤200 MB Private after scrolling — currently FAILING;
 a memory slice (decoded-image/GPU texture retention, TDLib caches)
 is needed before the ADR 0010 gate can pass. The budget itself
-remains an OWNER DECISION in `docs/MVP.md`.
+remains a decision in <!-- OWNER DECISION --> `docs/MVP.md`.
 
 ## 7. Notes on the "not done" items
 
@@ -244,7 +247,7 @@ remains an OWNER DECISION in `docs/MVP.md`.
   to constrain until a picker is built. Live error codes are still
   unknown; rollback (RX-3) covers rejections meanwhile.
 - Backup: all commits are local. `gitleaks git .` is clean (above).
-  **OWNER DECISION:** push to a private remote or at least
+  **<!-- OWNER DECISION --> decision:** push to a private remote or at least
   `git bundle create` off-disk; not done in this pass (no remote
   changes per repo rules).
 

@@ -1,5 +1,8 @@
 # AGENTS.md — library pass rules (vendor/tdlib-rs + docs/lib)
 
+> Owner decision (2026-12-14 +04:00): former gate markers are kept in HTML comments only; public development proceeds. The earlier no-publishing scope is superseded for future work; other invariants are unchanged. Live checks are not claimed as passed - PASS entries stay in the evidence journal.
+
+
 ## Ownership
 
 - WRITE: `vendor/tdlib-rs/**`, `docs/lib/**` only.
@@ -32,7 +35,7 @@
   git-dependency switch.
 - No `.env*`/session/db/files access. No live network/account use
   beyond the already-pinned build-time tdjson download cache.
-- OWNER DECISION items (tdjson 1.8.71 upgrade, static single-exe,
+- Pending items (tdjson <!-- OWNER DECISION --> 1.8.71 upgrade, static single-exe,
   public fork, dependency policy) are recorded, never decided here.
 
 ## Gates (verbatim rule, lesson 2026-12-12: piped gate is not a gate)
@@ -65,9 +68,9 @@ code the gate's code. Redirect to a log file if needed, then read
 ## Process
 
 - Tests first per slice; then library gates; then downstream gates;
-  then commit; then a PROGRESS entry with a Manual-pending line.
+  then commit; then a PROGRESS entry with a live-check line. <!-- Manual-pending -->
 - Commit subjects: `feat(lib)` / `fix(lib)` / `docs(lib)` / `test(lib)`.
 - >5 iterations on one problem → blocker in PROGRESS, move on.
   Breaking API → proposal. Code vs doc conflict → open question, no guess.
-- Statuses are exactly `Auto`, `Manual-pending`, `OWNER DECISION`.
+- Statuses in use: `Auto`. <!-- `Manual-pending` --><!-- `OWNER DECISION` -->
   Timestamps carry `+04:00`. No secrets, paths or ids in docs.

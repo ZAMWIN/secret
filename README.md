@@ -1,11 +1,17 @@
 # tg-rs
 
+> Owner decision (2026-12-14 +04:00): former gate markers are kept in HTML comments only; public development proceeds. Live checks are not claimed as passed - PASS entries stay in the evidence journal.
+
 Independent native Telegram client for Windows: Rust/Iced UI and app state,
 protocol in TDLib (C++) via the vendored `tdlib-rs`. Not a fork of Telegram
 Desktop; the interface converges toward its familiar behavior. Keyboard-first.
 
 ## Status
 
+- **Public development:** the repository is open for public development as of
+  2026-12-14 (owner decision). Release gates and their evidence live in
+  [MVP.md](docs/MVP.md) and [PROGRESS.md](docs/PROGRESS.md); live results are
+  recorded there and are not claimed in this README.
 - **TDLib is the default backend** (ADR 0009/0010). grammers is a **frozen
   escape hatch** (`TG_BACKEND=grammers`, no new features) that retires only
   after the ADR 0010 live-smoke gate passes.
@@ -21,12 +27,19 @@ Desktop; the interface converges toward its familiar behavior. Keyboard-first.
 - "Fully memory-safe" is not claimed: generated `tdlib-rs` code contains
   unwraps, contained by `td_core::call` (panics become typed errors).
 
-See [FEATURES.md](docs/FEATURES.md) for Auto / Manual-pending verification,
-[MVP.md](docs/MVP.md) for release gates, [ROADMAP.md](docs/ROADMAP.md) for
-phases and the v0.1 finish list, [ARCHITECTURE.md](docs/ARCHITECTURE.md),
-and [DESIGN.md](docs/DESIGN.md) for visual-parity references and gaps
-(owner-directed design rework 2026-12-12; port Tracks 0–4 + light
-theme + tray implemented 2026-12-13, live checks Manual-pending).
+## Documentation
+
+Start with the [documentation map](docs/INDEX.md). Key documents:
+
+| Area | Documents |
+| --- | --- |
+| Product and release | [MVP.md](docs/MVP.md), [ROADMAP.md](docs/ROADMAP.md), [BACKLOG.md](docs/BACKLOG.md), [FEATURES.md](docs/FEATURES.md) |
+| Architecture and decisions | [ARCHITECTURE.md](docs/ARCHITECTURE.md), [ADR index](docs/adr/README.md), [decision ledger](docs/decisions/DECISIONS.md) |
+| Evidence and verification | [PROGRESS.md](docs/PROGRESS.md), [STATUS.md](docs/STATUS.md), [MANUAL_TESTS.md](docs/MANUAL_TESTS.md), [AUDIT.md](docs/AUDIT.md), [verification](docs/verification.md) |
+| Design and provenance | [DESIGN.md](docs/DESIGN.md), [PORTING.md](PORTING.md), [porting details](docs/PORTING-details.md), [icon notice](assets/icons/NOTICE.md) |
+| Memory and storage | [MEMORY.md](docs/MEMORY.md), [STORAGE.md](docs/STORAGE.md) |
+| tdlib-rs vendor | [vendor README](vendor/README.md), [current state](docs/TDLIB_RS_VENDOR.md), [cookbook](docs/tdlib-cookbook.md), [library pass](docs/lib/README.md) |
+| Reports | [FINAL_REPORT.md](docs/FINAL_REPORT.md), [HANDOFF.md](docs/HANDOFF.md) |
 
 ## Setup
 
@@ -84,7 +97,7 @@ Traffic per route:
 - SOCKS bridge (legacy): `tdjson -> SOCKS5:1081 -> obfuscated2 -> 127.0.0.1:1443 -> tg-ws-proxy -> WSS -> Telegram DC`
   (the frozen grammers path uses the same bridge).
 
-Live discrimination of the three routes is Manual-pending (owner smoke).
+Live discrimination of the three routes is outstanding (owner smoke). <!-- Manual-pending -->
 
 ## Build
 
@@ -117,7 +130,7 @@ machine). The numeric memory budget is **≤200 MB Private Working Set**
 - `.env` and session files are gitignored; `envsitter-guard` blocks agent access.
 - A pre-commit hook runs `gitleaks protect --staged` and rejects secrets.
 - The TDLib database at rest is **plaintext** (`database_encryption_key = ""`):
-  an accepted owner decision for this personal client. Protection is the
+  an accepted decision for this personal client. <!-- OWNER DECISION --> Protection is the
   Windows user account on `%APPDATA%\tg-rs\tdlib`.
 - Files open in the system player only through an extension allowlist
   (`links::is_openable_media_path`); executables/scripts are denied outright.

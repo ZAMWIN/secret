@@ -1,5 +1,8 @@
 # DESIGN — decisions, provenance, deferred items
 
+> Owner decision (2026-12-14 +04:00): former gate markers are kept in HTML comments only; public development proceeds. Live checks are not claimed as passed - PASS entries stay in the evidence journal.
+
+
 Session `lib-session-1`, 2026-12-13 +04:00. Base content: vitlav/tdlib-rs
 (private, MIT/Apache-2.0 — same dual licence as upstream tdlib-rs).
 Attribution is recorded here and in `vendor/README.md`; a client-side
@@ -75,7 +78,7 @@ patterns in many places, and `crates/` is read-only here. So:
 
 ## Static single-exe
 
-OWNER DECISION (PACK-1), not decided here. The ported static wiring
+<!-- OWNER DECISION --> A decision on PACK-1 is pending. The ported static wiring
 (external OpenSSL/zlib modes, C++ stdlib detection, `libzs`/`Mswsock`)
 is the prerequisite; actually building/serving static tdjson 1.8.61
 artifacts is the later owner slice in L5 proposals.

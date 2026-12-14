@@ -1,10 +1,13 @@
 # Release gates
 
+> Owner decision (2026-12-14 +04:00): former gate markers are kept in HTML comments only; public development proceeds. Live checks are not claimed as passed - PASS entries stay in the evidence journal.
+
+
 This file is the single source of truth for what counts as ready. It defines
 named releases and the gates each release must pass. Scope and slice history
 live in [ROADMAP.md](ROADMAP.md); ideas live in [IDEAS.md](IDEAS.md); evidence
 and live results are recorded in [PROGRESS.md](PROGRESS.md). A live check is
-never considered done until a `Manual-pending` line in `PROGRESS.md` says what
+never considered done until a <!-- `Manual-pending` --> line in `PROGRESS.md` says what
 the owner still has to verify.
 
 ## Releases
@@ -37,7 +40,7 @@ here.
   bounded history, image decoding and media storage, no secrets in logs.
   TDLib is the default backend; grammers is the frozen escape hatch
   (ADR 0010).
-- Landed in code since (2026-12-12/13, live checks Manual-pending):
+- Landed in code since (2026-12-12/13, live checks) <!-- Manual-pending -->:
   QR sign-in with logout back-path, test-DC opt-in + guard, pinned
   message bar, folders manager CRUD, proxy manager page, light
   day-blue theme, tray + balloons + start-minimized (ADR 0012),
@@ -125,7 +128,7 @@ never mark a release ready. Mutating checks are run by the owner only.
   product budget, and the BACKLOG “measured +20%” rubber-stamp stays
   rejected. A feature that exceeds the limit is made lazy or optional
   instead of being dropped without a decision. The after-scroll sample
-  itself is still Manual-pending (owner).
+  itself is still outstanding (owner). <!-- Manual-pending -->
 - No reproducible crash, unbounded retry loop or high-severity data-loss issue.
 
 ### 4. Handoff
@@ -140,7 +143,7 @@ never mark a release ready. Mutating checks are run by the owner only.
 
 1. FINISH-1 items 0–10 in [ROADMAP.md](ROADMAP.md) complete **in code**
    (incl. ADR 0012 phase 2 tray/balloons, 2026-12-13; per-item status
-   lives there and in PROGRESS). Live verification is Manual-pending.
+   lives there and in PROGRESS). Live verification is recorded in the evidence journal. <!-- Manual-pending -->
 2. ADR 0010 live-smoke gate (7 numeric criteria in PROGRESS.md), owner-run,
    mutating checks only in Saved Messages («Избранное»).
 3. PACK-1 release zip verified from a clean directory (exe + DLLs,
@@ -157,6 +160,6 @@ never mark a release ready. Mutating checks are run by the owner only.
 Settled by the owner 2026-12-12 (delegated for agent recommendation):
 license = GPL-3.0-or-later; memory budget = ≤200 MB Private Working Set
 after-scroll (see §3); release split kept as written (v0.1 daily driver,
-v0.2 media, v0.3 and later — see DECISIONS.md). No OWNER DECISION from
+v0.2 media, v0.3 and later — see DECISIONS.md). No decision from <!-- OWNER DECISION -->
 the docs-polish-2 list remains open; new ones are recorded in
 DECISIONS.md when they arise.
