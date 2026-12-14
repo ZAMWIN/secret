@@ -145,6 +145,15 @@ night captures in `reference/`:
    calls / i18n / plugins (Phase C majors; calls additionally need
    a VoIP native library tdjson does not ship).
 
+## Desktop and message handling (2026-12-14)
+
+- `70fe054` — outgoing rows wait for acknowledgement, late acknowledgements
+  preserve server order, retries retain upload and sticker routes. Rail,
+  sidebar, composer, bubbles and confirmation layout updated.
+- TDLib message summaries — all 93 client constructors in the pinned build
+  have explicit mappings for history, dialogs, search and reply excerpts.
+  Captionless attachments retain a label. Manual-pending (T21).
+
 ## Phase B — broader media
 
 - Animated sticker playback (.tgs decoder) and in-app playback surfaces

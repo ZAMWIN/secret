@@ -1770,84 +1770,214 @@ fn accent_color(accent_color_id: i32) -> u32 {
 
 /// Short sidebar preview for one message content.
 fn preview_of(content: &MessageContent) -> Preview {
-    match content {
-        MessageContent::MessageText(text) if !text.text.text.is_empty() => {
-            Preview::Text(text.text.text.clone())
-        }
-        MessageContent::MessagePhoto(photo) => Preview::Media {
-            kind: MediaKind::Photo,
-            caption: photo.caption.text.clone(),
-        },
-        MessageContent::MessageSticker(_) => Preview::Media {
-            kind: MediaKind::Sticker,
-            caption: String::new(),
-        },
-        MessageContent::MessageDocument(document) => Preview::Media {
-            kind: MediaKind::File,
-            caption: document_caption(&document.caption.text, &document.document.file_name),
-        },
-        MessageContent::MessageVideo(video) => Preview::Media {
-            kind: MediaKind::Video,
-            caption: video.caption.text.clone(),
-        },
-        MessageContent::MessageAnimation(animation) => Preview::Media {
-            kind: MediaKind::Gif,
-            caption: animation.caption.text.clone(),
-        },
-        MessageContent::MessageVoiceNote(note) => Preview::Media {
-            kind: MediaKind::Voice,
-            caption: note.caption.text.clone(),
-        },
-        MessageContent::MessageVideoNote(note) => Preview::Media {
+    match attachment(content) {
+        Some((_, MediaKind::VideoNote, _, duration)) => Preview::Media {
             kind: MediaKind::VideoNote,
-            caption: crate::model::format_duration(i64::from(note.video_note.duration)),
+            caption: crate::model::format_duration(duration),
         },
-        MessageContent::MessageAudio(audio) => Preview::Media {
-            kind: MediaKind::Audio,
-            caption: if audio.caption.text.is_empty() {
-                track_label(&audio.audio)
-            } else {
-                audio.caption.text.clone()
-            },
-        },
-        _ => Preview::Empty,
+        Some((caption, kind, _, _)) => Preview::Media { kind, caption },
+        None => Preview::Text(content_text(content)),
     }
 }
 
-/// Visible text of one message content.
+fn labelled(label: &str, detail: &str) -> String {
+    if detail.trim().is_empty() {
+        label.to_owned()
+    } else {
+        format!("{label}: {}", detail.trim())
+    }
+}
+
+fn call_label(kind: &str, duration: i32) -> String {
+    if duration > 0 {
+        format!(
+            "{kind} · {}",
+            crate::model::format_duration(i64::from(duration))
+        )
+    } else {
+        kind.to_owned()
+    }
+}
+
+/// Compact text for search, reply quotes and dialog rows. Keep this match
+/// exhaustive so that a schema bump cannot introduce silent empty messages.
 fn content_text(content: &MessageContent) -> String {
+    use tdlib_rs::enums::{CallDiscardReason, MessageContent::*};
     match content {
-        MessageContent::MessageText(text) => text.text.text.clone(),
-        MessageContent::MessagePhoto(photo) => photo.caption.text.clone(),
-        MessageContent::MessageDocument(document) => document.caption.text.clone(),
-        MessageContent::MessageVideo(video) => video.caption.text.clone(),
-        MessageContent::MessageAnimation(animation) => animation.caption.text.clone(),
-        MessageContent::MessageVoiceNote(note) => note.caption.text.clone(),
-        MessageContent::MessageVideoNote(_) => "[Video note]".into(),
-        MessageContent::MessageLocation(_) => "[Location]".into(),
-        MessageContent::MessageVenue(_) => "[Venue]".into(),
-        MessageContent::MessageContact(_) => "[Contact]".into(),
-        MessageContent::MessageCall(_) | MessageContent::MessageGroupCall(_) => "[Call]".into(),
-        MessageContent::MessagePoll(poll) => poll.poll.question.text.clone(),
-        MessageContent::MessageDice(_) => "[Dice]".into(),
-        MessageContent::MessageGame(_) => "[Game]".into(),
-        MessageContent::MessageStory(_) => "[Story]".into(),
-        MessageContent::MessageAnimatedEmoji(animated) => animated.emoji.clone(),
-        MessageContent::MessageInvoice(_) => "[Invoice]".into(),
-        MessageContent::MessageVideoChatScheduled(_) => "[Video chat scheduled]".into(),
-        MessageContent::MessageVideoChatStarted(_) => "[Video chat started]".into(),
-        MessageContent::MessageVideoChatEnded(_) => "[Video chat ended]".into(),
-        MessageContent::MessagePinMessage(_) => "[Pinned message]".into(),
-        MessageContent::MessageChatChangeTitle(change) => format!("\"{}\"", change.title),
-        MessageContent::MessageBasicGroupChatCreate(group) => format!("\"{}\"", group.title),
-        MessageContent::MessageSupergroupChatCreate(group) => format!("\"{}\"", group.title),
-        MessageContent::MessageChatAddMembers(_) => "[Members added]".into(),
-        MessageContent::MessageChatDeleteMember(_) => "[Member left]".into(),
-        MessageContent::MessageChatUpgradeTo(_) | MessageContent::MessageChatUpgradeFrom(_) => {
-            "[Chat upgraded]".into()
+        MessageText(m) => [
+            Some(m.text.text.as_str()),
+            m.link_preview.as_ref().map(|p| p.url.as_str()),
+        ]
+        .into_iter()
+        .flatten()
+        .find(|s| !s.trim().is_empty())
+        .unwrap_or("Empty message")
+        .to_owned(),
+        MessagePhoto(_) | MessageDocument(_) | MessageVideo(_) | MessageAnimation(_)
+        | MessageVoiceNote(_) | MessageVideoNote(_) | MessageSticker(_) | MessageAudio(_) => {
+            match attachment(content) {
+                Some((caption, kind, _, _)) if caption.trim().is_empty() => kind.label().into(),
+                Some((caption, _, _, _)) => caption,
+                None => "Attachment".into(),
+            }
         }
-        MessageContent::MessageCustomServiceAction(action) => action.text.clone(),
-        _ => String::new(),
+        MessagePaidMedia(m) => labelled("Paid media", &m.caption.text),
+        MessageExpiredPhoto => "Photo expired".into(),
+        MessageExpiredVideo => "Video expired".into(),
+        MessageExpiredVideoNote => "Video message expired".into(),
+        MessageExpiredVoiceNote => "Voice message expired".into(),
+        MessageLocation(m) if m.expires_in > 0 => "Live location".into(),
+        MessageLocation(m) if m.live_period > 0 => "Live location ended".into(),
+        MessageLocation(_) => "Location".into(),
+        MessageVenue(m) => labelled("Location", &m.venue.title),
+        MessageContact(m) => labelled(
+            "Contact",
+            &format!("{} {}", m.contact.first_name, m.contact.last_name),
+        ),
+        MessageCall(m) => {
+            let kind = if m.is_video {
+                "video call"
+            } else {
+                "voice call"
+            };
+            match m.discard_reason {
+                CallDiscardReason::Missed => format!("Missed {kind}"),
+                CallDiscardReason::Declined => format!("Declined {kind}"),
+                CallDiscardReason::Disconnected => format!("Disconnected {kind}"),
+                CallDiscardReason::UpgradeToGroupCall(_) => "Switched to group call".into(),
+                CallDiscardReason::Empty | CallDiscardReason::HungUp => call_label(
+                    if m.is_video {
+                        "Video call"
+                    } else {
+                        "Voice call"
+                    },
+                    m.duration,
+                ),
+            }
+        }
+        MessageGroupCall(m) if m.is_active => "Group call in progress".into(),
+        MessageGroupCall(m) if m.was_missed => "Missed group call".into(),
+        MessageGroupCall(m) => call_label("Group call", m.duration),
+        MessagePoll(m) => labelled(
+            if matches!(m.poll.r#type, tdlib_rs::enums::PollType::Quiz(_)) {
+                "Quiz"
+            } else {
+                "Poll"
+            },
+            &m.poll.question.text,
+        ),
+        MessageChecklist(m) => labelled("Checklist", &m.list.title.text),
+        MessageDice(m) if m.value > 0 => format!("{} {}", m.emoji, m.value),
+        MessageDice(m) if m.emoji.trim().is_empty() => "Dice".into(),
+        MessageDice(m) => m.emoji.clone(),
+        MessageStakeDice(m) => format!("Dice · {}", m.value),
+        MessageGame(m) => labelled("Game", &m.game.title),
+        MessageStory(m) if m.via_mention => "Story mention".into(),
+        MessageStory(_) => "Story".into(),
+        MessageAnimatedEmoji(m) if m.emoji.trim().is_empty() => "Emoji".into(),
+        MessageAnimatedEmoji(m) => m.emoji.clone(),
+        MessageInvoice(m) => labelled(
+            if m.is_test { "Test invoice" } else { "Invoice" },
+            &m.product_info.title,
+        ),
+        MessageVideoChatScheduled(_) => "Video chat scheduled".into(),
+        MessageVideoChatStarted(_) => "Video chat started".into(),
+        MessageVideoChatEnded(m) => call_label("Video chat ended", m.duration),
+        MessageInviteVideoChatParticipants(_) => "Participants invited to video chat".into(),
+        MessagePinMessage(_) => "Message pinned".into(),
+        MessageChatChangeTitle(m) => labelled("Chat renamed", &m.title),
+        MessageBasicGroupChatCreate(m) => labelled("Group created", &m.title),
+        MessageSupergroupChatCreate(m) => labelled("Chat created", &m.title),
+        MessageChatChangePhoto(_) => "Chat photo changed".into(),
+        MessageChatDeletePhoto => "Chat photo removed".into(),
+        MessageChatOwnerLeft(_) => "Owner left the chat".into(),
+        MessageChatOwnerChanged(_) => "Chat owner changed".into(),
+        MessageChatAddMembers(m) => format!("Members added: {}", m.member_user_ids.len()),
+        MessageChatJoinByLink => "Joined via invite link".into(),
+        MessageChatJoinByRequest => "Join request approved".into(),
+        MessageChatDeleteMember(_) => "Member left or was removed".into(),
+        MessageChatUpgradeTo(_) | MessageChatUpgradeFrom(_) => "Group upgraded".into(),
+        MessageScreenshotTaken => "Screenshot taken".into(),
+        MessageChatSetBackground(_) => "Chat wallpaper changed".into(),
+        MessageChatSetTheme(m) if m.theme.is_none() => "Chat theme reset".into(),
+        MessageChatSetTheme(_) => "Chat theme changed".into(),
+        MessageChatSetMessageAutoDeleteTime(m) if m.message_auto_delete_time == 0 => {
+            "Auto-delete disabled".into()
+        }
+        MessageChatSetMessageAutoDeleteTime(m) => {
+            format!("Auto-delete after {} seconds", m.message_auto_delete_time)
+        }
+        MessageChatBoost(m) => format!("Chat boosted ×{}", m.boost_count),
+        MessageForumTopicCreated(m) => labelled("Topic created", &m.name),
+        MessageForumTopicEdited(m) => labelled("Topic edited", &m.name),
+        MessageForumTopicIsClosedToggled(m) => if m.is_closed {
+            "Topic closed"
+        } else {
+            "Topic reopened"
+        }
+        .into(),
+        MessageForumTopicIsHiddenToggled(m) => if m.is_hidden {
+            "Topic hidden"
+        } else {
+            "Topic visible"
+        }
+        .into(),
+        MessageSuggestProfilePhoto(_) => "Profile photo suggested".into(),
+        MessageSuggestBirthdate(_) => "Birthday suggested".into(),
+        MessageCustomServiceAction(m) if !m.text.trim().is_empty() => m.text.clone(),
+        MessageCustomServiceAction(_) => "Service message".into(),
+        MessageGameScore(m) => format!("Game score: {}", m.score),
+        MessagePaymentSuccessful(m) => labelled("Payment successful", &m.invoice_name),
+        MessagePaymentSuccessfulBot(_) => "Payment received".into(),
+        MessagePaymentRefunded(_) => "Payment refunded".into(),
+        MessageGiftedPremium(m) => labelled("Telegram Premium gift", &m.text.text),
+        MessagePremiumGiftCode(m) => labelled("Premium gift code", &m.text.text),
+        MessageGiveawayCreated(_) => "Giveaway created".into(),
+        MessageGiveaway(m) => format!("Giveaway · {} winners", m.winner_count),
+        MessageGiveawayCompleted(m) => format!("Giveaway ended · {} winners", m.winner_count),
+        MessageGiveawayWinners(m) => format!("Giveaway winners: {}", m.winner_count),
+        MessageGiftedStars(m) => format!("Gift of {} Stars", m.star_count),
+        MessageGiftedTon(_) => "Toncoin gift".into(),
+        MessageGiveawayPrizeStars(m) => format!("Giveaway prize · {} Stars", m.star_count),
+        MessageGift(m) => labelled("Gift", &m.text.text),
+        MessageUpgradedGift(m) => labelled("Collectible gift", &m.gift.title),
+        MessageRefundedUpgradedGift(_) => "Collectible gift refunded".into(),
+        MessageUpgradedGiftPurchaseOffer(m) => labelled("Gift offer", &m.gift.title),
+        MessageUpgradedGiftPurchaseOfferRejected(m) => labelled(
+            if m.was_expired {
+                "Gift offer expired"
+            } else {
+                "Gift offer declined"
+            },
+            &m.gift.title,
+        ),
+        MessagePaidMessagesRefunded(m) => format!("Refunded {} Stars", m.star_count),
+        MessagePaidMessagePriceChanged(m) => {
+            format!("Message price: {} Stars", m.paid_message_star_count)
+        }
+        MessageDirectMessagePriceChanged(m) if !m.is_enabled => "Direct messages disabled".into(),
+        MessageDirectMessagePriceChanged(m) => {
+            format!("Direct message price: {} Stars", m.paid_message_star_count)
+        }
+        MessageChecklistTasksDone(m) => format!(
+            "Tasks completed: {} · reopened: {}",
+            m.marked_as_done_task_ids.len(),
+            m.marked_as_not_done_task_ids.len()
+        ),
+        MessageChecklistTasksAdded(m) => format!("Tasks added: {}", m.tasks.len()),
+        MessageSuggestedPostApprovalFailed(_) => "Post approval failed".into(),
+        MessageSuggestedPostApproved(_) => "Suggested post approved".into(),
+        MessageSuggestedPostDeclined(m) => labelled("Suggested post declined", &m.comment),
+        MessageSuggestedPostPaid(_) => "Suggested post paid".into(),
+        MessageSuggestedPostRefunded(_) => "Suggested post refunded".into(),
+        MessageContactRegistered => "Contact joined Telegram".into(),
+        MessageUsersShared(m) => format!("Users shared: {}", m.users.len()),
+        MessageChatShared(_) => "Chat shared".into(),
+        MessageBotWriteAccessAllowed(_) => "Bot allowed to send messages".into(),
+        MessageWebAppDataSent(_) => "Mini App data sent".into(),
+        MessagePassportDataSent(_) => "Passport data sent".into(),
+        MessageProximityAlertTriggered(m) => format!("Proximity alert · {} m", m.distance),
+        MessageUnsupported => "Unsupported message".into(),
     }
 }
 
@@ -1860,6 +1990,7 @@ const fn formatted(content: &MessageContent) -> Option<&tdlib_rs::types::Formatt
         MessageContent::MessageVideo(video) => Some(&video.caption),
         MessageContent::MessageAnimation(animation) => Some(&animation.caption),
         MessageContent::MessageVoiceNote(note) => Some(&note.caption),
+        MessageContent::MessageAudio(audio) => Some(&audio.caption),
         _ => None,
     }
 }
@@ -2079,46 +2210,55 @@ fn track_label(audio: &tdlib_rs::types::Audio) -> String {
 fn message_media_full(
     content: &MessageContent,
 ) -> (String, Option<MediaKind>, Option<(u32, u32)>, i64) {
-    match content {
+    match attachment(content) {
+        Some((caption, kind, size, duration)) => (caption, Some(kind), size, duration),
+        None => (content_text(content), None, None, 0),
+    }
+}
+
+type Attachment = (String, MediaKind, Option<(u32, u32)>, i64);
+
+fn attachment(content: &MessageContent) -> Option<Attachment> {
+    Some(match content {
         MessageContent::MessagePhoto(photo) => (
             photo.caption.text.clone(),
-            Some(MediaKind::Photo),
+            MediaKind::Photo,
             largest_photo(&photo.photo).and_then(|size| dimensions_of(size.width, size.height)),
             0,
         ),
         MessageContent::MessageSticker(sticker) => (
             String::new(),
-            Some(MediaKind::Sticker),
+            MediaKind::Sticker,
             dimensions_of(sticker.sticker.width, sticker.sticker.height),
             0,
         ),
         MessageContent::MessageDocument(document) => (
             document_caption(&document.caption.text, &document.document.file_name),
-            Some(MediaKind::File),
+            MediaKind::File,
             None,
             0,
         ),
         MessageContent::MessageVideo(video) => (
             video.caption.text.clone(),
-            Some(MediaKind::Video),
+            MediaKind::Video,
             dimensions_of(video.video.width, video.video.height),
             i64::from(video.video.duration),
         ),
         MessageContent::MessageAnimation(animation) => (
             animation.caption.text.clone(),
-            Some(MediaKind::Gif),
+            MediaKind::Gif,
             dimensions_of(animation.animation.width, animation.animation.height),
             i64::from(animation.animation.duration),
         ),
         MessageContent::MessageVoiceNote(note) => (
             note.caption.text.clone(),
-            Some(MediaKind::Voice),
+            MediaKind::Voice,
             None,
             i64::from(note.voice_note.duration),
         ),
         MessageContent::MessageVideoNote(note) => (
             String::new(),
-            Some(MediaKind::VideoNote),
+            MediaKind::VideoNote,
             dimensions_of(note.video_note.length, note.video_note.length),
             i64::from(note.video_note.duration),
         ),
@@ -2128,12 +2268,12 @@ fn message_media_full(
             } else {
                 audio.caption.text.clone()
             },
-            Some(MediaKind::Audio),
+            MediaKind::Audio,
             None,
             i64::from(audio.audio.duration),
         ),
-        other => (content_text(other), None, None, 0),
-    }
+        _ => return None,
+    })
 }
 
 fn dimensions_of(width: i32, height: i32) -> Option<(u32, u32)> {
@@ -2926,6 +3066,83 @@ mod tests {
         )
         .expect("wire message parses");
         assert_eq!(super::map_message(&raw).author_signature, "Alice (admin)");
+    }
+
+    #[test]
+    fn content_previews_cover_non_media_and_service_messages() {
+        use tdlib_rs::{enums::MessageContent as C, types as t};
+        let cases = [
+            (C::MessageExpiredPhoto, "Photo expired"),
+            (C::MessageScreenshotTaken, "Screenshot taken"),
+            (C::MessageUnsupported, "Unsupported message"),
+            (
+                C::MessageForumTopicIsClosedToggled(t::MessageForumTopicIsClosedToggled {
+                    is_closed: false,
+                }),
+                "Topic reopened",
+            ),
+            (
+                C::MessageCall(t::MessageCall {
+                    is_video: true,
+                    discard_reason: tdlib_rs::enums::CallDiscardReason::Missed,
+                    duration: 0,
+                }),
+                "Missed video call",
+            ),
+            (
+                C::MessageContact(t::MessageContact {
+                    contact: t::Contact {
+                        first_name: "Ada".into(),
+                        last_name: "Lovelace".into(),
+                        phone_number: "+123".into(),
+                        vcard: "private".into(),
+                        user_id: 9,
+                    },
+                }),
+                "Contact: Ada Lovelace",
+            ),
+        ];
+        for (content, expected) in cases {
+            assert_eq!(content_text(&content), expected);
+            assert_eq!(preview_of(&content).label(), expected);
+            assert_eq!(super::message_media_full(&content).0, expected);
+        }
+    }
+
+    #[test]
+    fn content_previews_keep_the_text_when_tdlib_omits_a_link_preview() {
+        let content = tdlib_rs::enums::MessageContent::MessageText(tdlib_rs::types::MessageText {
+            text: tdlib_rs::types::FormattedText {
+                text: "More https://example.org".into(),
+                entities: vec![],
+            },
+            link_preview: None,
+            link_preview_options: None,
+        });
+        assert_eq!(preview_of(&content).label(), "More https://example.org");
+        assert_eq!(
+            super::message_media_full(&content).0,
+            "More https://example.org"
+        );
+    }
+
+    #[test]
+    fn content_previews_keep_paid_captions_and_hide_mini_app_fields() {
+        use tdlib_rs::{enums::MessageContent as C, types as t};
+        let paid = C::MessagePaidMedia(t::MessagePaidMedia {
+            star_count: 8,
+            media: vec![],
+            caption: t::FormattedText {
+                text: "Concert".into(),
+                entities: vec![],
+            },
+            show_caption_above_media: false,
+        });
+        assert_eq!(preview_of(&paid).label(), "Paid media: Concert");
+        let data = C::MessageWebAppDataSent(t::MessageWebAppDataSent {
+            button_text: "Choose".into(),
+        });
+        assert_eq!(content_text(&data), "Mini App data sent");
     }
 
     #[test]

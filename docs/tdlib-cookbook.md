@@ -81,6 +81,12 @@ call.
 | `search_chat_messages` | In-chat message search. |
 | `get_message` | Single message fetch (forward source, live edit re-read, media planning). |
 
+`content_text` exhaustively matches the generated client `MessageContent`.
+The pinned schema also declares two bot-only received-data variants (Web App
+and Passport). Both are absent from the generated client. `attachment` keeps
+captions and file metadata consistent across views. A missing `link_preview`
+leaves the original message text available.
+
 ## Message actions (`tg-app/src/td_real.rs`)
 
 | Call | Purpose |
