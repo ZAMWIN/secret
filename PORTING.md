@@ -16,9 +16,13 @@ texts are unchanged by this decision.
 
 tg-rs is an independent client, not a fork: Rust owns UI/app/state, the
 protocol is TDLib (C++, `reference/td`, read-only) reached through the
-vendored `tdlib-rs` 1.4.0 + tdjson 1.8.61. The vendor row below plus
+vendored `tdlib-rs` 1.4.0 (version `1.4.0+td1.8.61.tg.1`) + tdjson
+1.8.61. The vendor row below plus
 [vendor/README.md](vendor/README.md) record provenance and the checksum
-pin; the `gift.background` patch exists because tdjson 1.8.61 omits the
+pin; current library state is single-sourced in
+[docs/TDLIB_RS_VENDOR.md](docs/TDLIB_RS_VENDOR.md). The
+`gift.background` fix is now a "may be null" doc-fix (Option field),
+not a removed field; tdjson 1.8.61 omits the
 field while the generator emits struct-typed fields verbatim (schema
 drift — a newer tdjson sending the field is fine, serde ignores it).
 

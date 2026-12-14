@@ -11,6 +11,12 @@
 | `crates/tg-ui` | Iced shell: theme tokens (dark/day), controls, rail, sidebar, chat feed, composer, subscription bridge, tray. Tinted original icons load from `assets/icons-td/` (generated, see port plan in DESIGN.md). |
 | root `tg-rs` | Thin binary wrapper around `tg_ui::shell::run()`; Slint legacy removed at S12. |
 
+The vendored tdlib-rs is loaded via `[patch.crates-io]`; its current
+state (pin, version metadata, patches, regen pin) is single-sourced in
+[TDLIB_RS_VENDOR.md](TDLIB_RS_VENDOR.md) (patch list:
+[../vendor/README.md](../vendor/README.md); older TDLIB_RS_REVIEW is
+historical). It is a separate workspace root, not a workspace member.
+
 ## Desktop data flow
 
 `crates/td-core` owns the protocol connection and sign-in (ADR 0009);

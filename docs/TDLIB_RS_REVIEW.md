@@ -1,3 +1,16 @@
+# TDLIB_RS_REVIEW — historical audit (superseded)
+
+**Historical/superseded (2026-12-14).** This is the TDRS-1 audit record
+and the addendum below; kept as audit history, not as the current
+description of the vendored crate. The addendum's "Unverified" and
+"OWNER DECISION" lines reflect the state at the time they were
+written. Current single source for the vendor's state:
+[TDLIB_RS_VENDOR.md](TDLIB_RS_VENDOR.md); provenance/design:
+[lib/DESIGN.md](lib/DESIGN.md); patch list:
+[../vendor/README.md](../vendor/README.md); per-slice gate evidence:
+[lib/PROGRESS.md](lib/PROGRESS.md). Do not add new current-state
+claims here — append to those documents instead.
+
 # TDLIB_RS_REVIEW — vendored tdlib-rs 1.4.0 / tdjson 1.8.61
 
 Task TDRS-1. Scope: read-only review of the vendored `tdlib-rs` and its use

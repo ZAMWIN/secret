@@ -7,6 +7,16 @@
   never `-A`. One commit per slice, local only, no force-push.
 - Own journal: `docs/lib/PROGRESS.md` (append-only). Client
   `docs/PROGRESS.md` is not touched; client follow-ups are proposals.
+- Standing exception (owner 2026-12-14): the library agent MAY
+  append **one entry** to the main `docs/PROGRESS.md` (a separate
+  improvement record) and edit `docs/TDLIB_RS_VENDOR.md`
+  (single source for the vendor's current state). For the
+  2026-12-14 single-source promotion only, cross-links/banners in
+  `docs/TDLIB_RS_REVIEW.md` (historical), `docs/tdlib-cookbook.md`,
+  `PORTING.md`, `NOTICE`, `docs/ARCHITECTURE.md` are in scope too.
+  All other client files — notably `crates/` and root manifests —
+  stay read-only; a future session must not read the old blanket
+  ban as forbidding these specific paths, nor expand it beyond them.
 - Never commit `reference/`, `dist/`, tdjson cache, `.obsidian/`.
 
 ## Hard invariants

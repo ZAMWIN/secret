@@ -33,7 +33,11 @@ Vendored dependency: tdlib-rs
 - Upstream: https://github.com/FedericoBruzzone/tdlib-rs
   (homepage and repository as recorded in vendor/tdlib-rs/Cargo.toml).
 - License as declared in the vendored Cargo.toml: MIT OR Apache-2.0.
-  No separate license text file is present in the vendored copy.
+  License texts are present at vendor/tdlib-rs/LICENSE-MIT and
+  LICENSE-APACHE. Current version is `1.4.0+td1.8.61.tg.1`.
+- Current state (single source): docs/TDLIB_RS_VENDOR.md; patch list:
+  vendor/README.md; provenance: docs/lib/DESIGN.md; older
+  docs/TDLIB_RS_REVIEW.md is historical/superseded.
 - Native library: the package's build downloads the pinned tdjson
   1.8.61 archive from the tdlib-rs GitHub release, exactly as the
   crates.io package does (see vendor/README.md). tdjson itself is

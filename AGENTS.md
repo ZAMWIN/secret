@@ -77,6 +77,14 @@ tg-rs is a keyboard-first native Telegram client for Windows. Read
    first — its `target/` is tens of GiB; scan disk sizes when free
    space on the build drive drops). Run `gitleaks protect --staged`
    after staging and `gitleaks git .` at delivery. Keep commits local.
+   **Library doc boundary (standing, owner 2026-12-14):** the library
+   agent may append one entry to this `docs/PROGRESS.md` and edit
+   `docs/TDLIB_RS_VENDOR.md` (current vendor state, single source);
+   `crates/` remains read-only for that agent. For the 2026-12-14
+   single-source promotion only, cross-links/banners in
+   `docs/TDLIB_RS_REVIEW.md`, `docs/tdlib-cookbook.md`, `PORTING.md`,
+   `NOTICE` and `docs/ARCHITECTURE.md` are also in scope; this is not
+   a general licence to edit other client docs.
    **Capture exit codes without a pipe** (PowerShell pipelines mask
    failures — the clippy test-lints lesson): redirect to a file or read
    `$LASTEXITCODE` before any `Select-Object`. When `just` is absent

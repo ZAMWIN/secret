@@ -1,5 +1,11 @@
 # TDLib cookbook — the calls this client actually uses
 
+**Vendor state:** current library configuration, version metadata and
+patches are in [TDLIB_RS_VENDOR.md](TDLIB_RS_VENDOR.md) (single source;
+older TDLIB_RS_REVIEW is historical). This cookbook is the table of
+calls; the exact client-used API surface is
+[lib/COMPATIBILITY.md](lib/COMPATIBILITY.md).
+
 Pinned stack: `tdlib-rs 1.4` (features `download-tdlib` in `td-core`),
 tdjson 1.8.61. The generated Rust types are the API reference: after a
 build they live in `target/debug/build/tdlib-rs-*/out/generated.rs`
