@@ -2133,7 +2133,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         )));
         stack![shell, backdrop, viewer].into()
     } else {
-        shell
+        message_menu::without_popup(shell)
     }
 }
 
@@ -4106,12 +4106,6 @@ pub fn subscription(app: &App) -> Subscription<Message> {
             _ => None,
         }),
         keyboard::listen().map(Message::KeyEvent),
-        iced::event::listen_with(|event, _, _| match event {
-            iced::Event::Mouse(iced::mouse::Event::CursorMoved { position }) => {
-                Some(Message::MenuPointer(position))
-            }
-            _ => None,
-        }),
         iced::window::close_requests().map(Message::CloseRequested),
         iced::window::resize_events().map(|(_, size)| Message::Resized(size)),
         time::every(Duration::from_secs(5)).map(|_| Message::Tick),

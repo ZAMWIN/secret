@@ -158,10 +158,10 @@ same per-file pattern. Candidate for revisit — not decided by agents.
 - **Theme:** the active theme is thread-local (`set_active_theme`);
   toggling bumps `feed_revision` so `lazy`-built feed rows rebuild with
   the new palette. Day `chat_bg` is a flat pixel — no wallpaper.
-- **Icons:** embedded PNGs load via `Handle::from_bytes`, never path
-  handles (ADR 0011-safe). tdesktop icon PNGs are opaque luminance
-  masks, so generated `assets/icons-td/` variants derive alpha from
-  luminance (source >90% opaque); provenance in PORTING.md/NOTICE.
+- **Icons:** [editable sources](../assets/app-icons/README.md) supply embedded
+  SVGs and the generated `assets/icons-td/` PNGs. Each PNG variant shares one
+  `Handle::from_bytes` ID across redraws. The generator preserves transparent
+  masks and uses luminance for opaque tdesktop sources (>90% opaque).
 - **Tray:** a dedicated message-only window thread owns the icon;
   clicks bridge via tokio mpsc into the shell (`TrayClicked`
   unminimizes). Install only in real mode outside tests;

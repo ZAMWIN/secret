@@ -7,7 +7,7 @@ license = "GPL-3.0-or-later"
 description = "Iced shell for the tg-rs Telegram client"
 
 [dependencies]
-iced = { version = "0.14", default-features = false, features = ["wgpu", "tiny-skia", "tokio", "svg", "image", "lazy", "web-colors", "crisp"] }
+iced = { version = "0.14", default-features = false, features = ["wgpu", "tiny-skia", "tokio", "svg", "image", "lazy", "web-colors", "crisp", "advanced"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
 tg-app = { path = "../tg-app" }
 layout-core = { path = "../layout-core" }

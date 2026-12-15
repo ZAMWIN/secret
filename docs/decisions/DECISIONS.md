@@ -62,6 +62,13 @@
 | Vendor strategy (2026-12-11) | tdlib-rs generated panics + unpinned download (TDRS-1 option B) | Full fork (C); own FFI binding (D) | **B-lite:** keep vendored 1.4.0 with local patches (gift.background removal, decode-error post-processing, observer hardening, SHA-256-pinned tdjson zip in a per-user cache, runtime version gate unless `TG_RS_ALLOW_TD_VERSION_MISMATCH=1`). Revisit D only on measured compile-cost evidence. |
 | Owner direction (2026-12-12, recorded) | Product sequencing after parity work | Plugins first; TUI first; customization first | **Parity with familiar tdesktop behavior first**, then customization/TUI. tg-rs is an independent client, not a fork. Plugins are deferred (skipped); a TUI frontend only after the `tg-app` seam is proven by the GUI; customization only after parity. Publication only after MVP gates. |
 
+## Context menu rendering
+
+The Iced stack keeps the feed mounted. A passive widget samples window
+coordinates on clicks before scroll translation. This uses Iced's `advanced`
+feature and avoids publishing every pointer move. Each embedded PNG variant
+keeps one lazy handle so the renderer can reuse its image cache.
+
 ## OWNER DECISIONs settled 2026-12-12 (owner delegated, agent-recommended)
 
 | Question | Decision | Rationale |

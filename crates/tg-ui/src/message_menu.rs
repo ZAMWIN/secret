@@ -2,11 +2,12 @@
 //! history/view/history_view_context_menu.cpp (FillContextMenu, AddTopMessageActions,
 //! AddMessageActions). Insets follow lib_ui/ui/widgets/widgets.style, menuWithIcons.
 
+use iced::advanced::{layout, renderer, widget::Tree, Clipboard, Layout, Shell, Widget};
 use iced::widget::{
     button, column, container, mouse_area, opaque, pin, row, scrollable, stack, text, Column, Row,
     Space,
 };
-use iced::{Center, Element, Fill, Point, Size};
+use iced::{mouse, Center, Element, Event, Fill, Length, Point, Rectangle, Renderer, Size, Theme};
 use tg_app::model::{MenuRights, Message, MessageDetail, SendState};
 use tg_app::UserAction;
 
@@ -21,6 +22,66 @@ const RADIUS: u32 = 8;
 const ROW: f32 = 36.;
 const EDGE: f32 = 8.;
 type Item = Element<'static, UiMessage>;
+
+pub(crate) fn without_popup(base: Element<'_, UiMessage>) -> Element<'_, UiMessage> {
+    // Keep the feed in the same stack slot when a popup replaces the listener.
+    stack![base, Element::new(MenuAnchor)].into()
+}
+
+fn menu_pointer(event: &mouse::Event, cursor: mouse::Cursor) -> Option<UiMessage> {
+    match event {
+        // Rows open on right press, the header button on left release.
+        mouse::Event::ButtonPressed(mouse::Button::Right)
+        | mouse::Event::ButtonReleased(mouse::Button::Left) => {
+            cursor.position().map(UiMessage::MenuPointer)
+        }
+        _ => None,
+    }
+}
+
+/// Stack dispatches top first. Record window coordinates before a scrollable
+/// translates the cursor and its child captures the click to open a menu.
+struct MenuAnchor;
+
+impl Widget<UiMessage, Theme, Renderer> for MenuAnchor {
+    fn size(&self) -> Size<Length> {
+        Size::new(Fill, Fill)
+    }
+
+    fn layout(&mut self, _: &mut Tree, _: &Renderer, limits: &layout::Limits) -> layout::Node {
+        layout::Node::new(limits.max())
+    }
+
+    fn update(
+        &mut self,
+        _: &mut Tree,
+        event: &Event,
+        _: Layout<'_>,
+        cursor: mouse::Cursor,
+        _: &Renderer,
+        _: &mut dyn Clipboard,
+        shell: &mut Shell<'_, UiMessage>,
+        _: &Rectangle,
+    ) {
+        if let Event::Mouse(event) = event {
+            if let Some(message) = menu_pointer(event, cursor) {
+                shell.publish(message);
+            }
+        }
+    }
+
+    fn draw(
+        &self,
+        _: &Tree,
+        _: &mut Renderer,
+        _: &Theme,
+        _: &renderer::Style,
+        _: Layout<'_>,
+        _: mouse::Cursor,
+        _: &Rectangle,
+    ) {
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct Popup {
@@ -366,6 +427,46 @@ pub fn matches(target: Option<ContextTarget>, message: &Message) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pointer_menu_keeps_the_scrolled_feed_mounted() {
+        use iced::widget::lazy;
+        let builds = std::cell::Cell::new(0);
+        let feed = || -> Element<'_, UiMessage> {
+            scrollable(lazy((), |_| {
+                builds.set(builds.get() + 1);
+                text("link preview")
+            }))
+            .into()
+        };
+        let mut tree = Tree::new(&without_popup(feed()));
+        tree.diff(&layer(
+            feed(),
+            text("Copy").into(),
+            Point::ORIGIN,
+            Size::new(800., 600.),
+            ROW,
+            &ThemeTokens::default(),
+        ));
+        tree.diff(&without_popup(feed()));
+        assert_eq!(builds.get(), 1);
+    }
+
+    #[test]
+    fn pointer_motion_is_silent_and_menu_clicks_use_window_coordinates() {
+        use iced::mouse::{Button, Cursor, Event};
+        let position = Point::new(280., 163.);
+        let cursor = Cursor::Available(position);
+        assert!(menu_pointer(&Event::CursorMoved { position }, cursor).is_none());
+        for event in [
+            Event::ButtonPressed(Button::Right),
+            Event::ButtonReleased(Button::Left),
+        ] {
+            assert!(
+                matches!(menu_pointer(&event, cursor), Some(UiMessage::MenuPointer(at)) if at == position)
+            );
+        }
+    }
 
     #[test]
     fn popup_flips_at_the_bottom_and_stays_inside_both_edges() {
