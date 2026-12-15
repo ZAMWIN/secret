@@ -6,12 +6,27 @@ target/
 .env
 .env.*
 !.env.example
+# Local Telegram data and SQLite sidecars.
+/tdlib/
+/tdlib-test/
 *.session
 *.session-journal
+*.session-wal
+*.session-shm
 *.sqlite
 *.sqlite-*
+*.sqlite3
+*.sqlite3-*
 # A bare session dump at the repo root; source modules named session.rs stay tracked.
 /session
+/session-journal
+/session-wal
+/session-shm
+# Temporary files and editor backups for the editable icon set.
+/assets/app-icons/**/*~
+/assets/app-icons/**/*.bak
+/assets/app-icons/**/*.tmp
+/assets/app-icons/**/Thumbs.db
 perf_runs/
 *.patch
 *.log

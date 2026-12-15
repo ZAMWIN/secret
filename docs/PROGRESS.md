@@ -205,3 +205,5 @@
 - 2026-12-15 11:11 +04:00 - Pointer redraw regression. Tests reproduced motion messages, unstable PNG IDs and feed remounts across popup open/close. Click sampling and a stable stack keep the feed mounted. [Editable icons](../assets/app-icons/README.md) regenerate byte-identical tinted PNGs. Manual-pending: check hover, menu placement and link preview visibility after scrolling in the live client.
 
 - 2026-12-15 11:25 +04:00 - Link preview height. The stripe propagated `Fill` to the message row. A regression test now checks the actual card sizing. The mock window showed the missing preview before the fix and displayed it after. Its pixels matched across a chat menu open/close cycle. All sampled icon strokes remained visible across 36 hover frames. Formatting, strict Clippy, build and workspace tests passed. Manual-pending: verify long and above-text previews in a live chat.
+
+- 2026-12-15 11:31 +04:00 - Extended ignore rules for local TDLib data, SQLite sidecars and icon editor backups. Verified that editable SVG and PNG sources remain tracked. Manual-pending: no live account checks needed.
