@@ -691,8 +691,20 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
                 app.reaction_picker = None;
                 app.text_selection = None;
             }
-            if matches!(&action, UserAction::OpenProfile(_)) {
+            if let UserAction::OpenProfile(id) = &action {
                 app.profile_open = true;
+                if app.state.selected == Some(*id)
+                    && app
+                        .state
+                        .chats
+                        .iter()
+                        .any(|chat| chat.id == *id && chat.has_photo && chat.avatar.is_none())
+                {
+                    send(
+                        app,
+                        UserAction::RequestAvatars(vec![tg_app::AvatarTarget::Chat(*id)]),
+                    );
+                }
             }
             if matches!(&action, UserAction::SelectChat(_)) {
                 // Profile data is per-chat; switching chats closes the
@@ -3569,6 +3581,17 @@ fn confirm_card<'a>(app: &'a App, tokens: &ThemeTokens) -> Option<Element<'a, Me
     )
 }
 
+fn profile_photo(state: &State) -> Option<image::Handle> {
+    let id = state.profile.as_ref()?.chat_id;
+    state
+        .chats
+        .iter()
+        .find(|chat| chat.id == id && state.selected == Some(id))?
+        .avatar
+        .as_ref()
+        .map(crate::avatar::handle)
+}
+
 /// Right-docked profile column (tdesktop third column): peer data
 /// from `State.profile` when it matches the open chat, a loading
 /// line while the fetch is in flight.
@@ -3612,9 +3635,17 @@ fn profile_panel<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message>
     let mut body = column![header_row].spacing(10).padding([8, 16]).width(Fill);
     match matching {
         Some(profile) => {
-            let avatar = container(text(profile.initials.clone()).size(36).color(tokens.text))
-                .center(112)
-                .style(Tokens::avatar(crate::theme::rgb(profile.color)));
+            let avatar: Element<'_, Message> = match profile_photo(&app.state) {
+                Some(photo) => image(photo)
+                    .width(112)
+                    .height(112)
+                    .content_fit(ContentFit::Cover)
+                    .into(),
+                None => container(text(profile.initials.as_str()).size(36).color(tokens.text))
+                    .center(112)
+                    .style(Tokens::avatar(crate::theme::rgb(profile.color)))
+                    .into(),
+            };
             body = body
                 .push(container(avatar).center_x(Fill))
                 .push(
@@ -5053,6 +5084,47 @@ mod tests {
         assert!(pinned_bar_visible(Some(1), Some(1), Some(9), Some((1, 8))));
         assert!(!pinned_bar_visible(None, Some(1), Some(9), None));
         assert!(!pinned_bar_visible(Some(1), None, None, None));
+    }
+
+    #[tokio::test]
+    async fn open_profile_picks_up_only_its_own_delayed_photo() {
+        use tg_app::{client::TgClient, AvatarTarget};
+        let mock = MockTg::new();
+        let mut app = App::default();
+        app.state.chats = mock.chats().await.unwrap();
+        let (first, second) = (app.state.chats[0].id, app.state.chats[1].id);
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        app.actions = Some(Arc::new(tx));
+        app.state.selected = Some(second);
+        app.state.profile = Some(mock.profile(second).await.unwrap());
+        let _ = update(&mut app, Message::Action(UserAction::OpenProfile(second)));
+        assert!(profile_photo(&app.state).is_none());
+        assert!(
+            std::iter::from_fn(|| rx.try_recv().ok()).any(|action| matches!(action,
+            UserAction::RequestAvatars(targets) if targets == [AvatarTarget::Chat(second)]))
+        );
+        let deliver = |app: &mut App, id| {
+            let image = Arc::new(tg_app::model::RasterImage {
+                width: 8,
+                height: 8,
+                rgba: Arc::from([255; 256]),
+            });
+            let _ = update(
+                app,
+                Message::Delta(Delta::AvatarReady {
+                    target: AvatarTarget::Chat(id),
+                    image: Arc::clone(&image),
+                }),
+            );
+            crate::avatar::handle(&image)
+        };
+        deliver(&mut app, first);
+        assert!(profile_photo(&app.state).is_none());
+        let expected = deliver(&mut app, second);
+        assert!(app.profile_open);
+        assert_eq!(profile_photo(&app.state), Some(expected));
+        app.state.selected = Some(first);
+        assert!(profile_photo(&app.state).is_none());
     }
 
     #[test]

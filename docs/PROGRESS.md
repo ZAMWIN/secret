@@ -207,3 +207,5 @@
 - 2026-12-15 11:25 +04:00 - Link preview height. The stripe propagated `Fill` to the message row. A regression test now checks the actual card sizing. The mock window showed the missing preview before the fix and displayed it after. Its pixels matched across a chat menu open/close cycle. All sampled icon strokes remained visible across 36 hover frames. Formatting, strict Clippy, build and workspace tests passed. Manual-pending: verify long and above-text previews in a live chat.
 
 - 2026-12-15 11:31 +04:00 - Extended ignore rules for local TDLib data, SQLite sidecars and icon editor backups. Verified that editable SVG and PNG sources remain tracked. Manual-pending: no live account checks needed.
+
+- 2026-12-15 12:12 +04:00 - Profile photo. Opening the dock requests a missing chat photo and renders the shared circular raster at 112 logical pixels. MockTg covered delayed delivery, the initials fallback and a different chat's photo. Workspace tests passed. Manual-pending — compare the open dock with the header during a cold load.
