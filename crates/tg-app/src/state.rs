@@ -79,6 +79,8 @@ pub struct State {
     pub pinned_chat: Option<ChatId>,
     /// Registered proxies for the Settings proxy page.
     pub proxies: Vec<crate::model::ProxyInfo>,
+    pub proxy_settings: crate::proxy::ProxySettings,
+    pub proxy_connected: bool,
     pub settings: Settings,
     pub status: Status,
     pub loading: bool,
@@ -121,6 +123,8 @@ impl Default for State {
             pinned_message: None,
             pinned_chat: None,
             proxies: Vec::new(),
+            proxy_settings: Default::default(),
+            proxy_connected: false,
             loading: false,
             emoji_open: false,
             history_cap: HISTORY_CAP,
@@ -419,6 +423,8 @@ impl State {
             Delta::Profile(profile) => self.profile = profile,
             Delta::Me(me) => self.me = Some(me),
             Delta::Proxies(proxies) => self.proxies = proxies,
+            Delta::ProxySettings(settings) => self.proxy_settings = settings,
+            Delta::ProxyConnected(connected) => self.proxy_connected = connected,
             Delta::ProxyChecked { id, check } => {
                 if let Some(proxy) = self.proxies.iter_mut().find(|proxy| proxy.id == id) {
                     proxy.check = check;

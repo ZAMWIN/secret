@@ -13,6 +13,7 @@ Application state, user actions, worker, client boundary, persistence, and mock 
 - `src/mock.rs`
 - `src/model.rs`
 - `src/persist.rs`
+- `src/proxy.rs` — route selection, recovery policy and Windows system proxy lookup.
 - `src/reads.rs`
 - `src/real.rs`
 - `src/search.rs`

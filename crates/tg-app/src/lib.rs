@@ -12,6 +12,7 @@ pub mod layout_config;
 pub mod mock;
 pub mod model;
 pub mod persist;
+pub mod proxy;
 pub mod reads;
 pub mod real;
 pub mod search;

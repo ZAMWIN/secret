@@ -548,6 +548,21 @@ fn td_406() -> anyhow::Error {
 }
 
 impl TgClient for MockTg {
+    async fn prefer_ipv6(&self, _enabled: bool) -> anyhow::Result<()> {
+        Ok(())
+    }
+    async fn use_system_proxy(&self) -> anyhow::Result<()> {
+        self.add_proxy(crate::model::ProxySpec {
+            kind: crate::model::ProxySpecKind::Http,
+            host: "system.example".into(),
+            port: 8080,
+            username: String::new(),
+            password: String::new(),
+            secret: String::new(),
+        })
+        .await
+        .map(|_| ())
+    }
     async fn proxies(&self) -> anyhow::Result<Vec<crate::model::ProxyInfo>> {
         Ok(self.lock().proxies.clone())
     }
@@ -563,7 +578,7 @@ impl TgClient for MockTg {
         Ok(std::time::Duration::from_millis(42))
     }
 
-    async fn add_proxy(&self, spec: crate::model::ProxySpec) -> anyhow::Result<()> {
+    async fn add_proxy(&self, spec: crate::model::ProxySpec) -> anyhow::Result<i32> {
         let mut data = self.lock();
         let id = data.next_proxy;
         data.next_proxy += 1;
@@ -578,7 +593,7 @@ impl TgClient for MockTg {
             enabled: true,
             check: crate::model::ProxyCheck::Checking,
         });
-        Ok(())
+        Ok(id)
     }
 
     async fn edit_proxy(

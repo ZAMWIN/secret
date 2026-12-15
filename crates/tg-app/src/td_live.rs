@@ -174,6 +174,7 @@ impl Pending {
 
 /// Live-event bridge shared by the `TDLib` adapter and the worker.
 pub struct LiveBridge {
+    connected: std::sync::atomic::AtomicBool,
     live: broadcast::Sender<LiveEvent>,
     pending: Arc<Mutex<Pending>>,
     folders: Arc<Mutex<Vec<tdlib_rs::types::ChatFolderInfo>>>,
@@ -197,12 +198,33 @@ impl LiveBridge {
         let (live, _) = broadcast::channel(LIVE_BUFFER);
         Self {
             live,
+            connected: Default::default(),
             pending: Arc::default(),
             folders: Arc::default(),
             folders_ready: Arc::default(),
             sender_names: Arc::default(),
             typing_names: Arc::default(),
         }
+    }
+
+    pub(crate) fn connected(&self) -> bool {
+        self.connected.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    fn connection(&self, state: ConnectionState) {
+        self.connected.store(
+            matches!(state, ConnectionState::Ready),
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        self.emit(match state {
+            ConnectionState::Ready => LiveEvent::Connected,
+            ConnectionState::WaitingForNetwork => {
+                LiveEvent::Disconnected("network unavailable".into())
+            }
+            ConnectionState::Connecting
+            | ConnectionState::ConnectingToProxy
+            | ConnectionState::Updating => LiveEvent::Connecting,
+        });
     }
 
     /// Receiver for app-level live events.
@@ -415,13 +437,7 @@ impl LiveBridge {
                     online: matches!(update.status, tdlib_rs::enums::UserStatus::Online(_)),
                 });
             }
-            Update::ConnectionState(update) => match update.state {
-                ConnectionState::WaitingForNetwork => {
-                    self.emit(LiveEvent::Disconnected("network unavailable".into()));
-                }
-                ConnectionState::Ready => self.emit(LiveEvent::Connected),
-                _ => {}
-            },
+            Update::ConnectionState(update) => self.connection(update.state),
             Update::MessageSendSucceeded(update) => {
                 self.complete_send(
                     update.message.chat_id,
@@ -726,6 +742,21 @@ async fn named(
 #[cfg(test)]
 mod tests {
     use super::{Download, LiveEvent, Pending, SendResult};
+
+    #[test]
+    fn only_ready_confirms_a_connection() {
+        use super::ConnectionState;
+        let bridge = super::LiveBridge::new();
+        let mut events = bridge.subscribe();
+        bridge.connection(ConnectionState::Ready);
+        assert!(bridge.connected());
+        assert!(matches!(events.try_recv(), Ok(LiveEvent::Connected)));
+        bridge.connection(ConnectionState::ConnectingToProxy);
+        assert!(!bridge.connected());
+        assert!(matches!(events.try_recv(), Ok(LiveEvent::Connecting)));
+        bridge.connection(ConnectionState::WaitingForNetwork);
+        assert!(matches!(events.try_recv(), Ok(LiveEvent::Disconnected(_))));
+    }
 
     #[test]
     fn error_classes_hide_free_text() {

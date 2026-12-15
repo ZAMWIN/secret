@@ -18,6 +18,7 @@ use crate::action::UserAction;
 use crate::client::{Acknowledgement, LiveEvent, TgClient};
 use crate::delta::{Delta, LoginStep, Status};
 use crate::model::{AvatarTarget, ChatKind, DeleteScope, Message, Preview, RasterImage, SendState};
+use crate::proxy::ProxyMode;
 use crate::reads::ReadQueue;
 use crate::state::{State, HISTORY_CAP};
 
@@ -57,6 +58,7 @@ pub struct Worker<C: TgClient> {
     search_task: tokio::task::JoinSet<SearchOutcome>,
     menu_tasks: tokio::task::JoinSet<()>,
     proxy_checks: tokio::task::JoinSet<(i32, crate::model::ProxyCheck)>,
+    recovery_pending: bool,
 }
 
 enum RetryMedia {
@@ -156,11 +158,14 @@ impl<C: TgClient> Worker<C> {
             search_task: tokio::task::JoinSet::new(),
             menu_tasks: tokio::task::JoinSet::new(),
             proxy_checks: tokio::task::JoinSet::new(),
+            recovery_pending: false,
         }
     }
 
     /// Run until both input channels close.
     pub async fn run(&mut self) {
+        let mut retry = tokio::time::interval(std::time::Duration::from_secs(15));
+        retry.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             tokio::select! {
                 biased;
@@ -194,6 +199,17 @@ impl<C: TgClient> Worker<C> {
                 Some(Ok(result)) = self.search_task.join_next(), if !self.search_task.is_empty() => self.finish_search(result),
                 Some(Ok((id, check))) = self.proxy_checks.join_next(), if !self.proxy_checks.is_empty() => {
                     self.apply(Delta::ProxyChecked {id, check});
+                    if self.recovery_pending && self.proxy_checks.is_empty() { self.recover_proxy().await; }
+                }
+                _ = retry.tick() => {
+                    if self.state.login == LoginStep::LoggedIn
+                        && !self.state.proxy_connected
+                        && self.state.proxy_settings.auto_switch
+                        && matches!(self.state.proxy_settings.mode, ProxyMode::Custom(_))
+                        && self.proxy_checks.is_empty() {
+                        self.refresh_proxies().await;
+                        self.recovery_pending=true;
+                    }
                 }
             }
         }
@@ -505,26 +521,60 @@ impl<C: TgClient> Worker<C> {
             UserAction::RefreshProxies => {
                 self.refresh_proxies().await;
             }
+            UserAction::SetAutoSwitch(auto_switch) => {
+                self.apply(Delta::ProxySettings(crate::proxy::ProxySettings {
+                    auto_switch,
+                    ..self.state.proxy_settings
+                }));
+            }
+            UserAction::SetIpv6(ipv6) => match self.client.prefer_ipv6(ipv6).await {
+                Ok(()) => self.apply(Delta::ProxySettings(crate::proxy::ProxySettings {
+                    ipv6,
+                    ..self.state.proxy_settings
+                })),
+                Err(error) if !is_ignored_error(&error) => {
+                    self.apply(Delta::Toast("Could not apply IPv6 preference".into()))
+                }
+                Err(_) => {}
+            },
+            UserAction::UseSystemProxy => match self.client.use_system_proxy().await {
+                Ok(()) => self.proxy_route_changed(ProxyMode::System).await,
+                Err(error) if !is_ignored_error(&error) => self.apply(Delta::Toast(
+                    "Windows proxy unavailable. Configure a manual proxy in Windows settings."
+                        .into(),
+                )),
+                Err(_) => {}
+            },
             UserAction::SetProxyEnabled { id, enabled } => {
-                self.proxy_op(self.client.set_proxy_enabled(id, enabled).await)
-                    .await;
+                self.select_proxy(id, enabled).await;
             }
             UserAction::DisableProxies => {
-                self.proxy_op(self.client.disable_proxies().await).await;
+                self.select_proxy(0, false).await;
             }
             UserAction::RemoveProxy { id } => {
+                if self.state.proxies.iter().any(|p| p.id == id && p.enabled) {
+                    self.apply(Delta::Toast(
+                        "Select a different route before removing the active proxy".into(),
+                    ));
+                    return;
+                }
                 self.proxy_op(self.client.remove_proxy(id).await).await;
             }
-            UserAction::AddProxy { spec } => {
-                self.proxy_op(self.client.add_proxy(spec).await).await;
-            }
+            UserAction::AddProxy { spec } => match self.client.add_proxy(spec).await {
+                Ok(id) => self.proxy_route_changed(ProxyMode::Custom(id)).await,
+                Err(error) => self.proxy_op(Err(error)).await,
+            },
             UserAction::EditProxy {
                 id,
                 spec,
                 keep_auth,
             } => {
-                self.proxy_op(self.client.edit_proxy(id, spec, keep_auth).await)
-                    .await;
+                let result = self.client.edit_proxy(id, spec, keep_auth).await;
+                if result.is_ok() && self.state.proxies.iter().any(|p| p.enabled && p.id == id) {
+                    self.proxy_route_changed(ProxyMode::Custom(id)).await;
+                } else {
+                    self.proxy_op(result).await;
+                }
             }
             UserAction::CreateFolder { spec } => {
                 if self.client.create_folder(spec).await.is_ok() {
@@ -784,6 +834,8 @@ impl<C: TgClient> Worker<C> {
     }
 
     async fn bootstrap(&mut self) {
+        self.apply(Delta::ProxySettings(self.client.proxy_settings()));
+        self.apply(Delta::ProxyConnected(self.client.connected()));
         let bootstrap_started = tg_core::perf::start();
         self.apply(Delta::Loading(true));
         let chats = match self.client.chats().await {
@@ -868,8 +920,53 @@ impl<C: TgClient> Worker<C> {
         }
     }
 
+    async fn proxy_route_changed(&mut self, mode: ProxyMode) {
+        self.apply(Delta::ProxyConnected(false));
+        self.apply(Delta::ProxySettings(crate::proxy::ProxySettings {
+            mode,
+            ..self.state.proxy_settings
+        }));
+        self.refresh_proxies().await;
+    }
+
+    async fn select_proxy(&mut self, id: i32, enabled: bool) {
+        if enabled && self.state.proxies.iter().any(|p| p.id == id && p.enabled) {
+            self.apply(Delta::ProxySettings(crate::proxy::ProxySettings {
+                mode: ProxyMode::Custom(id),
+                ..self.state.proxy_settings
+            }));
+            self.refresh_proxies().await;
+            return;
+        }
+        let (result, mode) = if enabled {
+            (
+                self.client.set_proxy_enabled(id, true).await,
+                ProxyMode::Custom(id),
+            )
+        } else {
+            (self.client.disable_proxies().await, ProxyMode::Direct)
+        };
+        match result {
+            Ok(()) => self.proxy_route_changed(mode).await,
+            Err(error) => self.proxy_op(Err(error)).await,
+        }
+    }
+
+    async fn recover_proxy(&mut self) {
+        self.recovery_pending = false;
+        if self.state.proxy_connected {
+            return;
+        }
+        if let Some(id) = crate::proxy::fallback(self.state.proxy_settings, &self.state.proxies) {
+            self.select_proxy(id, true).await;
+        }
+    }
+
     /// Reload the registered proxy list into State.
     async fn refresh_proxies(&mut self) {
+        self.recovery_pending = false;
+        // Discard results even if the new list fails to load.
+        self.proxy_checks = tokio::task::JoinSet::new();
         use crate::model::ProxyCheck;
         let proxies = match self.client.proxies().await {
             Ok(proxies) => proxies,
@@ -880,8 +977,6 @@ impl<C: TgClient> Worker<C> {
                 return;
             }
         };
-        // Dropping the old set also discards completed results from before an edit.
-        self.proxy_checks = tokio::task::JoinSet::new();
         let slots = Arc::new(tokio::sync::Semaphore::new(4));
         for proxy in &proxies {
             let id = proxy.id;
@@ -1519,8 +1614,22 @@ impl<C: TgClient> Worker<C> {
     async fn live_event(&mut self, event: LiveEvent) {
         let infer_dialog = matches!(&event, LiveEvent::NewMessage(_));
         match event {
-            LiveEvent::Disconnected(error) => self.apply(Delta::Status(Status::Error(error))),
-            LiveEvent::Connected => self.apply(Delta::Status(Status::Online)),
+            LiveEvent::Disconnected(error) => {
+                self.apply(Delta::ProxyConnected(false));
+                self.apply(Delta::Status(Status::Error(error)));
+                if !self.state.proxies.is_empty() {
+                    self.refresh_proxies().await;
+                    self.recovery_pending = true;
+                }
+            }
+            LiveEvent::Connecting => {
+                self.apply(Delta::ProxyConnected(false));
+                self.apply(Delta::Status(Status::Connecting));
+            }
+            LiveEvent::Connected => {
+                self.apply(Delta::ProxyConnected(true));
+                self.apply(Delta::Status(Status::Online));
+            }
             LiveEvent::DialogPage(chats) => {
                 let first = chats.first().map(|chat| chat.id);
                 self.apply(Delta::ChatsAppend(chats));
@@ -3832,6 +3941,36 @@ mod tests {
         assert_eq!(worker.state.proxies[1].kind, "HTTP");
         assert_eq!(worker.state.proxies[1].id, second);
         assert!(worker.state.proxies[0].enabled && !worker.state.proxies[1].enabled);
+        worker
+            .handle(UserAction::SetProxyEnabled {
+                id: second,
+                enabled: true,
+            })
+            .await;
+        worker.handle(UserAction::SetAutoSwitch(true)).await;
+        worker
+            .live_event(LiveEvent::Disconnected("offline".into()))
+            .await;
+        while let Some(Ok((id, check))) = worker.proxy_checks.join_next().await {
+            worker.apply(Delta::ProxyChecked { id, check });
+        }
+        assert_eq!(worker.state.proxies[1].check, ProxyCheck::Unavailable);
+        worker.recover_proxy().await;
+        assert_eq!(
+            worker.state.proxy_settings.mode,
+            crate::proxy::ProxyMode::Custom(first)
+        );
+        worker.live_event(LiveEvent::Connected).await;
+        assert!(worker.state.proxy_connected);
+        worker
+            .handle(UserAction::SetProxyEnabled {
+                id: first,
+                enabled: true,
+            })
+            .await;
+        assert!(worker.state.proxy_connected);
+        worker.handle(UserAction::RemoveProxy { id: first }).await;
+        assert!(worker.state.proxies[0].enabled);
         assert!(worker
             .state
             .proxies

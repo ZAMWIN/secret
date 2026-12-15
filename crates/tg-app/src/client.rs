@@ -25,6 +25,7 @@ pub struct Acknowledgement {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LiveEvent {
     Disconnected(String),
+    Connecting,
     Connected,
     /// The transport layer dropped updates (broadcast lag), so live
     /// state may be stale: the worker resyncs dialogs, folders and the
@@ -172,6 +173,22 @@ pub trait TgClient: Send + Sync + 'static {
             "unpinning is not supported on this backend"
         )))
     }
+    /// Startup routing policy applied by the adapter.
+    fn proxy_settings(&self) -> crate::proxy::ProxySettings {
+        Default::default()
+    }
+    /// Latest confirmed transport readiness, including events before subscription.
+    fn connected(&self) -> bool {
+        false
+    }
+    /// Apply TDLib's IPv6 preference.
+    fn prefer_ipv6(&self, _enabled: bool) -> impl Future<Output = anyhow::Result<()>> + Send {
+        std::future::ready(Err(anyhow::anyhow!("IPv6 preference unavailable")))
+    }
+    /// Resolve and select the Windows proxy.
+    fn use_system_proxy(&self) -> impl Future<Output = anyhow::Result<()>> + Send {
+        std::future::ready(Err(anyhow::anyhow!("system proxy unavailable")))
+    }
     /// Registered proxies for the Settings proxy page (default: none).
     fn proxies(&self) -> impl Future<Output = anyhow::Result<Vec<crate::model::ProxyInfo>>> + Send {
         std::future::ready(Ok(Vec::new()))
@@ -183,11 +200,11 @@ pub trait TgClient: Send + Sync + 'static {
     ) -> impl Future<Output = anyhow::Result<std::time::Duration>> + Send {
         std::future::ready(Err(anyhow::anyhow!("proxy checks unavailable")))
     }
-    /// Register a proxy and enable it (default: unsupported).
+    /// Register and enable a proxy, returning its database id.
     fn add_proxy(
         &self,
         spec: crate::model::ProxySpec,
-    ) -> impl Future<Output = anyhow::Result<()>> + Send {
+    ) -> impl Future<Output = anyhow::Result<i32>> + Send {
         let _ = spec;
         std::future::ready(Err(anyhow::anyhow!(
             "proxy management is not supported on this backend"

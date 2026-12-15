@@ -158,6 +158,38 @@ night captures in `reference/`:
   checklist task updates use typed TDLib calls and the mock covers their
   server-confirmed refresh. Manual-pending (T22).
 
+## Profile photo and proxy settings (2026-12-15)
+
+Phase A follow-up to design slices 2.5 and 2.4. Auto coverage uses MockTg
+and typed fixtures. [Manual-pending checks](MANUAL_TESTS.md) cover the
+owner screenshots and test-DC behaviour (T18, T23, T24).
+
+1. **Profile photo.** The dock now follows the selected chat's circular
+   112 px avatar. Initials remain until its own image arrives.
+2. **Proxy settings.** The dialog lists distinct registered servers with
+   measured delays, per-row menus and a fixed footer. It supports direct,
+   manual Windows and custom routes, IPv6 preference and auto-switch.
+3. **Add and edit proxy.** A separate dialog validates MTProto, SOCKS5
+   and HTTP CONNECT. Address-only edits can keep saved credentials.
+   Cancel and Esc discard edits.
+4. **Connection behaviour.** Startup restores the saved route per database.
+   The [recovery policy](decisions/DECISIONS.md#proxy-recovery) separates
+   TDLib readiness from probe results and limits automatic switching to
+   registered proxies in custom mode.
+
+TDLib 1.8.61 supports MTProto, SOCKS5 and HTTP. **WEB** in the reference
+editor needs a separate transport assessment. The HTTP `http_only` flag
+does not implement Telegram Desktop's WEB protocol. Enable each option only
+when the client can apply it.
+
+## Release startup experiment (2026-12-15)
+
+Use `cargo build --release --config tools/release-fat.toml --target-dir target/fat-smoke`
+and run the resulting binary with `--mock --smoke`. The [experimental
+profile](../tools/release-fat.toml) uses fat LTO and aborts on panic.
+See [PROGRESS.md](PROGRESS.md) for the run and [DECISIONS.md](decisions/DECISIONS.md#release-startup-experiment)
+for the trade-off.
+
 ## Phase B — broader media
 
 - Animated sticker playback (.tgs decoder) and in-app playback surfaces

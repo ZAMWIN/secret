@@ -22,6 +22,7 @@ use tg_app::layout_config::{LayoutConfig, Side};
 use tg_app::mock::MockTg;
 use tg_app::model::{MediaKind, ProxySpecKind};
 use tg_app::persist::{self, Preferences};
+use tg_app::proxy::ProxyMode;
 use tg_app::real::RealTg;
 use tg_app::startup::{self, Backend, Mode};
 use tg_app::state::State;
@@ -451,6 +452,22 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
                 && matches!(app.menu, Some(ContextTarget::Message { .. }))
             {
                 app.popup.emojis = Some(emojis);
+            }
+            Task::none()
+        }
+        Message::Delta(Delta::ProxySettings(settings)) => {
+            app.state.apply(Delta::ProxySettings(settings));
+            if app.mode == Mode::Real && app.backend == Backend::Tdlib {
+                let saved = if app.use_test_dc {
+                    &mut app.preferences.test_proxy
+                } else {
+                    &mut app.preferences.proxy
+                };
+                if *saved != settings {
+                    *saved = settings;
+                    app.dirty_preferences = true;
+                    return write_preferences(app);
+                }
             }
             Task::none()
         }
@@ -1271,6 +1288,7 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::OpenSettingsPage(page) => {
+            app.proxy_menu = None;
             app.settings_page = page;
             if page == SettingsPage::Proxy {
                 send(app, UserAction::RefreshProxies);
@@ -2505,7 +2523,7 @@ fn about_panel<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message> {
         ),
         line("Backend", backend.to_owned(), tokens),
         line("Data center", dc.to_owned(), tokens),
-        line("Proxy route", app.proxy_route.label().to_owned(), tokens,),
+        line("Proxy route", route_short(app).to_owned(), tokens,),
         line("Renderer", app.renderer_active.clone(), tokens),
         line("tdlib db size", size(app.about_db_bytes), tokens),
         line("tdlib files size", size(app.about_files_bytes), tokens),
@@ -2596,6 +2614,12 @@ fn settings_card<'a>(
 }
 
 const fn route_short(app: &App) -> &'static str {
+    match app.state.proxy_settings.mode {
+        ProxyMode::System => return "Windows system proxy",
+        ProxyMode::Direct => return "Direct",
+        ProxyMode::Custom(_) => return "Custom proxy",
+        ProxyMode::Environment => {}
+    }
     match app.proxy_route {
         tg_app::td_real::ProxyRoute::Direct => "Direct",
         tg_app::td_real::ProxyRoute::Native => "MTProto",
@@ -3187,16 +3211,66 @@ fn settings_proxy_page<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Me
             tokens,
         ));
     }
-    let selected = app.state.proxies.iter().any(|p| p.enabled);
-    body = body.push(iced::widget::radio("Disable proxy", false, Some(selected), |_| Message::Action(UserAction::DisableProxies)).size(18))
-        .push(iced::widget::radio("Use custom proxy", true, Some(selected), |_| {
-            app.state.proxies.first().map_or(Message::ProxyAdd, |p| Message::Action(UserAction::SetProxyEnabled {id:p.id, enabled:true}))
-        }).size(18))
-        .push(text("Select a server to connect. The time below each server shows its response to a Telegram connection check.").size(13).color(tokens.muted));
+    let settings = app.state.proxy_settings;
+    let active = app.state.proxies.iter().find(|p| p.enabled);
+    let selected = match settings.mode {
+        ProxyMode::System => 1,
+        ProxyMode::Custom(_) => 2,
+        ProxyMode::Environment if active.is_some() => 2,
+        _ => 0,
+    };
+    let check = |label: &'static str, value, action| {
+        row![
+            crate::controls::checkbox(value, Message::Action(action), tokens),
+            text(label).size(14).color(tokens.text)
+        ]
+        .spacing(10)
+        .align_y(iced::Center)
+    };
+    let custom = active
+        .or_else(|| app.state.proxies.first())
+        .map_or(Message::ProxyAdd, |p| {
+            Message::Action(UserAction::SetProxyEnabled {
+                id: p.id,
+                enabled: true,
+            })
+        });
+    let radio = |label: &'static str, index, action: Message| {
+        iced::widget::radio(label, index, Some(selected), move |_| action.clone()).size(18)
+    };
+    body = body
+        .push(check(
+            "Prefer IPv6",
+            settings.ipv6,
+            UserAction::SetIpv6(!settings.ipv6),
+        ))
+        .push(radio(
+            "Disable proxy",
+            0,
+            Message::Action(UserAction::DisableProxies),
+        ))
+        .push(radio(
+            "Use system proxy settings",
+            1,
+            Message::Action(UserAction::UseSystemProxy),
+        ))
+        .push(radio("Use custom proxy", 2, custom))
+        .push(check(
+            "Auto-switch proxies",
+            settings.auto_switch,
+            UserAction::SetAutoSwitch(!settings.auto_switch),
+        ));
+    body=body.push(text("If your custom proxy stops responding, auto-switch uses the fastest available server in this list.").size(13).color(tokens.muted));
+    if !app.notice.is_empty() {
+        body = body.push(text(app.notice.as_str()).size(13).color(tokens.danger));
+    }
     let mut list = column![].spacing(4).width(Fill);
     for proxy in &app.state.proxies {
         let id = proxy.id;
         let (label, color) = match proxy.check {
+            ProxyCheck::Available(time) if proxy.enabled && app.state.proxy_connected => {
+                (format!("online · {} ms", time.as_millis()), tokens.link)
+            }
             ProxyCheck::Checking => ("checking…".into(), tokens.muted),
             ProxyCheck::Available(time) => {
                 (format!("available · {} ms", time.as_millis()), tokens.link)

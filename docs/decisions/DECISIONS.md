@@ -62,6 +62,24 @@
 | Vendor strategy (2026-12-11) | tdlib-rs generated panics + unpinned download (TDRS-1 option B) | Full fork (C); own FFI binding (D) | **B-lite:** keep vendored 1.4.0 with local patches (gift.background removal, decode-error post-processing, observer hardening, SHA-256-pinned tdjson zip in a per-user cache, runtime version gate unless `TG_RS_ALLOW_TD_VERSION_MISMATCH=1`). Revisit D only on measured compile-cost evidence. |
 | Owner direction (2026-12-12, recorded) | Product sequencing after parity work | Plugins first; TUI first; customization first | **Parity with familiar tdesktop behavior first**, then customization/TUI. tg-rs is an independent client, not a fork. Plugins are deferred (skipped); a TUI frontend only after the `tg-app` seam is proven by the GUI; customization only after parity. Publication only after MVP gates. |
 
+## Proxy recovery
+
+TDLib owns credentials and reconnection. Preferences store the selected
+route, IPv6 preference and auto-switch flag per database. A failed probe
+while disconnected permits switching to the lowest-latency available
+registered proxy in custom mode. With no candidate, retry after 15 seconds.
+Windows mode reads the user's manual configuration on selection and launch.
+PAC-only configurations report an error. Direct routing requires an explicit
+choice when a saved proxy cannot be restored.
+
+## Release startup experiment
+
+The optional [Cargo config](../../tools/release-fat.toml) isolates the
+owner-requested fat LTO experiment. `panic = "abort"` bypasses both
+`td_core`'s forwarding thread panic guard and its task-based decode error
+handling. Keep unwinding in the shipping profile. Mock startup exercises
+the UI only and cannot establish TDLib decoder resilience.
+
 ## Context menu rendering
 
 The Iced stack keeps the feed mounted. A passive widget samples window

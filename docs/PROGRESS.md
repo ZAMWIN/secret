@@ -208,8 +208,14 @@
 
 - 2026-12-15 11:31 +04:00 - Extended ignore rules for local TDLib data, SQLite sidecars and icon editor backups. Verified that editable SVG and PNG sources remain tracked. Manual-pending: no live account checks needed.
 
+- 2026-12-15 11:51 +04:00 - [Roadmap](ROADMAP.md) follow-up from the owner screenshots. Confirmed that the profile renders initials unconditionally and that proxy status currently follows the enabled flag. Checked the pinned proxy types against the Desktop WEB reference. Manual-pending — compare the profile, proxy list and editor after implementation.
+
 - 2026-12-15 12:12 +04:00 - Profile photo. Opening the dock requests a missing chat photo and renders the shared circular raster at 112 logical pixels. MockTg covered delayed delivery, the initials fallback and a different chat's photo. Workspace tests passed. Manual-pending — compare the open dock with the header during a cold load.
 
 - 2026-12-15 12:16 +04:00 - Proxy list. Added a scrollable dialog, fixed footer, per-entry menus and bounded background TDLib checks. MockTg verified selection and removal of distinct entries sharing a server address. Manual-pending — compare the list and check measured delays on the test DC.
 
 - 2026-12-15 12:28 +04:00 - Proxy editor. Added HTTP CONNECT, validation, masked inputs and id-based editing. Address-only edits retain credentials inside the adapter. Manual-pending — compare both dialogs and verify authenticated edits on the test DC.
+
+- 2026-12-15 12:53 +04:00 - Proxy recovery. Fixtures covered Windows manual settings, separate DC preferences, readiness, failure, switching and missing registrations on restart. Formatting, strict Clippy, workspace tests and direct doc-link checks passed. `just` was unavailable. Rustdoc reported the existing private timeout link. Manual-pending — review the live bridge diff, then check IPv6, Windows proxy selection, restart and a network drop on the test DC.
+
+- 2026-12-15 13:05 +04:00 - Owner requested delivery of the profile and proxy changes. Debug `--mock --smoke` exited successfully with wgpu. The [extended Clippy report](../tg-rs-clippy.png) counts diagnostics across all targets, including repeats. The optional [release experiment](ROADMAP.md#release-startup-experiment-2026-12-15) has its own Cargo configuration. Manual-pending — T18, T23 and T24.

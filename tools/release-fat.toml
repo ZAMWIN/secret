@@ -1,0 +1,11 @@
+# Startup experiment. Aborting on panic bypasses TDLib panic containment.
+[profile.release]
+opt-level = 3
+panic = "abort"
+strip = true
+codegen-units = 1
+lto = "fat"
+debug = false
+incremental = false
+overflow-checks = false
+debug-assertions = false

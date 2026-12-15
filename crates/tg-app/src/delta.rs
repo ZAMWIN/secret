@@ -203,6 +203,8 @@ pub enum Delta {
     Me(Me),
     /// Registered proxies refreshed for the Settings proxy page.
     Proxies(Vec<crate::model::ProxyInfo>),
+    ProxySettings(crate::proxy::ProxySettings),
+    ProxyConnected(bool),
     ProxyChecked {
         id: i32,
         check: crate::model::ProxyCheck,

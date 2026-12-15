@@ -21,6 +21,9 @@ td-core = { path = "../td-core" }
 tdlib-rs = "1.4"
 dotenvy = "0.15"
 
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Networking_WinHttp"] }
+
 # Test fixtures only: build the typed RPC 406 `is_ignored` recognizes.
 [dev-dependencies]
 grammers-client = "0.12"

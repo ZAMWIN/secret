@@ -141,6 +141,10 @@ pub struct Preferences {
     /// Older files predate this and load as `Gib1`.
     #[serde(default)]
     pub storage_limit: StorageLimit,
+    #[serde(default)]
+    pub proxy: crate::proxy::ProxySettings,
+    #[serde(default)]
+    pub test_proxy: crate::proxy::ProxySettings,
     /// Older files predate this and load as `Dark`.
     #[serde(default)]
     pub theme: ThemePref,
@@ -162,6 +166,8 @@ impl Default for Preferences {
             show_sender_avatars: true,
             renderer: RendererPref::default(),
             storage_limit: StorageLimit::default(),
+            proxy: Default::default(),
+            test_proxy: Default::default(),
             theme: ThemePref::default(),
             show_tray_icon: true,
             window: WindowGeometry::default(),
@@ -317,6 +323,11 @@ mod tests {
         let dir = temp_dir("prefs");
         let preferences = Preferences {
             font_percent: 999,
+            proxy: crate::proxy::ProxySettings {
+                mode: crate::proxy::ProxyMode::Custom(12),
+                auto_switch: true,
+                ipv6: true,
+            },
             window: WindowGeometry {
                 width: 100,
                 ..WindowGeometry::default()
@@ -326,6 +337,8 @@ mod tests {
         save_preferences_from(&dir, &preferences).expect("save");
         let loaded = load_preferences_from(&dir);
         assert_eq!(loaded.font_percent, 150);
+        assert_eq!(loaded.proxy, preferences.proxy);
+        assert_eq!(loaded.test_proxy, crate::proxy::ProxySettings::default());
         assert_eq!(loaded.window.width, 940);
         assert!(!loaded.window.maximized);
         let _ = std::fs::remove_dir_all(dir);

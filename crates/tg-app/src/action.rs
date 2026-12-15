@@ -143,6 +143,9 @@ pub enum UserAction {
     },
     /// Reload the registered proxy list into State.
     RefreshProxies,
+    UseSystemProxy,
+    SetIpv6(bool),
+    SetAutoSwitch(bool),
     /// Enable or disable one registered proxy.
     SetProxyEnabled {
         id: i32,

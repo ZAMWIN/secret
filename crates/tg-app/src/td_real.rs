@@ -18,6 +18,7 @@ use crate::model::{
     initials, sender_color, AvatarTarget, Chat, ChatId, ChatKind, DeleteScope, Folder, MediaKind,
     Message, MsgId, Preview, RasterImage, Reaction, SearchHit, SendState,
 };
+use crate::proxy::{ProxyMode, ProxySettings};
 use crate::td_live::{error_class, Download, LiveBridge};
 
 /// Upper bound for one dialog fetch, matching the app's dialog cap.
@@ -43,6 +44,7 @@ pub const FOLDER_OFFSET: i64 = 1_000;
 
 /// TDLib-backed [`TgClient`].
 pub struct TdTg {
+    proxy_settings: ProxySettings,
     client: TdClient,
     session: tokio::sync::Mutex<td_core::TdSession>,
     bridge: Arc<LiveBridge>,
@@ -62,6 +64,7 @@ impl TdTg {
         bridge.spawn(&client);
         Self {
             client,
+            proxy_settings: ProxySettings::default(),
             session: tokio::sync::Mutex::new(session),
             bridge,
             open_chat: std::sync::Mutex::new(None),
@@ -78,9 +81,17 @@ impl TdTg {
     /// # Errors
     /// Fails if setup or waiting for the next authorization update fails.
     pub async fn current_step(&self) -> Result<td_core::AuthStep> {
-        let mut session = self.session.lock().await;
+        let mut restore = true;
         loop {
-            let step = next_step(&mut session).await?;
+            let step = {
+                let mut session = self.session.lock().await;
+                next_step(&mut session).await?
+            };
+            // The first step has submitted parameters, including on a shared-client reconnect.
+            if restore {
+                crate::proxy::restore(self, self.proxy_settings).await?;
+                restore = false;
+            }
             if step != td_core::AuthStep::Parameters {
                 return Ok(step);
             }
@@ -284,15 +295,32 @@ pub async fn connect(
     let secret = std::env::var("TG_MT_PROXY_SECRET")
         .ok()
         .filter(|secret| !secret.trim().is_empty());
+    let prefs = tokio::task::spawn_blocking(crate::persist::load_preferences).await?;
+    let mut settings = if startup.use_test_dc {
+        prefs.test_proxy
+    } else {
+        prefs.proxy
+    };
+    if proxy_route_override().is_some() {
+        settings.mode = ProxyMode::Environment;
+    }
     let route = resolve_proxy_route(proxy_route_override(), socks5.is_some(), secret.is_some());
+    let route_label = match settings.mode {
+        ProxyMode::Environment => route.label(),
+        ProxyMode::Direct => "Direct",
+        ProxyMode::System => "Windows system proxy",
+        ProxyMode::Custom(_) => "Custom proxy",
+    };
     tracing::info!(
-        route = %route.label(),
+        route = %route_label,
         override_applied = proxy_route_override().is_some(),
         "connecting TDLib"
     );
     // The local SOCKS5->obfuscated2 bridge only serves the SOCKS5 path; the
     // native MTProto path below talks to tg-ws-proxy directly, no bridge.
-    if route == ProxyRoute::Socks {
+    if route == ProxyRoute::Socks
+        && matches!(settings.mode, ProxyMode::Environment | ProxyMode::Custom(_))
+    {
         PROXY_BRIDGE
             .get_or_try_init(|| async {
                 if let Some(config) = tg_core::proxy_bridge::from_env()? {
@@ -310,23 +338,29 @@ pub async fn connect(
         use_test_dc: startup.use_test_dc,
     })
     .await;
-    match route {
-        ProxyRoute::Socks => {
-            let Some((server, port, username, password)) = socks5 else {
-                anyhow::bail!("SOCKS route selected but TG_PROXY_URL is not set");
-            };
-            session.set_proxy_with_auth(server, port, username, password);
+    if settings.mode == ProxyMode::Environment {
+        match route {
+            ProxyRoute::Socks => {
+                let Some((server, port, username, password)) = socks5 else {
+                    anyhow::bail!("SOCKS route selected but TG_PROXY_URL is not set");
+                };
+                session.set_proxy_with_auth(server, port, username, password);
+            }
+            ProxyRoute::Native => {
+                let Some(secret) = secret else {
+                    anyhow::bail!("MTProto route selected but TG_MT_PROXY_SECRET is not set");
+                };
+                let (server, port) = mtproto_addr()?;
+                session.set_mtproto_proxy(server, port, secret);
+            }
+            ProxyRoute::Direct => session.set_direct(),
         }
-        ProxyRoute::Native => {
-            let Some(secret) = secret else {
-                anyhow::bail!("MTProto route selected but TG_MT_PROXY_SECRET is not set");
-            };
-            let (server, port) = mtproto_addr()?;
-            session.set_mtproto_proxy(server, port, secret);
-        }
-        ProxyRoute::Direct => session.set_direct(),
+    } else if settings.mode == ProxyMode::Direct {
+        session.set_direct();
     }
-    Ok(TdTg::from_session(session))
+    let mut adapter = TdTg::from_session(session);
+    adapter.proxy_settings = settings;
+    Ok(adapter)
 }
 
 /// `MTProxy` listener address from `TG_MT_PROXY_ADDR`, defaulting to the
@@ -632,6 +666,29 @@ pub(crate) async fn fetch_folders(
 }
 
 impl TgClient for TdTg {
+    fn proxy_settings(&self) -> ProxySettings {
+        self.proxy_settings
+    }
+    fn connected(&self) -> bool {
+        self.bridge.connected()
+    }
+
+    async fn prefer_ipv6(&self, enabled: bool) -> Result<()> {
+        let value = tdlib_rs::enums::OptionValue::Boolean(tdlib_rs::types::OptionValueBoolean {
+            value: enabled,
+        });
+        td_core::call_mutating(tdlib_rs::functions::set_option(
+            "prefer_ipv6".into(),
+            Some(value),
+            self.client.id(),
+        ))
+        .await
+    }
+
+    async fn use_system_proxy(&self) -> Result<()> {
+        let spec = tokio::task::spawn_blocking(crate::proxy::system_proxy).await??;
+        self.add_proxy(spec).await.map(|_| ())
+    }
     async fn chats(&self) -> Result<Vec<Chat>> {
         let mut ids = self.chat_ids(None).await?;
         // Archived chats live in their own list; the sidebar shows both.
@@ -756,14 +813,12 @@ impl TgClient for TdTg {
         Ok(std::time::Duration::try_from_secs_f64(sample.seconds)?)
     }
 
-    async fn add_proxy(&self, spec: crate::model::ProxySpec) -> Result<()> {
-        td_core::call_mutating(tdlib_rs::functions::add_proxy(
-            proxy_spec_to_td(&spec),
-            true,
-            self.client.id(),
-        ))
-        .await
-        .map(|_| ())
+    async fn add_proxy(&self, spec: crate::model::ProxySpec) -> Result<i32> {
+        let tdlib_rs::enums::AddedProxy::AddedProxy(added) = td_core::call_mutating(
+            tdlib_rs::functions::add_proxy(proxy_spec_to_td(&spec), true, self.client.id()),
+        )
+        .await?;
+        Ok(added.id)
     }
 
     async fn edit_proxy(

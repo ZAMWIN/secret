@@ -114,6 +114,7 @@ the seam for Worker/UI is the same `TgClient` trait.
 ## Unsafe code
 
 The workspace's unsafe blocks are Windows-gated and currently live in
+[`proxy.rs`](../crates/tg-app/src/proxy.rs) (WinHTTP system proxy lookup),
 [`links.rs`](../crates/tg-ui/src/links.rs),
 [`mem.rs`](../crates/tg-ui/src/mem.rs),
 [`taskbar.rs`](../crates/tg-ui/src/taskbar.rs) and
@@ -176,3 +177,7 @@ same per-file pattern. Candidate for revisit — not decided by agents.
   and form secrets are cleared after submit; account-mutating folder
   and chat operations sit behind confirm modals; live verification of
   mutating paths starts on the test DC.
+- **Proxy readiness:** only TDLib `Ready` confirms a connection. Server
+  pings measure reachability. Recovery can select another registered
+  server only in custom mode with auto-switch enabled. Each database
+  has separate proxy preferences.
