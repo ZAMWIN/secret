@@ -741,6 +741,21 @@ impl TgClient for TdTg {
         Ok(added.proxies.iter().map(map_proxy).collect())
     }
 
+    async fn ping_proxy(&self, id: i32) -> Result<std::time::Duration> {
+        let tdlib_rs::enums::AddedProxies::AddedProxies(added) =
+            td_core::call(tdlib_rs::functions::get_proxies(self.client.id())).await?;
+        let endpoint = added
+            .proxies
+            .into_iter()
+            .find(|entry| entry.id == id)
+            .ok_or_else(|| anyhow::anyhow!("proxy no longer registered"))?;
+        let tdlib_rs::enums::Seconds::Seconds(sample) = td_core::call(
+            tdlib_rs::functions::ping_proxy(Some(endpoint.proxy), self.client.id()),
+        )
+        .await?;
+        Ok(std::time::Duration::try_from_secs_f64(sample.seconds)?)
+    }
+
     async fn add_proxy(&self, spec: crate::model::ProxySpec) -> Result<()> {
         td_core::call_mutating(tdlib_rs::functions::add_proxy(
             proxy_spec_to_td(&spec),
@@ -752,19 +767,11 @@ impl TgClient for TdTg {
     }
 
     async fn set_proxy_enabled(&self, id: i32, enabled: bool) -> Result<()> {
-        let tdlib_rs::enums::AddedProxies::AddedProxies(added) =
-            td_core::call(tdlib_rs::functions::get_proxies(self.client.id())).await?;
-        let Some(found) = added.proxies.iter().find(|proxy| proxy.id == id) else {
-            return Err(anyhow::anyhow!("proxy no longer registered"));
-        };
-        td_core::call_mutating(tdlib_rs::functions::edit_proxy(
-            id,
-            found.proxy.clone(),
-            enabled,
-            self.client.id(),
-        ))
-        .await
-        .map(|_| ())
+        if enabled {
+            td_core::call_mutating(tdlib_rs::functions::enable_proxy(id, self.client.id())).await
+        } else {
+            self.disable_proxies().await
+        }
     }
 
     async fn disable_proxies(&self) -> Result<()> {
@@ -1675,6 +1682,7 @@ fn map_proxy(added: &tdlib_rs::types::AddedProxy) -> crate::model::ProxyInfo {
         host: added.proxy.server.clone(),
         port: u16::try_from(added.proxy.port).unwrap_or(0),
         enabled: added.is_enabled,
+        check: crate::model::ProxyCheck::Checking,
     }
 }
 

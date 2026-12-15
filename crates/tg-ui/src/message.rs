@@ -70,6 +70,9 @@ pub enum Message {
     OpenSettingsPage(SettingsPage),
     /// Back to the settings root page.
     SettingsBack,
+    ProxyMenu(Option<i32>),
+    ProxyAdd,
+    ProxyCancel,
     /// Proxy form field edited: 0 host, 1 port, 2 secret, 3 username, 4 password.
     ProxyFormEdited {
         field: u8,

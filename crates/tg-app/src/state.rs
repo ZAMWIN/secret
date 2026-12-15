@@ -419,6 +419,11 @@ impl State {
             Delta::Profile(profile) => self.profile = profile,
             Delta::Me(me) => self.me = Some(me),
             Delta::Proxies(proxies) => self.proxies = proxies,
+            Delta::ProxyChecked { id, check } => {
+                if let Some(proxy) = self.proxies.iter_mut().find(|proxy| proxy.id == id) {
+                    proxy.check = check;
+                }
+            }
             Delta::PinnedMessage { chat_id, message } => {
                 self.pinned_chat = Some(chat_id);
                 self.pinned_message = message;

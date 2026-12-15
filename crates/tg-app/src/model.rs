@@ -276,6 +276,15 @@ pub struct ProxyInfo {
     pub host: String,
     pub port: u16,
     pub enabled: bool,
+    pub check: ProxyCheck,
+}
+
+/// Reachability of this endpoint, independent of route selection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProxyCheck {
+    Checking,
+    Available(std::time::Duration),
+    Unavailable,
 }
 
 /// Proxy creation request from the Settings proxy page.

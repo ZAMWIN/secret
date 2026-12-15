@@ -112,6 +112,8 @@ pub struct App {
     proxy_password: String,
     proxy_socks: bool,
     proxy_error: Option<String>,
+    proxy_menu: Option<Option<i32>>,
+    proxy_adding: bool,
     /// Folder form state (Track 3): title input.
     folder_form_title: String,
     /// Index into `FOLDER_ICON_CHOICES`.
@@ -273,6 +275,8 @@ impl Default for App {
             proxy_password: String::new(),
             proxy_socks: false,
             proxy_error: None,
+            proxy_menu: None,
+            proxy_adding: false,
             folder_form_title: String::new(),
             folder_form_icon: 0,
             folder_editing: None,
@@ -676,6 +680,7 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::Action(action) => {
+            app.proxy_menu = None;
             if matches!(
                 action,
                 UserAction::SelectChat(_) | UserAction::Vote { .. } | UserAction::Logout
@@ -1306,6 +1311,26 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             app.settings_page = SettingsPage::Root;
             Task::none()
         }
+        Message::ProxyMenu(id) => {
+            app.proxy_menu = (app.proxy_menu != Some(id)).then_some(id);
+            Task::none()
+        }
+        Message::ProxyAdd => {
+            app.proxy_menu = None;
+            app.proxy_adding = true;
+            Task::none()
+        }
+        Message::ProxyCancel => {
+            app.proxy_adding = false;
+            app.proxy_error = None;
+            app.proxy_host.clear();
+            app.proxy_port.clear();
+            app.proxy_username.clear();
+            app.proxy_password.clear();
+            app.proxy_secret.clear();
+            app.proxy_socks = false;
+            Task::none()
+        }
         Message::ProxyFormEdited { field, value } => {
             match field {
                 0 => app.proxy_host = value,
@@ -1426,10 +1451,10 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
         Message::ProxyAddSubmit => {
             match build_proxy_spec(app) {
                 Ok(spec) => {
-                    app.proxy_secret.clear();
-                    app.proxy_password.clear();
-                    app.proxy_error = None;
-                    send(app, UserAction::AddProxy { spec });
+                    if send(app, UserAction::AddProxy { spec }) {
+                        return update(app, Message::ProxyCancel);
+                    }
+                    app.proxy_error = Some("Not connected".into());
                 }
                 Err(error) => app.proxy_error = Some(error),
             }
@@ -1845,6 +1870,15 @@ fn key_event(app: &mut App, event: keyboard::Event) -> Task<Message> {
         return Task::none();
     };
     if matches!(key, keyboard::Key::Named(keyboard::key::Named::Escape)) {
+        if app.settings_open && app.settings_page == SettingsPage::Proxy {
+            if app.proxy_menu.take().is_some() {
+                return Task::none();
+            }
+            if app.proxy_adding {
+                return update(app, Message::ProxyCancel);
+            }
+            return update(app, Message::SettingsBack);
+        }
         if app.menu.is_some() {
             return update(app, Message::CloseMenu);
         }
@@ -2109,7 +2143,11 @@ pub fn view(app: &App) -> Element<'_, Message> {
     } else if app.settings_open {
         Some((
             center_widget(opaque(settings_panel(app, &tokens))).into(),
-            Message::ToggleSettings,
+            if app.proxy_adding {
+                Message::ProxyCancel
+            } else {
+                Message::ToggleSettings
+            },
         ))
     } else if app.about_open {
         Some((
@@ -2456,12 +2494,8 @@ fn settings_panel<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message
             true,
             settings_advanced_page(app, tokens),
         ),
-        SettingsPage::Proxy => settings_card(
-            tokens,
-            "Proxy settings",
-            true,
-            settings_proxy_page(app, tokens),
-        ),
+        SettingsPage::Proxy if app.proxy_adding => proxy_editor(app, tokens),
+        SettingsPage::Proxy => settings_proxy_page(app, tokens),
         SettingsPage::Folders => settings_card(
             tokens,
             "Chat Folders",
@@ -3031,6 +3065,7 @@ fn proxy_field<'a>(
 ) -> Element<'a, Message> {
     text_input(placeholder, value)
         .on_input(move |v| Message::ProxyFormEdited { field, value: v })
+        .secure(matches!(field, 2 | 4))
         .padding(8)
         .width(Fill)
         .style(Tokens::ghost_input(
@@ -3042,66 +3077,125 @@ fn proxy_field<'a>(
 }
 
 fn settings_proxy_page<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message> {
-    let mut body = column![
-        text("Registered proxies apply immediately on top of the startup route (Direct / MTProto / SOCKS bridge).")
-            .size(12)
-            .color(tokens.muted),
-        setting_button(
-            "Disable proxy",
-            Message::Action(UserAction::DisableProxies),
-            tokens,
-        ),
+    use tg_app::model::ProxyCheck;
+    let menu = |id| {
+        button(text("⋮").size(20))
+            .padding([3, 12])
+            .on_press(Message::ProxyMenu(id))
+            .style(Tokens::flat_button(tokens.window_bg, tokens.muted))
+    };
+    let header = row![
+        text("Proxy settings").size(18).color(tokens.text),
+        Space::new().width(Fill),
+        menu(None)
     ]
-    .spacing(6)
-    .width(Fill);
+    .align_y(iced::Center);
+    let mut body = column![header].spacing(10);
+    if app.proxy_menu == Some(None) {
+        body = body.push(setting_button(
+            "Check all proxies",
+            Message::Action(UserAction::RefreshProxies),
+            tokens,
+        ));
+    }
+    let selected = app.state.proxies.iter().any(|p| p.enabled);
+    body = body.push(iced::widget::radio("Disable proxy", false, Some(selected), |_| Message::Action(UserAction::DisableProxies)).size(18))
+        .push(iced::widget::radio("Use custom proxy", true, Some(selected), |_| {
+            app.state.proxies.first().map_or(Message::ProxyAdd, |p| Message::Action(UserAction::SetProxyEnabled {id:p.id, enabled:true}))
+        }).size(18))
+        .push(text("Select a server to connect. The time below each server shows its response to a Telegram connection check.").size(13).color(tokens.muted));
+    let mut list = column![].spacing(4).width(Fill);
     for proxy in &app.state.proxies {
-        let dot = if proxy.enabled {
-            text("●").size(13).color(tokens.link)
-        } else {
-            text("○").size(13).color(tokens.muted)
+        let id = proxy.id;
+        let (label, color) = match proxy.check {
+            ProxyCheck::Checking => ("checking…".into(), tokens.muted),
+            ProxyCheck::Available(time) => {
+                (format!("available · {} ms", time.as_millis()), tokens.link)
+            }
+            ProxyCheck::Unavailable => ("unavailable".into(), tokens.danger),
         };
-        let status = if proxy.enabled {
-            text("online").size(12).color(tokens.link)
+        let host = if proxy.host.contains(':') {
+            format!("[{}]", proxy.host)
         } else {
-            text("disabled").size(12).color(tokens.muted)
+            proxy.host.clone()
         };
-        let toggle_label: &'static str = if proxy.enabled { "Disable" } else { "Enable" };
-        body = body.push(
-            row![
-                dot,
-                column![
-                    text(format!("{} {}:{}", proxy.kind, proxy.host, proxy.port))
-                        .size(13)
-                        .color(tokens.text),
-                    status,
-                ]
-                .spacing(0),
-                Space::new().width(Fill),
-                button(text(toggle_label).size(12).color(tokens.link))
-                    .on_press(Message::Action(UserAction::SetProxyEnabled {
-                        id: proxy.id,
-                        enabled: !proxy.enabled,
-                    }))
-                    .style(Tokens::flat_button(tokens.window_bg, tokens.link)),
-                button(text("Remove").size(12).color(tokens.danger))
-                    .on_press(Message::Action(UserAction::RemoveProxy { id: proxy.id }))
-                    .style(Tokens::flat_button(tokens.window_bg, tokens.danger)),
+        let select = Message::Action(UserAction::SetProxyEnabled { id, enabled: true });
+        let line = row![
+            text(if proxy.enabled { "●" } else { "○" }).color(if proxy.enabled {
+                tokens.link
+            } else {
+                tokens.muted
+            }),
+            column![
+                text(format!("{}   {host}:{}", proxy.kind, proxy.port))
+                    .size(14)
+                    .color(tokens.text),
+                text(label).size(12).color(color)
             ]
-            .spacing(10)
-            .padding([6, 10])
-            .align_y(iced::alignment::Vertical::Center),
+            .spacing(3)
+            .width(Fill)
+        ]
+        .spacing(12)
+        .align_y(iced::Center);
+        list = list.push(
+            row![
+                button(line)
+                    .width(Fill)
+                    .padding([8, 4])
+                    .on_press(select)
+                    .style(Tokens::flat_button(tokens.window_bg, tokens.text)),
+                menu(Some(id))
+            ]
+            .align_y(iced::Center),
         );
+        if app.proxy_menu == Some(Some(id)) {
+            list = list.push(setting_button(
+                "Remove",
+                Message::Action(UserAction::RemoveProxy { id }),
+                tokens,
+            ));
+        }
     }
-    if app.proxy_error.is_none() && app.state.proxies.is_empty() {
-        body = body.push(
-            text("No proxies registered yet.")
-                .size(12)
-                .color(tokens.muted),
-        );
+    if app.state.proxies.is_empty() {
+        list = list.push(text("No proxies added").size(13).color(tokens.muted));
     }
-    body = body
-        .push(container(Space::new().height(1).width(Fill)).style(Tokens::panel(tokens.divider)))
-        .push(section_label("Add proxy", tokens))
+    let footer = row![
+        Space::new().width(Fill),
+        proxy_button("Close", Message::SettingsBack, tokens),
+        proxy_button("Add proxy", Message::ProxyAdd, tokens)
+    ]
+    .spacing(10);
+    container(
+        column![
+            scrollable(body.push(list))
+                .height(Fill)
+                .style(Tokens::themed_scrollbar),
+            footer
+        ]
+        .spacing(12)
+        .padding(20),
+    )
+    .width(420)
+    .height(app.window_height.saturating_sub(40).min(570) as f32)
+    .style(Tokens::card(tokens.window_bg, tokens.divider))
+    .into()
+}
+
+fn proxy_button(
+    label: &'static str,
+    message: Message,
+    tokens: &ThemeTokens,
+) -> Element<'static, Message> {
+    button(text(label).size(14))
+        .on_press(message)
+        .padding([7, 10])
+        .style(Tokens::flat_button(tokens.window_bg, tokens.link))
+        .into()
+}
+
+fn proxy_editor<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message> {
+    let mut body = column![text("Add proxy").size(18).color(tokens.text)]
+        .spacing(10)
         .push(toggle_row(
             "Use SOCKS5 (off = MTProto)",
             app.proxy_socks,
@@ -3140,8 +3234,15 @@ fn settings_proxy_page<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Me
     if let Some(error) = &app.proxy_error {
         body = body.push(text(error.clone()).size(12).color(tokens.danger));
     }
-    body = body.push(setting_button("Add proxy", Message::ProxyAddSubmit, tokens));
-    body.into()
+    body = body.push(row![
+        Space::new().width(Fill),
+        proxy_button("Cancel", Message::ProxyCancel, tokens),
+        proxy_button("Save", Message::ProxyAddSubmit, tokens)
+    ]);
+    container(body.padding(20))
+        .width(420)
+        .style(Tokens::card(tokens.window_bg, tokens.divider))
+        .into()
 }
 
 /// Boolean setting row: label left, pill toggle right (ported

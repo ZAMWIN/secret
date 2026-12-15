@@ -176,6 +176,13 @@ pub trait TgClient: Send + Sync + 'static {
     fn proxies(&self) -> impl Future<Output = anyhow::Result<Vec<crate::model::ProxyInfo>>> + Send {
         std::future::ready(Ok(Vec::new()))
     }
+    /// Probe one registered endpoint without changing the selected route.
+    fn ping_proxy(
+        &self,
+        _id: i32,
+    ) -> impl Future<Output = anyhow::Result<std::time::Duration>> + Send {
+        std::future::ready(Err(anyhow::anyhow!("proxy checks unavailable")))
+    }
     /// Register a proxy and enable it (default: unsupported).
     fn add_proxy(
         &self,

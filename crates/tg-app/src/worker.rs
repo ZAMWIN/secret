@@ -56,6 +56,7 @@ pub struct Worker<C: TgClient> {
     retry_media: HashMap<i64, RetryMedia>,
     search_task: tokio::task::JoinSet<SearchOutcome>,
     menu_tasks: tokio::task::JoinSet<()>,
+    proxy_checks: tokio::task::JoinSet<(i32, crate::model::ProxyCheck)>,
 }
 
 enum RetryMedia {
@@ -154,6 +155,7 @@ impl<C: TgClient> Worker<C> {
             retry_media: HashMap::new(),
             search_task: tokio::task::JoinSet::new(),
             menu_tasks: tokio::task::JoinSet::new(),
+            proxy_checks: tokio::task::JoinSet::new(),
         }
     }
 
@@ -190,6 +192,9 @@ impl<C: TgClient> Worker<C> {
                     }
                 }
                 Some(Ok(result)) = self.search_task.join_next(), if !self.search_task.is_empty() => self.finish_search(result),
+                Some(Ok((id, check))) = self.proxy_checks.join_next(), if !self.proxy_checks.is_empty() => {
+                    self.apply(Delta::ProxyChecked {id, check});
+                }
             }
         }
     }
@@ -201,6 +206,7 @@ impl<C: TgClient> Worker<C> {
             self.menu_tasks.abort_all();
         }
         if matches!(delta, Delta::SignedOut) {
+            self.proxy_checks = tokio::task::JoinSet::new();
             self.retry_media.clear();
         }
         self.state.apply(delta.clone());
@@ -856,9 +862,38 @@ impl<C: TgClient> Worker<C> {
 
     /// Reload the registered proxy list into State.
     async fn refresh_proxies(&mut self) {
-        if let Ok(proxies) = self.client.proxies().await {
-            self.apply(Delta::Proxies(proxies));
+        use crate::model::ProxyCheck;
+        let proxies = match self.client.proxies().await {
+            Ok(proxies) => proxies,
+            Err(error) => {
+                if !is_ignored_error(&error) {
+                    self.apply(Delta::Toast("Could not refresh proxies".into()));
+                }
+                return;
+            }
+        };
+        // Dropping the old set also discards completed results from before an edit.
+        self.proxy_checks = tokio::task::JoinSet::new();
+        let slots = Arc::new(tokio::sync::Semaphore::new(4));
+        for proxy in &proxies {
+            let id = proxy.id;
+            let client = Arc::clone(&self.client);
+            let slots = Arc::clone(&slots);
+            self.proxy_checks.spawn(async move {
+                let _permit = slots.acquire().await;
+                let check = match tokio::time::timeout(
+                    std::time::Duration::from_secs(10),
+                    client.ping_proxy(id),
+                )
+                .await
+                {
+                    Ok(Ok(time)) => ProxyCheck::Available(time),
+                    _ => ProxyCheck::Unavailable,
+                };
+                (id, check)
+            });
         }
+        self.apply(Delta::Proxies(proxies));
     }
 
     /// Run a proxy mutation, refresh the list on success and surface
@@ -868,8 +903,7 @@ impl<C: TgClient> Worker<C> {
             Ok(()) => self.refresh_proxies().await,
             Err(error) => {
                 if !is_ignored_error(&error) {
-                    let reason = tg_core::tg::errors::sanitize_error_text(&format!("{error:#}"));
-                    self.apply(Delta::Status(Status::Error(format!("Proxy: {reason}"))));
+                    self.apply(Delta::Toast("Could not update proxy settings".into()));
                 }
             }
         }
@@ -3735,6 +3769,60 @@ mod tests {
             author_signature: String::new(),
             reactions: Vec::new(),
         }
+    }
+
+    #[tokio::test]
+    async fn proxy_checks_keep_distinct_entries_and_ignore_old_results() {
+        use crate::model::{ProxyCheck, ProxySpec, ProxySpecKind};
+        let mock = MockTg::new();
+        let mut worker = Worker::new(
+            mock.clone(),
+            mock.subscribe(),
+            mpsc::unbounded_channel().1,
+            mpsc::unbounded_channel().0,
+        );
+        for username in ["first", "second"] {
+            worker
+                .handle(UserAction::AddProxy {
+                    spec: ProxySpec {
+                        kind: ProxySpecKind::Socks5,
+                        host: "example.org".into(),
+                        port: 1080,
+                        username: username.into(),
+                        password: String::new(),
+                        secret: String::new(),
+                    },
+                })
+                .await;
+        }
+        assert_eq!(worker.state.proxies.len(), 2);
+        let first = worker.state.proxies[0].id;
+        let second = worker.state.proxies[1].id;
+        assert_ne!(first, second);
+        assert!(worker.state.proxies[1].enabled);
+        worker
+            .handle(UserAction::SetProxyEnabled {
+                id: first,
+                enabled: true,
+            })
+            .await;
+        assert!(worker.state.proxies[0].enabled && !worker.state.proxies[1].enabled);
+        assert!(worker
+            .state
+            .proxies
+            .iter()
+            .all(|p| p.check == ProxyCheck::Checking));
+        worker.handle(UserAction::RemoveProxy { id: second }).await;
+        while let Some(Ok((id, check))) = worker.proxy_checks.join_next().await {
+            worker.apply(Delta::ProxyChecked { id, check });
+        }
+        assert_eq!(worker.state.proxies.len(), 1);
+        assert!(matches!(
+            worker.state.proxies[0].check,
+            ProxyCheck::Available(_)
+        ));
+        worker.handle(UserAction::DisableProxies).await;
+        assert!(!worker.state.proxies[0].enabled);
     }
 
     fn fixture() -> (

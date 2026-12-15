@@ -203,6 +203,10 @@ pub enum Delta {
     Me(Me),
     /// Registered proxies refreshed for the Settings proxy page.
     Proxies(Vec<crate::model::ProxyInfo>),
+    ProxyChecked {
+        id: i32,
+        check: crate::model::ProxyCheck,
+    },
     /// Pinned message for a chat refreshed (`None` = no pin).
     PinnedMessage {
         chat_id: ChatId,

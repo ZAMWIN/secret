@@ -57,7 +57,8 @@ call.
 | `get_authorization_state` | Kicks the update stream; response deliberately discarded. |
 | `set_tdlib_parameters` | Applies DB/files dirs + api_id/api_hash + `use_test_dc` (`TdClient::configure`; test-DC opt-in via `TG_TD_USE_TEST_DC=1` in tg-app startup, paired with the separate `tdlib-test` directory — see MANUAL_TESTS). |
 | `add_proxy` | Registers proxy before first connection: SOCKS5 (`ProxyTypeSocks5`, local bridge) or MTProto (`ProxyTypeMtproto`, native, hex secret). Only after parameters. Also the Settings proxy page add-form (via `td_core::call_mutating`, enabled immediately). |
-| `get_proxies` / `edit_proxy` / `remove_proxy` | Settings proxy page list + per-row enable/disable (`edit_proxy` re-sends the registered object with the new flag) + remove; `disable_proxy` backs the page's Disable-proxy row. Mapped through `map_proxy` (credentials dropped before reaching the UI model). |
+| `get_proxies` / `enable_proxy` / `remove_proxy` | Address rows by registered id. `map_proxy` drops credentials. Use `disable_proxy` for direct mode. |
+| `ping_proxy` | Resolve the id to the registered object inside the adapter. Pass `Some(proxy)` because `None` checks a direct route. Convert `Seconds` to a duration. Refresh replaces all pending checks. |
 | `disable_proxy` | Direct route: clears any proxy left on the shared client by a previous session, so Direct does not silently stay proxied. |
 | `get_option` | Reads `version` for the pinned-version gate (runtime tdjson version vs pinned 1.8.61; mismatch hard-fails unless `TG_RS_ALLOW_TD_VERSION_MISMATCH=1`). |
 | `set_authentication_phone_number` | Submit phone; answer raced in `next_step`, state arrives as update. |

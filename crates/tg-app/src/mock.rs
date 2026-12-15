@@ -23,6 +23,8 @@ use crate::model::{
 
 /// Mutable fixture state behind a short-lived lock.
 struct MockData {
+    proxies: Vec<crate::model::ProxyInfo>,
+    next_proxy: i32,
     chats: Vec<Chat>,
     messages: BTreeMap<ChatId, Vec<Message>>,
     next_id: i64,
@@ -79,6 +81,8 @@ impl MockTg {
         messages.insert(11, team_history());
         Self {
             data: Arc::new(Mutex::new(MockData {
+                proxies: Vec::new(),
+                next_proxy: 1,
                 chats,
                 messages,
                 next_id: 1_000,
@@ -544,6 +548,64 @@ fn td_406() -> anyhow::Error {
 }
 
 impl TgClient for MockTg {
+    async fn proxies(&self) -> anyhow::Result<Vec<crate::model::ProxyInfo>> {
+        Ok(self.lock().proxies.clone())
+    }
+
+    async fn ping_proxy(&self, id: i32) -> anyhow::Result<std::time::Duration> {
+        anyhow::ensure!(
+            self.lock()
+                .proxies
+                .iter()
+                .any(|p| p.id == id && p.host != "offline.invalid"),
+            "unavailable"
+        );
+        Ok(std::time::Duration::from_millis(42))
+    }
+
+    async fn add_proxy(&self, spec: crate::model::ProxySpec) -> anyhow::Result<()> {
+        let mut data = self.lock();
+        let id = data.next_proxy;
+        data.next_proxy += 1;
+        for p in &mut data.proxies {
+            p.enabled = false;
+        }
+        data.proxies.push(crate::model::ProxyInfo {
+            id,
+            kind: match spec.kind {
+                crate::model::ProxySpecKind::Mtproto => "MTProto",
+                crate::model::ProxySpecKind::Socks5 => "SOCKS5",
+            }
+            .into(),
+            host: spec.host,
+            port: spec.port,
+            enabled: true,
+            check: crate::model::ProxyCheck::Checking,
+        });
+        Ok(())
+    }
+
+    async fn set_proxy_enabled(&self, id: i32, enabled: bool) -> anyhow::Result<()> {
+        let mut data = self.lock();
+        anyhow::ensure!(data.proxies.iter().any(|p| p.id == id), "unknown proxy");
+        for proxy in &mut data.proxies {
+            proxy.enabled = enabled && proxy.id == id;
+        }
+        Ok(())
+    }
+
+    async fn disable_proxies(&self) -> anyhow::Result<()> {
+        for proxy in &mut self.lock().proxies {
+            proxy.enabled = false;
+        }
+        Ok(())
+    }
+
+    async fn remove_proxy(&self, id: i32) -> anyhow::Result<()> {
+        self.lock().proxies.retain(|p| p.id != id);
+        Ok(())
+    }
+
     async fn chats(&self) -> anyhow::Result<Vec<Chat>> {
         let data = self.lock();
         #[cfg(test)]
