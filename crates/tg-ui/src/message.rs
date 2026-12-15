@@ -56,7 +56,10 @@ pub enum Message {
     /// Search field changed; debounced before `CommitSearch`.
     SearchInput(String),
     /// Debounce timer fired; carries the query's epoch.
-    CommitSearch { query: String, epoch: u64 },
+    CommitSearch {
+        query: String,
+        epoch: u64,
+    },
     /// The single in-flight background draft write has completed.
     DraftSaved(Option<String>),
     /// The single in-flight background preferences write has completed.
@@ -68,7 +71,10 @@ pub enum Message {
     /// Back to the settings root page.
     SettingsBack,
     /// Proxy form field edited: 0 host, 1 port, 2 secret, 3 username, 4 password.
-    ProxyFormEdited { field: u8, value: String },
+    ProxyFormEdited {
+        field: u8,
+        value: String,
+    },
     /// Swap the proxy form kind (`MTProto` <-> SOCKS5).
     ProxyKindToggle,
     /// Submit the proxy form (validates, then sends `AddProxy`).
@@ -82,11 +88,18 @@ pub enum Message {
     /// Switch the composer emoji panel tab (Emoji / Stickers / GIFs).
     SelectEmojiTab(crate::composer::EmojiTab),
     /// Open the available-reactions picker for one message (RX-4).
-    OpenReactionPicker { chat: i64, id: i64 },
+    OpenReactionPicker {
+        chat: i64,
+        id: i64,
+    },
     /// Close the reaction picker without choosing.
     CloseReactionPicker,
     /// Open the read-only text-selection overlay for one message.
-    OpenTextSelection { chat: i64, id: i64, text: String },
+    OpenTextSelection {
+        chat: i64,
+        id: i64,
+        text: String,
+    },
     /// Text-editor action inside the selection overlay (edits ignored).
     TextSelectionAction(iced::widget::text_editor::Action),
     /// Close the text-selection overlay.
@@ -112,9 +125,15 @@ pub enum Message {
     /// Toggle the About/diagnostics panel.
     ToggleAbout,
     /// Measured `TDLib` db/files directory sizes for About (bytes each).
-    AboutSizes { db: u64, files: u64 },
+    AboutSizes {
+        db: u64,
+        files: u64,
+    },
     /// Open a search hit: select its chat and jump to the message.
-    OpenSearchHit { chat: i64, id: Option<i64> },
+    OpenSearchHit {
+        chat: i64,
+        id: Option<i64>,
+    },
     /// Open the system file picker for an attachment.
     PickFile,
     /// The picker closed; `Some` is the chosen path.
@@ -136,7 +155,10 @@ pub enum Message {
     /// The clipboard write finished; show a short confirmation.
     Copied,
     /// Pick a destination chat for this message.
-    StartForward { chat: i64, id: i64 },
+    StartForward {
+        chat: i64,
+        id: i64,
+    },
     /// Leave forward mode without sending.
     CancelForward,
     /// Open a validated web link in the system browser.
@@ -147,8 +169,13 @@ pub enum Message {
     KeyEvent(keyboard::Event),
     /// Open a context menu for a row or bubble.
     OpenMenu(ContextTarget),
+    MenuPointer(iced::Point),
+    ExpandReactions,
     /// Open an image in the full-screen photo viewer.
-    OpenPhoto { chat: i64, id: i64 },
+    OpenPhoto {
+        chat: i64,
+        id: i64,
+    },
     /// Close the photo viewer.
     ClosePhoto,
     /// Zoom the photo viewer in one step.
@@ -158,7 +185,10 @@ pub enum Message {
     /// Return the photo viewer to fit-to-window.
     PhotoZoomReset,
     /// Ask for confirmation before contacting Telegram.
-    ConfirmDelete { chat: i64, id: i64 },
+    ConfirmDelete {
+        chat: i64,
+        id: i64,
+    },
     /// Dismiss any open menu or overlay.
     CloseMenu,
     /// Hide the right-docked profile panel.
@@ -166,25 +196,38 @@ pub enum Message {
     /// Dismiss the pinned-message bar for this session (no unpin).
     DismissPinnedBar,
     /// Ask to confirm clearing a chat's history (modal box).
-    ConfirmClearHistory { chat: i64 },
+    ConfirmClearHistory {
+        chat: i64,
+    },
     /// Ask to confirm deleting a chat (modal box).
-    ConfirmDeleteChat { chat: i64 },
+    ConfirmDeleteChat {
+        chat: i64,
+    },
     /// Ask to confirm deleting a custom folder (modal box).
-    ConfirmDeleteFolder { server_id: i32 },
+    ConfirmDeleteFolder {
+        server_id: i32,
+    },
     /// Start a fresh folder form.
     FoldersNew,
     /// Edit a custom folder by app folder id (form prefill).
-    FoldersEdit { folder_id: i64 },
+    FoldersEdit {
+        folder_id: i64,
+    },
     /// Folder form title edited.
     FolderTitleEdited(String),
     /// Cycle the folder icon choice (-1/+1).
-    FolderIconCycle { dir: i8 },
+    FolderIconCycle {
+        dir: i8,
+    },
     /// Toggle a folder form flag by index (see `settings_folders_page`).
     FolderBoolToggle(usize),
     /// Toggle a chat in the form's pinned list.
     FolderPinToggle(i64),
     /// Move a folder up/down in the list order.
-    FolderMove { folder_id: i64, dir: i8 },
+    FolderMove {
+        folder_id: i64,
+        dir: i8,
+    },
     /// Submit the folder form (create or edit).
     FolderSave,
     /// Reset the folder form.
@@ -218,7 +261,10 @@ pub enum Message {
         at_bottom: bool,
     },
     /// Sidebar viewport moved; the dialog rows have a fixed height.
-    SidebarScrolled { offset: f32, height: f32 },
+    SidebarScrolled {
+        offset: f32,
+        height: f32,
+    },
     /// Use actual window dimensions for layout after resizing.
     Resized(iced::Size),
     /// Periodic tick used to expire typing indicators.

@@ -1456,6 +1456,23 @@ impl TgClient for TdTg {
         }
     }
 
+    async fn menu_rights(&self, chat: ChatId, id: MsgId) -> Result<crate::model::MenuRights> {
+        let tdlib_rs::enums::MessageProperties::MessageProperties(properties) = td_core::call(
+            tdlib_rs::functions::get_message_properties(chat, id, self.client.id()),
+        )
+        .await?;
+        Ok(menu_rights(&properties))
+    }
+
+    async fn message_link(&self, chat: ChatId, id: MsgId) -> Result<String> {
+        let tdlib_rs::enums::MessageLink::MessageLink(link) = td_core::call(
+            tdlib_rs::functions::get_message_link(chat, id, 0, false, false, self.client.id()),
+        )
+        .await?;
+        anyhow::ensure!(!link.link.is_empty(), "empty message link");
+        Ok(link.link)
+    }
+
     async fn available_reactions(&self, chat_id: ChatId, id: MsgId) -> Result<Vec<String>> {
         let response = td_core::call(tdlib_rs::functions::get_message_available_reactions(
             chat_id,
@@ -2014,6 +2031,19 @@ const fn formatted(content: &MessageContent) -> Option<&tdlib_rs::types::Formatt
         MessageContent::MessageVoiceNote(note) => Some(&note.caption),
         MessageContent::MessageAudio(audio) => Some(&audio.caption),
         _ => None,
+    }
+}
+
+fn menu_rights(p: &tdlib_rs::types::MessageProperties) -> crate::model::MenuRights {
+    crate::model::MenuRights {
+        reply: p.can_be_replied,
+        edit: p.can_be_edited,
+        pin: p.can_be_pinned,
+        copy: p.can_be_copied,
+        link: p.can_get_link,
+        forward: p.can_be_forwarded,
+        delete_self: p.can_be_deleted_only_for_self,
+        revoke: p.can_be_deleted_for_all_users,
     }
 }
 
@@ -3211,6 +3241,19 @@ mod tests {
         )
         .expect("wire message parses");
         assert_eq!(super::map_message(&raw).author_signature, "Alice (admin)");
+    }
+
+    #[test]
+    fn menu_rights_keep_local_delete_separate_from_revoke() {
+        let props = tdlib_rs::types::MessageProperties {
+            can_be_deleted_only_for_self: true,
+            can_get_link: true,
+            can_be_replied: true,
+            ..Default::default()
+        };
+        let rights = super::menu_rights(&props);
+        assert!(rights.delete_self && rights.link && rights.reply);
+        assert!(!rights.revoke && !rights.edit && !rights.copy && !rights.forward && !rights.pin);
     }
 
     #[test]

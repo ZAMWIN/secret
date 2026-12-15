@@ -31,6 +31,7 @@ use tokio::sync::mpsc;
 use crate::composer;
 use crate::feed;
 use crate::message::{ContextTarget, Message, SettingsPage};
+use crate::message_menu;
 use crate::rail;
 use crate::sidebar;
 use crate::theme::{ThemeTokens, ThemeTokens as Tokens};
@@ -78,6 +79,8 @@ pub struct App {
     connection_attempt: u64,
     /// Open context menu target.
     pub menu: Option<ContextTarget>,
+    popup: message_menu::Popup,
+    pointer: iced::Point,
     pending_delete: Option<(i64, i64)>,
     /// Last visible short status.
     pub notice: String,
@@ -324,6 +327,8 @@ impl Default for App {
             login_error: None,
             connection_attempt: 0,
             menu: None,
+            popup: message_menu::Popup::default(),
+            pointer: iced::Point::ORIGIN,
             pending_delete: None,
             notice: String::new(),
             notice_since: None,
@@ -421,6 +426,24 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
                 send(app, UserAction::RestoreUnsent(unsent));
             }
             request_visible_sidebar_avatars(app);
+            Task::none()
+        }
+        Message::Delta(Delta::CopyLink(link)) => update(app, Message::Copy(link)),
+        Message::Delta(Delta::MenuRights { request, rights }) => {
+            if request == app.popup.request
+                && matches!(app.menu, Some(ContextTarget::Message { .. }))
+            {
+                app.popup.failed = rights.is_none();
+                app.popup.rights = rights;
+            }
+            Task::none()
+        }
+        Message::Delta(Delta::MenuReactions { request, emojis }) => {
+            if request == app.popup.request
+                && matches!(app.menu, Some(ContextTarget::Message { .. }))
+            {
+                app.popup.emojis = Some(emojis);
+            }
             Task::none()
         }
         Message::Delta(delta) => {
@@ -584,6 +607,16 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
                 _ => None,
             };
             app.state.apply(delta);
+            if matches!(app.menu, Some(ContextTarget::Message { .. }))
+                && !app
+                    .state
+                    .open_messages()
+                    .iter()
+                    .any(|m| message_menu::matches(app.menu, m))
+            {
+                app.menu = None;
+                app.pending_delete = None;
+            }
             if let (Some(tray), Some((title, snippet))) = (&app.tray, &balloon) {
                 tray.show_balloon(title, snippet);
             }
@@ -724,8 +757,16 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
                 app.menu = None;
                 app.pending_delete = None;
             }
+            let focus = matches!(
+                action,
+                UserAction::Reply { .. } | UserAction::BeginEdit { .. }
+            );
             send(app, action);
-            Task::none()
+            if focus {
+                operation::focus(composer::input_id())
+            } else {
+                Task::none()
+            }
         }
         Message::ComposerInput(text) => {
             app.state.apply(Delta::Draft(text));
@@ -939,7 +980,37 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::KeyEvent(event) => key_event(app, event),
+        Message::MenuPointer(point) => {
+            app.pointer = point;
+            Task::none()
+        }
+        Message::ExpandReactions => {
+            app.popup.expanded = true;
+            Task::none()
+        }
         Message::OpenMenu(target) => {
+            let request = app.popup.request.wrapping_add(1);
+            app.popup = message_menu::Popup {
+                request,
+                anchor: app.pointer,
+                ..Default::default()
+            };
+            if let ContextTarget::Message { chat, id } = target {
+                if app.state.selected != Some(chat) {
+                    return Task::none();
+                }
+                if id > 0
+                    && app.state.open_messages().iter().any(|m| {
+                        m.id == id
+                            && matches!(
+                                m.state,
+                                tg_app::model::SendState::Sent | tg_app::model::SendState::Read
+                            )
+                    })
+                {
+                    app.popup.failed = !send(app, UserAction::RequestMenu { chat, id, request });
+                }
+            }
             app.pending_delete = None;
             // Panels are mutually exclusive: opening a menu closes the
             // drawer/settings/about stack instead of painting over it.
@@ -961,9 +1032,6 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
         Message::CloseMenu => {
             app.menu = None;
             app.pending_delete = None;
-            app.photo_viewer = None;
-            app.emoji_close();
-            app.search_open = false;
             Task::none()
         }
         Message::CloseProfile => {
@@ -972,6 +1040,10 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
         }
         Message::WindowFocus(focused) => {
             app.window_focused = focused;
+            if !focused {
+                app.menu = None;
+                app.pending_delete = None;
+            }
             Task::none()
         }
         Message::TrayClicked => iced::window::oldest().then(|id| match id {
@@ -1761,6 +1833,9 @@ fn key_event(app: &mut App, event: keyboard::Event) -> Task<Message> {
         return Task::none();
     };
     if matches!(key, keyboard::Key::Named(keyboard::key::Named::Escape)) {
+        if app.menu.is_some() {
+            return update(app, Message::CloseMenu);
+        }
         if app.photo_viewer.take().is_some() {
             return Task::none();
         }
@@ -1779,6 +1854,9 @@ fn key_event(app: &mut App, event: keyboard::Event) -> Task<Message> {
         } else {
             send(app, UserAction::CancelReply);
         }
+        return Task::none();
+    }
+    if app.menu.is_some() {
         return Task::none();
     }
     let logged_in = matches!(app.state.login, LoginStep::LoggedIn);
@@ -1853,8 +1931,6 @@ pub fn view(app: &App) -> Element<'_, Message> {
             app.feed_revision,
             chat_width,
             app.preferences.font_percent,
-            app.menu,
-            app.pending_delete,
             app.poll_selection.clone(),
         ),
         None => center_widget(
@@ -1926,20 +2002,6 @@ pub fn view(app: &App) -> Element<'_, Message> {
     {
         center_stack = center_stack.push(overlay(text_selection_panel(app, &tokens)));
     }
-    if let Some(ContextTarget::Chat(id)) = app.menu {
-        if let Some(row) = app.state.chats.iter().find(|row| row.id == id) {
-            // The ⋮ menu drops from the header's right edge, not the
-            // feed's top-left (owner screenshot check).
-            center_stack = center_stack.push(
-                container(chat_menu(id, row.pinned, row.archived, row.muted, &tokens))
-                    .width(Fill)
-                    .height(Fill)
-                    .align_x(iced::alignment::Horizontal::Right)
-                    .align_y(iced::alignment::Vertical::Top)
-                    .padding([8, 8]),
-            );
-        }
-    }
     chat = chat.push(center_stack.width(Fill).height(Fill));
     if app.state.selected.is_some() {
         chat = chat.push(composer::view(
@@ -1980,7 +2042,52 @@ pub fn view(app: &App) -> Element<'_, Message> {
         .height(Fill)
         .style(Tokens::panel(tokens.window_bg))
         .into();
-    let modal = if let Some(card) = confirm_card(app, &tokens) {
+    let viewport = iced::Size::new(app.window_width as f32, app.window_height as f32);
+    let mut deletion = None;
+    match app.menu {
+        Some(ContextTarget::Chat(id)) => {
+            if let Some(row) = app.state.chats.iter().find(|row| row.id == id) {
+                let panel = chat_menu(id, row.pinned, row.archived, row.muted, &tokens);
+                return message_menu::layer(
+                    shell,
+                    panel,
+                    app.popup.anchor,
+                    viewport,
+                    7. * 36. + 9.,
+                    &tokens,
+                );
+            }
+        }
+        Some(ContextTarget::Message { chat, id }) if app.state.selected == Some(chat) => {
+            if let Some(m) = app.state.open_messages().iter().find(|m| m.id == id) {
+                if app.pending_delete == Some((chat, id)) {
+                    if let Some(rights) = app.popup.rights {
+                        deletion = Some(message_menu::confirm(m, rights, &tokens));
+                    }
+                } else {
+                    let pinned = app.state.pinned_chat == Some(chat)
+                        && app
+                            .state
+                            .pinned_message
+                            .as_ref()
+                            .is_some_and(|p| p.id == id);
+                    let (panel, height) = message_menu::view(m, &app.popup, pinned, &tokens);
+                    return message_menu::layer(
+                        shell,
+                        panel,
+                        app.popup.anchor,
+                        viewport,
+                        height,
+                        &tokens,
+                    );
+                }
+            }
+        }
+        _ => {}
+    }
+    let modal = if let Some(card) = deletion {
+        Some((center_widget(opaque(card)).into(), Message::CloseMenu))
+    } else if let Some(card) = confirm_card(app, &tokens) {
         Some((center_widget(opaque(card)).into(), Message::ConfirmNo))
     } else if app.drawer_open {
         Some((
@@ -3766,117 +3873,66 @@ fn chat_menu(
     muted: bool,
     tokens: &ThemeTokens,
 ) -> Element<'static, Message> {
-    // Context-menu card (tdesktop ⋮ menu): icon + label rows on a
-    // shadowed rounded card, anchored under the header's ⋮ button
-    // by the caller (see the overlay stack in `view`).
-    fn item<'a>(
-        td_name: &'static str,
-        icon: &'static str,
-        label: &'static str,
-        message: Message,
-        tokens: &ThemeTokens,
-    ) -> Element<'a, Message> {
-        item_colored(td_name, icon, label, message, tokens, tokens.text)
-    }
-    fn item_colored<'a>(
-        td_name: &'static str,
-        icon: &'static str,
-        label: &'static str,
-        message: Message,
-        tokens: &ThemeTokens,
-        label_color: iced::Color,
-    ) -> Element<'a, Message> {
-        let glyph: Element<'a, Message> = crate::icons::td_icon(td_name, 18).map_or_else(
-            || crate::icons::icon(icon, 18).into(),
-            std::convert::Into::into,
-        );
-        button(
-            row![glyph, text(label).size(14).color(label_color)]
-                .spacing(10)
-                .align_y(iced::alignment::Vertical::Center),
-        )
-        .width(248)
-        .height(36)
-        .padding([0, 12])
-        .style(Tokens::flat_button(tokens.window_bg, tokens.text))
-        .on_press(message)
-        .into()
-    }
-    container(
-        column![
-            item(
-                "menu_profile__light",
-                "circle-user",
-                "Profile",
-                Message::Action(UserAction::OpenProfile(id)),
-                tokens
-            ),
-            item(
-                "menu_read__light",
-                "check",
-                "Mark read",
-                Message::Action(UserAction::MarkRead { chat: id }),
-                tokens
-            ),
-            item(
-                if pinned {
-                    "menu_unpin__light"
-                } else {
-                    "menu_pin__light"
-                },
-                "map-pin",
-                if pinned { "Unpin" } else { "Pin" },
-                Message::Action(UserAction::Pin {
-                    chat: id,
-                    pin: !pinned,
-                }),
-                tokens,
-            ),
-            item(
-                "menu_archive__light",
-                "archive",
-                if archived { "Unarchive" } else { "Archive" },
-                Message::Action(UserAction::Archive {
-                    chat: id,
-                    archive: !archived,
-                }),
-                tokens,
-            ),
-            item(
-                if muted {
-                    "menu_unmute__light"
-                } else {
-                    "menu_mute__light"
-                },
-                "bell-off",
-                if muted { "Unmute" } else { "Mute" },
-                Message::Action(UserAction::SetMuted {
-                    chat: id,
-                    muted: !muted,
-                }),
-                tokens,
-            ),
-            item(
-                "",
-                "trash",
-                "Clear history",
-                Message::ConfirmClearHistory { chat: id },
-                tokens,
-            ),
-            item_colored(
-                "menu_delete__light",
-                "trash",
-                "Delete chat",
-                Message::ConfirmDeleteChat { chat: id },
-                tokens,
-                tokens.danger,
-            ),
-            item("", "x", "Close", Message::CloseMenu, tokens),
-        ]
-        .spacing(2),
-    )
-    .padding(6)
-    .style(Tokens::card(tokens.window_bg, tokens.divider))
+    use message_menu::{divider, entry};
+    column![
+        entry(
+            "profile",
+            "Profile",
+            Message::Action(UserAction::OpenProfile(id)),
+            tokens
+        ),
+        entry(
+            "read",
+            "Mark as read",
+            Message::Action(UserAction::MarkRead { chat: id }),
+            tokens
+        ),
+        entry(
+            if pinned { "unpin" } else { "pin" },
+            if pinned { "Unpin" } else { "Pin" },
+            Message::Action(UserAction::Pin {
+                chat: id,
+                pin: !pinned
+            }),
+            tokens
+        ),
+        entry(
+            "archive",
+            if archived { "Unarchive" } else { "Archive" },
+            Message::Action(UserAction::Archive {
+                chat: id,
+                archive: !archived
+            }),
+            tokens
+        ),
+        entry(
+            if muted { "unmute" } else { "mute" },
+            if muted {
+                "Enable notifications"
+            } else {
+                "Mute"
+            },
+            Message::Action(UserAction::SetMuted {
+                chat: id,
+                muted: !muted
+            }),
+            tokens
+        ),
+        divider(tokens),
+        entry(
+            "storage",
+            "Clear history",
+            Message::ConfirmClearHistory { chat: id },
+            tokens
+        ),
+        entry(
+            "delete",
+            "Delete chat",
+            Message::ConfirmDeleteChat { chat: id },
+            tokens
+        ),
+    ]
+    .width(Fill)
     .into()
 }
 
@@ -4050,6 +4106,12 @@ pub fn subscription(app: &App) -> Subscription<Message> {
             _ => None,
         }),
         keyboard::listen().map(Message::KeyEvent),
+        iced::event::listen_with(|event, _, _| match event {
+            iced::Event::Mouse(iced::mouse::Event::CursorMoved { position }) => {
+                Some(Message::MenuPointer(position))
+            }
+            _ => None,
+        }),
         iced::window::close_requests().map(Message::CloseRequested),
         iced::window::resize_events().map(|(_, size)| Message::Resized(size)),
         time::every(Duration::from_secs(5)).map(|_| Message::Tick),
@@ -5315,6 +5377,29 @@ mod tests {
         assert!(!app.dirty_preferences);
         let _ = update(&mut app, Message::DraftSaved(None));
         assert!(app.closing_window.is_none());
+    }
+
+    #[test]
+    fn closing_the_popup_invalidates_late_results_and_keeps_reply_and_draft() {
+        let mut app = App::default();
+        app.state.selected = Some(10);
+        app.state.draft = "draft".into();
+        app.profile_open = true;
+        let target = ContextTarget::Message { chat: 10, id: 42 };
+        let _ = update(&mut app, Message::OpenMenu(target));
+        let request = app.popup.request;
+        let _ = update(&mut app, Message::CloseMenu);
+        let _ = update(&mut app, Message::OpenMenu(target));
+        let _ = update(
+            &mut app,
+            Message::Delta(Delta::MenuReactions {
+                request,
+                emojis: vec!["👍".into()],
+            }),
+        );
+        assert!(app.popup.emojis.is_none());
+        assert_eq!(app.state.draft, "draft");
+        assert!(app.profile_open);
     }
 
     #[test]

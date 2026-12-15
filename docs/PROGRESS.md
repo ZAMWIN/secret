@@ -199,3 +199,5 @@
 - 2026-12-14 15:10 +04:00 - TDLib content summaries. Checked the generated client enum against the pinned TL schema. Formatting, strict Clippy and workspace tests passed, including paid captions, contacts, calls, expired media, service events and absent preview fixtures. Manual-pending: T21 in [MANUAL_TESTS.md](MANUAL_TESTS.md).
 
 - 2026-12-14 15:40 +04:00 - Structured message cards. Added typed poll voting and checklist task updates, MockTg fixtures with link/poll/checklist/service rows, centered service events, and Iced cards with server-confirmed refresh. Gates: fmt check, strict Clippy, full workspace tests (214 tg-app tests and 112 tg-ui tests) passed; generated API check and doc links passed. Manual-pending: T22 in [MANUAL_TESTS.md](MANUAL_TESTS.md).
+
+- 2026-12-15 10:58 +04:00 - Owner-requested checkpoint of existing chat and message menus. Checked the pinned TDLib property and message link signatures. Mock and fixture tests cover popup requests and delete permissions. Manual-pending: compare popup placement and icons, check reactions, copied links and both delete scopes on the test DC.

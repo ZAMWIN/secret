@@ -358,6 +358,31 @@ pub trait TgClient: Send + Sync + 'static {
         id: MsgId,
         emoji: String,
     ) -> impl Future<Output = anyhow::Result<()>> + Send;
+    /// Backends without per-message permissions retain their existing actions.
+    fn menu_rights(
+        &self,
+        _chat: ChatId,
+        _id: MsgId,
+    ) -> impl Future<Output = anyhow::Result<crate::model::MenuRights>> + Send {
+        async {
+            Ok(crate::model::MenuRights {
+                reply: true,
+                edit: true,
+                pin: true,
+                copy: true,
+                forward: true,
+                revoke: true,
+                ..Default::default()
+            })
+        }
+    }
+    fn message_link(
+        &self,
+        _chat: ChatId,
+        _id: MsgId,
+    ) -> impl Future<Output = anyhow::Result<String>> + Send {
+        async { anyhow::bail!("message links unavailable") }
+    }
     /// Emoji reactions the account may add to one message (RX-4 picker),
     /// in display order, premium-gated and non-emoji kinds excluded.
     fn available_reactions(

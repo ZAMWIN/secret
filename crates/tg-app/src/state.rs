@@ -427,7 +427,13 @@ impl State {
             Delta::Status(status) => self.status = status,
             Delta::Loading(loading) => self.loading = loading,
             Delta::EmojiToggle => self.emoji_open = !self.emoji_open,
-            Delta::LoginIdle | Delta::LoginError(_) | Delta::Toast(_) | Delta::ScrollTo { .. } => {}
+            Delta::MenuRights { .. }
+            | Delta::MenuReactions { .. }
+            | Delta::CopyLink(_)
+            | Delta::LoginIdle
+            | Delta::LoginError(_)
+            | Delta::Toast(_)
+            | Delta::ScrollTo { .. } => {}
         }
     }
 

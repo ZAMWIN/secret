@@ -375,7 +375,7 @@ fn dialog_row(
         .spacing(CONTENT_GAP)
         .padding([ROW_PADDING_V, ROW_PADDING_H])
         .align_y(iced::alignment::Vertical::Center);
-    button(container(content).height(Fill))
+    let dialog = button(container(content).height(Fill))
         .width(Fill)
         .height(ROW_HEIGHT)
         .padding(0)
@@ -388,7 +388,11 @@ fn dialog_row(
             },
             selected,
         ))
-        .on_press(Message::Action(UserAction::SelectChat(chat.id)))
+        .on_press(Message::Action(UserAction::SelectChat(chat.id)));
+    iced::widget::mouse_area(dialog)
+        .on_right_press(Message::OpenMenu(crate::message::ContextTarget::Chat(
+            chat.id,
+        )))
         .into()
 }
 

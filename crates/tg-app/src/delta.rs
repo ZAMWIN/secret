@@ -220,6 +220,15 @@ pub enum Delta {
         id: MsgId,
         emojis: Vec<String>,
     },
+    MenuRights {
+        request: u64,
+        rights: Option<crate::model::MenuRights>,
+    },
+    MenuReactions {
+        request: u64,
+        emojis: Vec<String>,
+    },
+    CopyLink(String),
     Toast(String),
 }
 

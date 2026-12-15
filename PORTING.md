@@ -94,6 +94,7 @@ Manual-pending T14–T19):
 | 0.1 palette generator | `lib_ui/ui/colors.palette` + `Telegram/Resources/night.tdesktop-theme` / `day-blue.tdesktop-theme` | `tools/generate-theme-tokens.ps1` → `theme.rs` `ThemeTokens` (dark + day); values pinned by tests |
 | 0.2 own profile | TDLib `getMe` (api.tl pinned schema) | `Delta::Me`/`State.me`, drawer cover |
 | 0.3 tinted icons | `Telegram/Resources/icons/**` luminance masks | `tools/generate-td-icons.ps1` → `assets/icons-td/` (alpha from luminance), loaded via `from_bytes` |
+| Context menu references | `history/view/history_view_context_menu.cpp` (`FillContextMenu`, `AddTopMessageActions`, `AddMessageActions`), `lib_ui/ui/widgets/widgets.style` (`menuWithIcons`), `Telegram/Resources/icons/menu/{reply,copy,forward,link,select}@2x.png` | `message_menu.rs` action ordering, insets and tinted glyphs. Owner screenshot comparison Manual-pending. |
 | 0.4 bubble tail | `ui/chat/chat_style.style` `historyBubbleTail*` | tinted overlay at group-last corners in `feed.rs` |
 | Track 1 controls | `lib_ui/ui/widgets/checkbox.*`, settings toggles/sliders | `crates/tg-ui/src/controls.rs` (pill toggle, checkbox, percent slider) |
 | Track 2 screens | `window/window_main_menu.*`, `dialogs/*`, `history/*`, `settings/sections/*`, `info/profile/*`, `boxes/*` | drawer, dialogs, pinned bar, multi-page Settings, proxy page, profile dock, confirm boxes, About card |

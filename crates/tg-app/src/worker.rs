@@ -55,6 +55,7 @@ pub struct Worker<C: TgClient> {
     storage_limit_tx: tokio::sync::watch::Sender<crate::persist::StorageLimit>,
     retry_media: HashMap<i64, RetryMedia>,
     search_task: tokio::task::JoinSet<SearchOutcome>,
+    menu_tasks: tokio::task::JoinSet<()>,
 }
 
 enum RetryMedia {
@@ -152,6 +153,7 @@ impl<C: TgClient> Worker<C> {
             storage_limit_tx,
             retry_media: HashMap::new(),
             search_task: tokio::task::JoinSet::new(),
+            menu_tasks: tokio::task::JoinSet::new(),
         }
     }
 
@@ -196,6 +198,7 @@ impl<C: TgClient> Worker<C> {
     fn apply(&mut self, delta: Delta) {
         if matches!(delta, Delta::Selected(_) | Delta::SignedOut) {
             self.search_task.abort_all();
+            self.menu_tasks.abort_all();
         }
         if matches!(delta, Delta::SignedOut) {
             self.retry_media.clear();
@@ -394,6 +397,30 @@ impl<C: TgClient> Worker<C> {
                     }
                 } else if let Err(error) = self.client.react(chat, id, emoji).await {
                     self.report_error("Reaction failed", &error);
+                }
+            }
+            UserAction::RequestMenu { chat, id, request } => {
+                self.menu_tasks.shutdown().await;
+                let client = Arc::clone(&self.client);
+                let out = self.out.clone();
+                self.menu_tasks.spawn(async move {
+                    let rights = client.menu_rights(chat, id).await.ok();
+                    let _ = out.send(Delta::MenuRights { request, rights });
+                });
+                let client = Arc::clone(&self.client);
+                let out = self.out.clone();
+                self.menu_tasks.spawn(async move {
+                    let emojis = client
+                        .available_reactions(chat, id)
+                        .await
+                        .unwrap_or_default();
+                    let _ = out.send(Delta::MenuReactions { request, emojis });
+                });
+            }
+            UserAction::CopyMessageLink { chat, id } => {
+                match self.client.message_link(chat, id).await {
+                    Ok(url) => self.apply(Delta::CopyLink(url)),
+                    Err(error) => self.report_error("Could not copy message link", &error),
                 }
             }
             UserAction::RequestAvailableReactions { chat, id } => {
@@ -2632,6 +2659,41 @@ mod tests {
         assert_eq!((chat, message), (10, id));
         assert!(emojis.contains(&"👍".to_owned()));
         assert!(emojis.len() > 1, "picker offers more than the quick action");
+    }
+
+    #[tokio::test]
+    async fn menu_requests_return_rights_and_reactions_for_the_captured_message() {
+        let mock = MockTg::new();
+        let (_actions, action_rx) = mpsc::unbounded_channel();
+        let (out, mut rx) = mpsc::unbounded_channel();
+        let mut worker = Worker::new(mock.clone(), mock.subscribe(), action_rx, out);
+        worker
+            .handle(UserAction::RequestMenu {
+                chat: 10,
+                id: 2,
+                request: 23,
+            })
+            .await;
+        let mut rights = false;
+        let mut reactions = false;
+        for _ in 0..2 {
+            match tokio::time::timeout(std::time::Duration::from_secs(2), rx.recv())
+                .await
+                .unwrap()
+                .unwrap()
+            {
+                Delta::MenuRights {
+                    request: 23,
+                    rights: Some(value),
+                } => rights = value.copy && value.edit && value.revoke,
+                Delta::MenuReactions {
+                    request: 23,
+                    emojis,
+                } => reactions = emojis.len() > 5,
+                other => panic!("unexpected result {other:?}"),
+            }
+        }
+        assert!(rights && reactions);
     }
 
     #[tokio::test]

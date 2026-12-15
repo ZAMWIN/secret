@@ -43,6 +43,7 @@ $manifest = @(
     "menu/unmute", "menu/read", "menu/delete", "menu/info", "menu/search",
     "menu/lock", "menu/download", "menu/storage", "menu/stickers",
     "menu/emoji", "menu/faq", "menu/edit", "menu/night_mode",
+    "menu/reply", "menu/copy", "menu/forward", "menu/link", "menu/select",
     "menu/add_account", "menu/calls_receive", "menu/phone",
     "settings/notifications", "settings/advanced", "settings/chat",
     "settings/folders", "settings/lock", "settings/battery",

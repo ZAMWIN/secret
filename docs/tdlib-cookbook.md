@@ -80,6 +80,8 @@ call.
 | `search_messages` | Global message search. |
 | `search_chat_messages` | In-chat message search. |
 | `get_message` | Single message fetch (forward source, live edit re-read, media planning). |
+| `get_message_properties` | Context menu permissions, including independent local delete and revoke flags. Responses are scoped to the popup request. |
+| `get_message_link` | Copy one message link via `td_core::call`. The 1.8.61 binding takes zero media timestamp and false album/thread flags. Newer reference schemas add checklist and poll arguments. |
 
 `content_text` exhaustively matches the generated client `MessageContent`.
 The pinned schema also declares two bot-only received-data variants (Web App

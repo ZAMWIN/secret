@@ -46,12 +46,8 @@ struct FeedOptions {
     chat_avatar: Option<Arc<RasterImage>>,
     chat_kind: Option<ChatKind>,
     sender_avatars: Arc<HashMap<i64, Arc<RasterImage>>>,
-    menu_target: Option<ContextTarget>,
-    pending_delete: Option<(i64, i64)>,
     show_views: bool,
     show_sender_avatars: bool,
-    /// Pinned message id for the open chat (menu shows Unpin).
-    pinned_id: Option<i64>,
 }
 
 struct BubbleOptions<'a> {
@@ -468,8 +464,6 @@ pub fn view(
     revision: u64,
     chat_width: u32,
     scale: u16,
-    menu_target: Option<ContextTarget>,
-    pending_delete: Option<(i64, i64)>,
     poll_selection: Option<(i64, i64, Vec<i32>)>,
 ) -> Element<'_, UiMessage> {
     let messages = state.open_messages();
@@ -505,8 +499,6 @@ pub fn view(
             revision,
             chat_width,
             scale,
-            menu_target,
-            pending_delete,
             state.settings.show_views,
             state.settings.show_sender_avatars,
             poll_selection.clone(),
@@ -521,15 +513,8 @@ pub fn view(
                     chat_avatar: chat_avatar.clone(),
                     chat_kind,
                     sender_avatars: sender_avatars.clone(),
-                    menu_target,
-                    pending_delete,
                     show_views: state.settings.show_views,
                     show_sender_avatars: state.settings.show_sender_avatars,
-                    pinned_id: state
-                        .pinned_message
-                        .as_ref()
-                        .filter(|_| state.pinned_chat == state.selected)
-                        .map(|pinned| pinned.id),
                 },
             )
         },
@@ -587,11 +572,8 @@ fn build_rows(messages: &[Message], options: FeedOptions) -> Element<'static, Ui
         chat_avatar,
         chat_kind,
         sender_avatars,
-        menu_target,
-        pending_delete,
         show_views,
         show_sender_avatars,
-        pinned_id,
     } = options;
     let tokens = ThemeTokens::default();
     let times: Vec<_> = messages
@@ -704,24 +686,6 @@ fn build_rows(messages: &[Message], options: FeedOptions) -> Element<'static, Ui
                 },
             },
         );
-        let item: Element<'static, UiMessage> =
-            if crate::message_menu::matches(menu_target, message) {
-                column![
-                    item,
-                    crate::message_menu::view(
-                        message,
-                        &tokens,
-                        pending_delete == Some((message.chat_id, message.id)),
-                        FEED_AVATAR_GUTTER,
-                        pinned_id == Some(message.id),
-                    )
-                ]
-                .width(Fill)
-                .spacing(2)
-                .into()
-            } else {
-                item
-            };
         feed = feed.push(container(item).width(Fill).padding(iced::Padding {
             left: ROW_SIDE_PADDING,
             right: ROW_RIGHT_PADDING,
@@ -1224,7 +1188,7 @@ fn bubble(
     } else {
         bubble_box.into()
     };
-    let bubble = container(mouse_area(content).on_press(UiMessage::OpenMenu(
+    let bubble = container(mouse_area(content).on_right_press(UiMessage::OpenMenu(
         ContextTarget::Message {
             chat: message.chat_id,
             id: message.id,

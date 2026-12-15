@@ -76,6 +76,16 @@ pub enum UserAction {
         id: MsgId,
         emoji: String,
     },
+    /// Load current permissions and quick reactions for this popup instance.
+    RequestMenu {
+        chat: ChatId,
+        id: MsgId,
+        request: u64,
+    },
+    CopyMessageLink {
+        chat: ChatId,
+        id: MsgId,
+    },
     /// Fetch the reactions available on one message (picker precheck).
     RequestAvailableReactions {
         chat: ChatId,

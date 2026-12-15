@@ -363,6 +363,19 @@ pub fn toggle_reaction(reactions: &mut Vec<Reaction>, emoji: &str) {
     reactions.retain(|row| row.count > 0);
 }
 
+/// Actions available for one message at the time the menu opens.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct MenuRights {
+    pub reply: bool,
+    pub edit: bool,
+    pub pin: bool,
+    pub copy: bool,
+    pub link: bool,
+    pub forward: bool,
+    pub delete_self: bool,
+    pub revoke: bool,
+}
+
 /// Structured content shared by feed snapshots. `Message::text` stays compact
 /// for notifications, search, reply excerpts and dialog previews.
 #[derive(Debug, Clone, PartialEq, Eq)]
