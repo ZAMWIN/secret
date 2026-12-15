@@ -193,6 +193,15 @@ pub trait TgClient: Send + Sync + 'static {
             "proxy management is not supported on this backend"
         )))
     }
+    /// Replace one registered endpoint, retaining its selection state.
+    fn edit_proxy(
+        &self,
+        _id: i32,
+        _spec: crate::model::ProxySpec,
+        _keep_auth: bool,
+    ) -> impl Future<Output = anyhow::Result<()>> + Send {
+        std::future::ready(Err(anyhow::anyhow!("proxy editing unavailable")))
+    }
     /// Enable/disable one registered proxy (default: unsupported).
     fn set_proxy_enabled(
         &self,

@@ -59,6 +59,7 @@ call.
 | `add_proxy` | Registers proxy before first connection: SOCKS5 (`ProxyTypeSocks5`, local bridge) or MTProto (`ProxyTypeMtproto`, native, hex secret). Only after parameters. Also the Settings proxy page add-form (via `td_core::call_mutating`, enabled immediately). |
 | `get_proxies` / `enable_proxy` / `remove_proxy` | Address rows by registered id. `map_proxy` drops credentials. Use `disable_proxy` for direct mode. |
 | `ping_proxy` | Resolve the id to the registered object inside the adapter. Pass `Some(proxy)` because `None` checks a direct route. Convert `Seconds` to a duration. Refresh replaces all pending checks. |
+| `edit_proxy` | Reuse the id and selection flag. For address-only changes reuse the original typed credentials inside the adapter. Reject exact duplicates to prevent TDLib merging rows. HTTP uses `ProxyTypeHttp` with `http_only` false. |
 | `disable_proxy` | Direct route: clears any proxy left on the shared client by a previous session, so Direct does not silently stay proxied. |
 | `get_option` | Reads `version` for the pinned-version gate (runtime tdjson version vs pinned 1.8.61; mismatch hard-fails unless `TG_RS_ALLOW_TD_VERSION_MISMATCH=1`). |
 | `set_authentication_phone_number` | Submit phone; answer raced in `next_step`, state arrives as update. |

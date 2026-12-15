@@ -29,6 +29,16 @@ pub enum SettingsPage {
     Folders,
 }
 
+/// A form edit may contain credentials, including when pasted into the wrong field.
+#[derive(Clone)]
+pub struct ProxyInput(pub String);
+
+impl std::fmt::Debug for ProxyInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("[redacted]")
+    }
+}
+
 /// Application message.
 #[derive(Debug, Clone)]
 #[allow(clippy::large_enum_variant)] // Delta payloads dominate; iced boxes messages at runtime anyway
@@ -72,14 +82,15 @@ pub enum Message {
     SettingsBack,
     ProxyMenu(Option<i32>),
     ProxyAdd,
+    ProxyEdit(i32),
+    ProxyKeepAuth,
     ProxyCancel,
     /// Proxy form field edited: 0 host, 1 port, 2 secret, 3 username, 4 password.
     ProxyFormEdited {
         field: u8,
-        value: String,
+        value: ProxyInput,
     },
-    /// Swap the proxy form kind (`MTProto` <-> SOCKS5).
-    ProxyKindToggle,
+    ProxyKind(tg_app::model::ProxySpecKind),
     /// Submit the proxy form (validates, then sends `AddProxy`).
     ProxyAddSubmit,
     /// Rail Edit pressed; folder management is not implemented yet.

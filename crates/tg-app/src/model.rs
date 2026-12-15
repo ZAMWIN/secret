@@ -288,22 +288,42 @@ pub enum ProxyCheck {
 }
 
 /// Proxy creation request from the Settings proxy page.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProxySpecKind {
     Mtproto,
     Socks5,
+    Http,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+impl ProxySpecKind {
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Mtproto => "MTProto",
+            Self::Socks5 => "SOCKS5",
+            Self::Http => "HTTP",
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
 pub struct ProxySpec {
     pub kind: ProxySpecKind,
     pub host: String,
     pub port: u16,
     /// `MTProto` hex secret (Mtproto kind only).
     pub secret: String,
-    /// SOCKS5 credentials (Socks5 kind only; may be empty).
+    /// Optional SOCKS5 or HTTP credentials.
     pub username: String,
     pub password: String,
+}
+
+impl std::fmt::Debug for ProxySpec {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProxySpec")
+            .field("kind", &self.kind)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Folder create/edit request (Settings folders manager, Track 3).

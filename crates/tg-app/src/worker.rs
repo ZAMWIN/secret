@@ -518,6 +518,14 @@ impl<C: TgClient> Worker<C> {
             UserAction::AddProxy { spec } => {
                 self.proxy_op(self.client.add_proxy(spec).await).await;
             }
+            UserAction::EditProxy {
+                id,
+                spec,
+                keep_auth,
+            } => {
+                self.proxy_op(self.client.edit_proxy(id, spec, keep_auth).await)
+                    .await;
+            }
             UserAction::CreateFolder { spec } => {
                 if self.client.create_folder(spec).await.is_ok() {
                     self.refresh_folders().await;
@@ -3806,6 +3814,23 @@ mod tests {
                 enabled: true,
             })
             .await;
+        assert!(worker.state.proxies[0].enabled && !worker.state.proxies[1].enabled);
+        worker
+            .handle(UserAction::EditProxy {
+                id: second,
+                keep_auth: false,
+                spec: ProxySpec {
+                    kind: ProxySpecKind::Http,
+                    host: "offline.invalid".into(),
+                    port: 8080,
+                    username: String::new(),
+                    password: String::new(),
+                    secret: String::new(),
+                },
+            })
+            .await;
+        assert_eq!(worker.state.proxies[1].kind, "HTTP");
+        assert_eq!(worker.state.proxies[1].id, second);
         assert!(worker.state.proxies[0].enabled && !worker.state.proxies[1].enabled);
         assert!(worker
             .state

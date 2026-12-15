@@ -211,3 +211,5 @@
 - 2026-12-15 12:12 +04:00 - Profile photo. Opening the dock requests a missing chat photo and renders the shared circular raster at 112 logical pixels. MockTg covered delayed delivery, the initials fallback and a different chat's photo. Workspace tests passed. Manual-pending — compare the open dock with the header during a cold load.
 
 - 2026-12-15 12:16 +04:00 - Proxy list. Added a scrollable dialog, fixed footer, per-entry menus and bounded background TDLib checks. MockTg verified selection and removal of distinct entries sharing a server address. Manual-pending — compare the list and check measured delays on the test DC.
+
+- 2026-12-15 12:28 +04:00 - Proxy editor. Added HTTP CONNECT, validation, masked inputs and id-based editing. Address-only edits retain credentials inside the adapter. Manual-pending — compare both dialogs and verify authenticated edits on the test DC.

@@ -158,6 +158,11 @@ pub enum UserAction {
     AddProxy {
         spec: crate::model::ProxySpec,
     },
+    EditProxy {
+        id: i32,
+        spec: crate::model::ProxySpec,
+        keep_auth: bool,
+    },
     /// Advance the server read cursor to the newest loaded message.
     MarkRead {
         chat: ChatId,

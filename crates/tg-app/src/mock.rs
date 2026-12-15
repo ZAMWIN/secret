@@ -572,16 +572,34 @@ impl TgClient for MockTg {
         }
         data.proxies.push(crate::model::ProxyInfo {
             id,
-            kind: match spec.kind {
-                crate::model::ProxySpecKind::Mtproto => "MTProto",
-                crate::model::ProxySpecKind::Socks5 => "SOCKS5",
-            }
-            .into(),
+            kind: spec.kind.label().into(),
             host: spec.host,
             port: spec.port,
             enabled: true,
             check: crate::model::ProxyCheck::Checking,
         });
+        Ok(())
+    }
+
+    async fn edit_proxy(
+        &self,
+        id: i32,
+        spec: crate::model::ProxySpec,
+        keep_auth: bool,
+    ) -> anyhow::Result<()> {
+        let mut data = self.lock();
+        let p = data
+            .proxies
+            .iter_mut()
+            .find(|p| p.id == id)
+            .ok_or_else(|| anyhow::anyhow!("unknown proxy"))?;
+        anyhow::ensure!(
+            !keep_auth || p.kind == spec.kind.label(),
+            "proxy type changed"
+        );
+        p.host = spec.host;
+        p.port = spec.port;
+        p.kind = spec.kind.label().into();
         Ok(())
     }
 

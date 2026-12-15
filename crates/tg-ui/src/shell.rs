@@ -20,7 +20,7 @@ use iced::{keyboard, time, Color, ContentFit, Element, Fill, Subscription, Task}
 use tg_app::delta::{Delta, LoginStep, Status};
 use tg_app::layout_config::{LayoutConfig, Side};
 use tg_app::mock::MockTg;
-use tg_app::model::MediaKind;
+use tg_app::model::{MediaKind, ProxySpecKind};
 use tg_app::persist::{self, Preferences};
 use tg_app::real::RealTg;
 use tg_app::startup::{self, Backend, Mode};
@@ -110,7 +110,9 @@ pub struct App {
     proxy_secret: String,
     proxy_username: String,
     proxy_password: String,
-    proxy_socks: bool,
+    proxy_kind: ProxySpecKind,
+    proxy_edit: Option<(i32, ProxySpecKind)>,
+    proxy_keep_auth: bool,
     proxy_error: Option<String>,
     proxy_menu: Option<Option<i32>>,
     proxy_adding: bool,
@@ -273,7 +275,9 @@ impl Default for App {
             proxy_secret: String::new(),
             proxy_username: String::new(),
             proxy_password: String::new(),
-            proxy_socks: false,
+            proxy_kind: ProxySpecKind::Mtproto,
+            proxy_edit: None,
+            proxy_keep_auth: false,
             proxy_error: None,
             proxy_menu: None,
             proxy_adding: false,
@@ -1316,8 +1320,32 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::ProxyAdd => {
+            let _ = update(app, Message::ProxyCancel);
             app.proxy_menu = None;
             app.proxy_adding = true;
+            Task::none()
+        }
+        Message::ProxyEdit(id) => {
+            let _ = update(app, Message::ProxyCancel);
+            app.proxy_menu = None;
+            if let Some(p) = app.state.proxies.iter().find(|p| p.id == id) {
+                app.proxy_kind = match p.kind.as_str() {
+                    "MTProto" => ProxySpecKind::Mtproto,
+                    "HTTP" => ProxySpecKind::Http,
+                    "SOCKS5" => ProxySpecKind::Socks5,
+                    _ => return Task::none(),
+                };
+                app.proxy_edit = Some((id, app.proxy_kind));
+                app.proxy_host.clone_from(&p.host);
+                app.proxy_port = p.port.to_string();
+                app.proxy_adding = true;
+                app.proxy_keep_auth = true;
+            }
+            Task::none()
+        }
+        Message::ProxyKeepAuth => {
+            app.proxy_keep_auth = !app.proxy_keep_auth;
+            app.proxy_error = None;
             Task::none()
         }
         Message::ProxyCancel => {
@@ -1328,10 +1356,13 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             app.proxy_username.clear();
             app.proxy_password.clear();
             app.proxy_secret.clear();
-            app.proxy_socks = false;
+            app.proxy_kind = ProxySpecKind::Mtproto;
+            app.proxy_edit = None;
+            app.proxy_keep_auth = false;
             Task::none()
         }
         Message::ProxyFormEdited { field, value } => {
+            let value = value.0;
             match field {
                 0 => app.proxy_host = value,
                 1 => app.proxy_port = value,
@@ -1342,8 +1373,12 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             app.proxy_error = None;
             Task::none()
         }
-        Message::ProxyKindToggle => {
-            app.proxy_socks = !app.proxy_socks;
+        Message::ProxyKind(kind) => {
+            app.proxy_kind = kind;
+            app.proxy_keep_auth = app.proxy_edit.is_some_and(|(_, original)| original == kind);
+            app.proxy_username.clear();
+            app.proxy_password.clear();
+            app.proxy_secret.clear();
             app.proxy_error = None;
             Task::none()
         }
@@ -1451,7 +1486,15 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
         Message::ProxyAddSubmit => {
             match build_proxy_spec(app) {
                 Ok(spec) => {
-                    if send(app, UserAction::AddProxy { spec }) {
+                    let action = match app.proxy_edit {
+                        Some((id, _)) => UserAction::EditProxy {
+                            id,
+                            spec,
+                            keep_auth: app.proxy_keep_auth,
+                        },
+                        None => UserAction::AddProxy { spec },
+                    };
+                    if send(app, action) {
                         return update(app, Message::ProxyCancel);
                     }
                     app.proxy_error = Some("Not connected".into());
@@ -1789,6 +1832,8 @@ fn write_preferences(app: &mut App) -> Task<Message> {
 }
 
 fn reset_account(app: &mut App) {
+    let _ = update(app, Message::ProxyCancel);
+    app.proxy_menu = None;
     if app.state.unread_total != 0 {
         crate::taskbar::set_overlay(0);
     }
@@ -2856,28 +2901,66 @@ fn build_folder_spec(app: &App) -> Result<tg_app::model::FolderSpec, String> {
 
 /// Parse a proxy form port (form field 1).
 fn parse_proxy_port(raw: &str) -> Option<u16> {
+    if !raw.trim().bytes().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
     let port: u16 = raw.trim().parse().ok()?;
     (port >= 1).then_some(port)
 }
 
 /// Validate the proxy form into a creation spec.
 fn build_proxy_spec(app: &App) -> Result<tg_app::model::ProxySpec, String> {
-    let host = app.proxy_host.trim().to_owned();
-    if host.is_empty() {
-        return Err("Enter the proxy host".into());
-    }
+    let raw = app.proxy_host.trim();
+    let host = if let Ok(ip) = raw.parse::<std::net::IpAddr>() {
+        ip.to_string()
+    } else if let Some(ip) = raw
+        .strip_prefix('[')
+        .and_then(|v| v.strip_suffix(']'))
+        .and_then(|v| v.parse::<std::net::Ipv6Addr>().ok())
+    {
+        ip.to_string()
+    } else if raw.len() <= 253
+        && !raw.bytes().all(|c| c.is_ascii_digit() || c == b'.')
+        && raw.trim_end_matches('.').split('.').all(|label| {
+            (1..=63).contains(&label.len())
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || c == b'-')
+        })
+        && !raw.ends_with("..")
+    {
+        raw.to_owned()
+    } else {
+        return Err("Enter a hostname or IP address without a scheme or port".into());
+    };
     let Some(port) = parse_proxy_port(&app.proxy_port) else {
         return Err("Enter a valid port (1-65535)".into());
     };
-    if app.proxy_socks {
-        Ok(tg_app::model::ProxySpec {
-            kind: tg_app::model::ProxySpecKind::Socks5,
-            host,
-            port,
-            secret: String::new(),
-            username: app.proxy_username.clone(),
-            password: app.proxy_password.clone(),
-        })
+    let mut spec = tg_app::model::ProxySpec {
+        kind: app.proxy_kind,
+        host,
+        port,
+        secret: String::new(),
+        username: String::new(),
+        password: String::new(),
+    };
+    if app.proxy_keep_auth {
+        return Ok(spec);
+    }
+    if app.proxy_kind != ProxySpecKind::Mtproto {
+        if app.proxy_username.is_empty() && !app.proxy_password.is_empty() {
+            return Err("Enter a username for this password".into());
+        }
+        if [&app.proxy_username, &app.proxy_password].iter().any(|s| {
+            s.chars().any(char::is_control)
+                || (app.proxy_kind == ProxySpecKind::Socks5 && s.len() > 255)
+        }) {
+            return Err("Invalid username or password".into());
+        }
+        spec.username.clone_from(&app.proxy_username);
+        spec.password.clone_from(&app.proxy_password);
     } else {
         let secret = app.proxy_secret.trim().to_owned();
         if secret.is_empty() {
@@ -2886,15 +2969,18 @@ fn build_proxy_spec(app: &App) -> Result<tg_app::model::ProxySpec, String> {
         if !secret.chars().all(|c| c.is_ascii_hexdigit()) {
             return Err("MTProto secret must be hexadecimal".into());
         }
-        Ok(tg_app::model::ProxySpec {
-            kind: tg_app::model::ProxySpecKind::Mtproto,
-            host,
-            port,
-            secret,
-            username: String::new(),
-            password: String::new(),
-        })
+        let valid = match secret.len() {
+            32 => true,
+            34 => secret[..2].eq_ignore_ascii_case("dd"),
+            36..=398 => secret.len().is_multiple_of(2) && secret[..2].eq_ignore_ascii_case("ee"),
+            _ => false,
+        };
+        if !valid {
+            return Err("Invalid MTProto secret length or prefix".into());
+        }
+        spec.secret = secret;
     }
+    Ok(spec)
 }
 
 fn folder_server_id(id: i64) -> Option<i32> {
@@ -3064,7 +3150,10 @@ fn proxy_field<'a>(
     tokens: &ThemeTokens,
 ) -> Element<'a, Message> {
     text_input(placeholder, value)
-        .on_input(move |v| Message::ProxyFormEdited { field, value: v })
+        .on_input(move |v| Message::ProxyFormEdited {
+            field,
+            value: crate::message::ProxyInput(v),
+        })
         .secure(matches!(field, 2 | 4))
         .padding(8)
         .width(Fill)
@@ -3149,6 +3238,7 @@ fn settings_proxy_page<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Me
             .align_y(iced::Center),
         );
         if app.proxy_menu == Some(Some(id)) {
+            list = list.push(setting_button("Edit", Message::ProxyEdit(id), tokens));
             list = list.push(setting_button(
                 "Remove",
                 Message::Action(UserAction::RemoveProxy { id }),
@@ -3194,22 +3284,50 @@ fn proxy_button(
 }
 
 fn proxy_editor<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message> {
-    let mut body = column![text("Add proxy").size(18).color(tokens.text)]
-        .spacing(10)
-        .push(toggle_row(
-            "Use SOCKS5 (off = MTProto)",
-            app.proxy_socks,
-            Message::ProxyKindToggle,
-            tokens,
-        ))
-        .push(proxy_field("Host (127.0.0.1)", &app.proxy_host, 0, tokens))
-        .push(proxy_field(
-            "Port (1080 / 1443)",
-            &app.proxy_port,
-            1,
+    let note = match app.proxy_kind {
+        ProxySpecKind::Mtproto => "Use the hexadecimal secret provided by the MTProto server.",
+        ProxySpecKind::Socks5 => "SOCKS5 accepts a username and password if required.",
+        ProxySpecKind::Http => {
+            "Use a proxy that supports HTTP CONNECT. Authentication is optional."
+        }
+    };
+    let mut body = column![text(if app.proxy_edit.is_some() {
+        "Edit proxy"
+    } else {
+        "Add proxy"
+    })
+    .size(18)
+    .color(tokens.text)]
+    .spacing(12);
+    for kind in [
+        ProxySpecKind::Mtproto,
+        ProxySpecKind::Socks5,
+        ProxySpecKind::Http,
+    ] {
+        body = body.push(
+            iced::widget::radio(kind.label(), kind, Some(app.proxy_kind), Message::ProxyKind)
+                .size(18),
+        );
+    }
+    body = body.push(text(note).size(13).color(tokens.muted)).push(
+        row![
+            container(proxy_field("Hostname", &app.proxy_host, 0, tokens)).width(Fill),
+            container(proxy_field("Port", &app.proxy_port, 1, tokens)).width(90)
+        ]
+        .spacing(12),
+    );
+    if app
+        .proxy_edit
+        .is_some_and(|(_, original)| original == app.proxy_kind)
+    {
+        body = body.push(toggle_row(
+            "Keep saved credentials",
+            app.proxy_keep_auth,
+            Message::ProxyKeepAuth,
             tokens,
         ));
-    if app.proxy_socks {
+    }
+    if !app.proxy_keep_auth && app.proxy_kind != ProxySpecKind::Mtproto {
         body = body
             .push(proxy_field(
                 "Username (optional)",
@@ -3223,7 +3341,7 @@ fn proxy_editor<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message> 
                 4,
                 tokens,
             ));
-    } else {
+    } else if !app.proxy_keep_auth {
         body = body.push(proxy_field(
             "MTProto secret (hex)",
             &app.proxy_secret,
@@ -5036,13 +5154,59 @@ mod tests {
         app.proxy_secret = "zz".into();
         assert!(build_proxy_spec(&app).is_err(), "non-hex secret rejected");
         app.proxy_secret = "aabbcc".into();
+        assert!(build_proxy_spec(&app).is_err());
+        app.proxy_secret = "ab".repeat(16);
         let spec = build_proxy_spec(&app).expect("valid mtproto spec");
         assert_eq!(spec.host, "127.0.0.1");
         assert_eq!(spec.port, 1443);
-        app.proxy_socks = true;
+        app.proxy_kind = ProxySpecKind::Socks5;
         app.proxy_username = "u".into();
         let spec = build_proxy_spec(&app).expect("valid socks spec");
         assert_eq!(spec.username, "u");
+        app.proxy_kind = ProxySpecKind::Http;
+        for invalid in [
+            "https://host",
+            "bad host",
+            "user@proxy",
+            "1.2.3.999",
+            "host:80",
+            "-bad",
+        ] {
+            app.proxy_host = invalid.into();
+            assert!(build_proxy_spec(&app).is_err(), "{invalid}");
+        }
+        app.proxy_host = "[::1]".into();
+        assert_eq!(build_proxy_spec(&app).unwrap().host, "::1");
+    }
+
+    #[test]
+    fn proxy_editor_cancel_clears_credentials_and_save_targets_selected_id() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mut app = App {
+            actions: Some(Arc::new(tx)),
+            settings_open: true,
+            settings_page: SettingsPage::Proxy,
+            ..App::default()
+        };
+        app.state.proxies.push(tg_app::model::ProxyInfo {
+            id: 8,
+            kind: "HTTP".into(),
+            host: "example.org".into(),
+            port: 80,
+            enabled: false,
+            check: tg_app::model::ProxyCheck::Checking,
+        });
+        let _ = update(&mut app, Message::ProxyEdit(8));
+        assert_eq!(app.proxy_kind, ProxySpecKind::Http);
+        app.proxy_password = "temporary".into();
+        let _ = update(&mut app, Message::ProxyCancel);
+        assert!(app.proxy_password.is_empty() && rx.try_recv().is_err());
+        let _ = update(&mut app, Message::ProxyEdit(8));
+        app.proxy_port = "8080".into();
+        let _ = update(&mut app, Message::ProxyAddSubmit);
+        assert!(
+            matches!(rx.try_recv(),Ok(UserAction::EditProxy {id:8,spec,keep_auth:true}) if spec.port==8080)
+        );
     }
 
     #[test]

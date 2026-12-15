@@ -766,6 +766,40 @@ impl TgClient for TdTg {
         .map(|_| ())
     }
 
+    async fn edit_proxy(
+        &self,
+        id: i32,
+        spec: crate::model::ProxySpec,
+        keep_auth: bool,
+    ) -> Result<()> {
+        let tdlib_rs::enums::AddedProxies::AddedProxies(added) =
+            td_core::call(tdlib_rs::functions::get_proxies(self.client.id())).await?;
+        let current = added
+            .proxies
+            .iter()
+            .find(|p| p.id == id)
+            .ok_or_else(|| anyhow::anyhow!("proxy no longer registered"))?;
+        let mut endpoint = proxy_spec_to_td(&spec);
+        if keep_auth {
+            keep_proxy_auth(&mut endpoint, current.proxy.clone())?;
+        }
+        anyhow::ensure!(
+            !added
+                .proxies
+                .iter()
+                .any(|p| p.id != id && p.proxy == endpoint),
+            "duplicate proxy"
+        );
+        td_core::call_mutating(tdlib_rs::functions::edit_proxy(
+            id,
+            endpoint,
+            current.is_enabled,
+            self.client.id(),
+        ))
+        .await
+        .map(|_| ())
+    }
+
     async fn set_proxy_enabled(&self, id: i32, enabled: bool) -> Result<()> {
         if enabled {
             td_core::call_mutating(tdlib_rs::functions::enable_proxy(id, self.client.id())).await
@@ -1686,12 +1720,31 @@ fn map_proxy(added: &tdlib_rs::types::AddedProxy) -> crate::model::ProxyInfo {
     }
 }
 
+fn keep_proxy_auth(
+    endpoint: &mut tdlib_rs::types::Proxy,
+    original: tdlib_rs::types::Proxy,
+) -> Result<()> {
+    anyhow::ensure!(
+        std::mem::discriminant(&endpoint.r#type) == std::mem::discriminant(&original.r#type),
+        "proxy type changed"
+    );
+    endpoint.r#type = original.r#type;
+    Ok(())
+}
+
 /// Build the `TDLib` proxy object for a Settings-page add request.
 fn proxy_spec_to_td(spec: &crate::model::ProxySpec) -> tdlib_rs::types::Proxy {
     let r#type = match spec.kind {
         crate::model::ProxySpecKind::Mtproto => {
             tdlib_rs::enums::ProxyType::Mtproto(tdlib_rs::types::ProxyTypeMtproto {
                 secret: spec.secret.clone(),
+            })
+        }
+        crate::model::ProxySpecKind::Http => {
+            tdlib_rs::enums::ProxyType::Http(tdlib_rs::types::ProxyTypeHttp {
+                username: spec.username.clone(),
+                password: spec.password.clone(),
+                http_only: false,
             })
         }
         crate::model::ProxySpecKind::Socks5 => {
@@ -2632,6 +2685,24 @@ mod tests {
             td_proxy.r#type,
             tdlib_rs::enums::ProxyType::Socks5(ref socks) if socks.username == "u"
         ));
+        let http = crate::model::ProxySpec {
+            kind: crate::model::ProxySpecKind::Http,
+            ..spec
+        };
+        let endpoint = super::proxy_spec_to_td(&http);
+        assert!(
+            matches!(&endpoint.r#type,tdlib_rs::enums::ProxyType::Http(h) if !h.http_only && h.password=="p")
+        );
+        assert!(!format!("{http:?}").contains("password"));
+        let mut replacement = super::proxy_spec_to_td(&crate::model::ProxySpec {
+            password: String::new(),
+            ..http
+        });
+        super::keep_proxy_auth(&mut replacement, endpoint).unwrap();
+        assert!(
+            matches!(&replacement.r#type,tdlib_rs::enums::ProxyType::Http(h) if h.password=="p")
+        );
+        assert!(super::keep_proxy_auth(&mut replacement, added.proxy).is_err());
     }
 
     #[test]
