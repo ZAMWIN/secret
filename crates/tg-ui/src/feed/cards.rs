@@ -103,7 +103,11 @@ pub(super) fn view(
             }
             let stripe = container(Space::new().width(3).height(Fill))
                 .style(ThemeTokens::panel(tokens.link));
-            let preview = row![stripe, body].spacing(8).width(Fill);
+            // Let the text set the row height. The stripe fills only that space.
+            let preview = row![stripe, body]
+                .spacing(8)
+                .width(Fill)
+                .height(iced::Shrink);
             if crate::links::is_web_link(url) {
                 return button(preview)
                     .padding([6, 8])

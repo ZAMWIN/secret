@@ -1387,6 +1387,18 @@ mod tests {
             url: "https://example.org".into(),
             above: false,
         }));
+        let preview = cards::view(
+            &row,
+            row.detail.as_deref().unwrap(),
+            None,
+            &ThemeTokens::default(),
+            14.,
+        );
+        assert_eq!(
+            preview.as_widget().size().height,
+            iced::Shrink,
+            "a scrollable gives fill-height cards no intrinsic space"
+        );
         assert!(estimate_row_heights(&[row], 600, 100)[0] > plain[0]);
     }
 
