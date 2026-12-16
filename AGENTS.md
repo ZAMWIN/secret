@@ -129,7 +129,8 @@ tg-rs is a keyboard-first native Telegram client for Windows. Read
   journal (append-only, never restate test counts — link the run-log);
   ROADMAP.md = phase history + FINISH-1; FEATURES.md = Auto/Manual-pending
   matrix; STATUS.md = audit table + ignored tests; MEMORY.md = metrics;
-  STORAGE.md = disk policy; MANUAL_TESTS.md = owner-live checklist;
+  STORAGE.md = disk policy; MANUAL_TESTS.md = archived checklist (the
+  owner tests interactively and reports to PROGRESS.md);
   DECISIONS.md = decision registry.
 - Statuses are exactly `Auto`, `Manual-pending`, `OWNER DECISION`.
   Timestamps carry `+04:00`. No secrets, paths or ids in docs; examples use

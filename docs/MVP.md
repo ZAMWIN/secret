@@ -151,9 +151,11 @@ never mark a release ready. Mutating checks are run by the owner only.
 4. License text settled: **GPL-3.0-or-later** (owner-confirmed 2026-12-12).
 5. Distribution uses the recipient's own `api_id`/`api_hash` from
    environment only; no credentials ship in the zip or the repo.
-6. Device matrix in [MANUAL_TESTS.md](MANUAL_TESTS.md) sampled
+6. Device coverage is sampled ad hoc by the owner during normal use
    (Win10/11, DPI 100/125/150%, tiny-skia default vs wgpu DX12/Vulkan,
-   old Intel driver, low RAM). Linux/macOS are Phase C, not promised.
+   old Intel driver, low RAM); the former matrix is archived in
+   [history/MANUAL_TESTS.md](history/MANUAL_TESTS.md). Linux/macOS are
+   Phase C, not promised.
 
 Settled by the owner 2026-12-12 (delegated for agent recommendation):
 license = GPL-3.0-or-later; memory budget = ≤200 MB Private Working Set

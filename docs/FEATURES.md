@@ -20,8 +20,9 @@ the concrete defects V1–V12 reported from screenshots.
 | Profiles/settings/media | Right-docked profile panel (info rows, per-chat notification toggle, Block/Unblock, Message button), multi-page Settings modal, JSON preferences, live font scale, cache, logout, photo/sticker pipeline. | Auto: fixtures; <!-- Manual-pending --> live check: live transfers (T18/T19) |
 | Performance | Memory budget ≤200 MB Private Working Set after-scroll (release GUI, default renderer; sample <!-- Manual-pending -->); headless `--mem-report` is regression evidence only; bounded caches; grammers proxy bridge/session format frozen-unchanged (ADR 0010), TDLib path uses its own three routes. | Auto: offline workload; <!-- Manual-pending --> live check: GUI after-scroll sample |
 
-Everything on the owner check list is in <!-- Manual-pending --> `MANUAL_TESTS.md` with the new fix-pass cases
-41–57; the owner marks them Done after the daytime mutational smoke.
+Owner live checks are reported in [PROGRESS.md](PROGRESS.md); the
+former checklist (fix-pass cases 41–57, T1–T24) is archived in
+[history/MANUAL_TESTS.md](history/MANUAL_TESTS.md).
 
 ## Landed since the table above (2026-12-10/11) — nothing live is verified
 

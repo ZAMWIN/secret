@@ -21,7 +21,7 @@ graph. The vault config ignores `reference/`, `target/`, `.agents/` and
 - [Audit](AUDIT.md) — TIDY-1 findings A01–A22.
 - [Cleanup report](CLEANUP_REPORT.md) — repository cleanup evidence.
 - [Final report](FINAL_REPORT.md) — Phase A delivery notes.
-- [Manual tests](MANUAL_TESTS.md) — owner-live checklist (T1–T20, test-DC/QR sections, device matrix).
+- [Manual tests](MANUAL_TESTS.md) — archived owner-live checklist; the owner tests interactively and reports to [PROGRESS.md](PROGRESS.md).
 - [Verification](verification.md) — early protocol verification.
 - [Rust review](rust-review-report.md) — review of the legacy Slint tree.
 - [Porting](PORTING-details.md) · [provenance](../PORTING.md) — what came from Telegram Desktop and how.

@@ -106,6 +106,12 @@ keeps one lazy handle so the renderer can reuse its image cache.
 No OWNER DECISIONs remain open from the docs-polish-2 list. New ones
 arising in slices are recorded here when the owner settles them.
 
+## OWNER DECISION settled 2026-12-16
+
+| Question | Decision | Rationale |
+| --- | --- | --- |
+| Maintained manual test checklist | **Retire it.** The owner runs the client, uses it normally and reports defects; results go to PROGRESS.md. The old checklist stays as history in `docs/history/MANUAL_TESTS.md`. | The checklist duplicated what normal use shows and drifted from the code; owner direction 2026-12-16 ("I open it, see how it works, and write what is wrong"). |
+
 ## OWNER DECISIONs open (recorded 2026-12-13, docs-polish-3)
 
 | Question | Proposed (agent) | Why open |
