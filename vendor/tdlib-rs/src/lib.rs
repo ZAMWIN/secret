@@ -8,18 +8,32 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 pub mod build;
+// Pure response classification; no FFI, so it builds for every feature set.
+pub mod error;
 // With the `build-script` feature (vitlav ebbae74) a crate's build script
 // links only this `build` module: no generated API and no tdjson linking,
 // so the build script runs without the TDLib shared library present.
 #[cfg(not(feature = "build-script"))]
 mod generated;
 #[cfg(not(feature = "build-script"))]
+pub mod logging;
+#[cfg(not(feature = "build-script"))]
 mod observer;
+#[cfg(not(feature = "build-script"))]
+pub mod sync;
 #[cfg(not(feature = "build-script"))]
 mod tdjson;
 
 #[cfg(not(feature = "build-script"))]
 pub use generated::{enums, functions, types};
+
+pub use error::{TdError, error_of, is_ok};
+
+/// The TDLib version this crate is pinned to (build-time download pin and
+/// generated schema). The build script exports it, so this is the same
+/// literal as `TDLIB_VERSION` in `build.rs` — a client can compare it
+/// against the runtime `version` option instead of duplicating the string.
+pub const TDLIB_VERSION: &str = env!("TDLIB_RS_TDLIB_VERSION");
 
 #[cfg(not(feature = "build-script"))]
 use enums::Update;
@@ -46,6 +60,50 @@ pub fn create_client() -> i32 {
 /// returns a tuple with the `Update` and the associated `client_id`.
 /// Note that to start receiving updates for a client you need to send
 /// at least a request with it first.
+///
+/// Waits at most [`DEFAULT_RECEIVE_TIMEOUT_SECONDS`] seconds; use
+/// [`receive_timeout`] for another wait, [`try_receive`] for a
+/// non-blocking poll and [`receive_batch`] to drain a burst.
+#[cfg(not(feature = "build-script"))]
+pub fn receive() -> Option<(Update, i32)> {
+    next_event(DEFAULT_RECEIVE_TIMEOUT_SECONDS)
+}
+
+/// How long [`receive`] waits for new data.
+#[cfg(not(feature = "build-script"))]
+pub const DEFAULT_RECEIVE_TIMEOUT_SECONDS: f64 = 2.0;
+
+/// Like [`receive`] with an explicit wait in seconds. `0.0` never blocks;
+/// negative values are treated by tdjson as "do not wait".
+#[cfg(not(feature = "build-script"))]
+pub fn receive_timeout(timeout: f64) -> Option<(Update, i32)> {
+    next_event(timeout)
+}
+
+/// Poll once without blocking (`timeout == 0.0`). Useful to drain pending
+/// events before a blocking wait or during shutdown.
+#[cfg(not(feature = "build-script"))]
+pub fn try_receive() -> Option<(Update, i32)> {
+    next_event(0.0)
+}
+
+/// Drain up to `max` pending events without blocking.
+///
+/// Responses to requests are routed to their observers as usual; only
+/// unsolicited updates are returned. `receive_batch(0)` is empty and
+/// makes no tdjson call.
+#[cfg(not(feature = "build-script"))]
+pub fn receive_batch(max: usize) -> Vec<(Update, i32)> {
+    let mut updates = Vec::new();
+    for _ in 0..max {
+        match next_event(0.0) {
+            Some(update) => updates.push(update),
+            None => break,
+        }
+    }
+    updates
+}
+
 /// Parse one tdjson line. Errors carry only a static class, never the
 /// payload (which can be large or sensitive).
 #[cfg(not(feature = "build-script"))]
@@ -59,9 +117,11 @@ fn client_id_of(response: &Value) -> Option<i32> {
     i32::try_from(raw).ok()
 }
 
+/// One tdjson round trip: an observer notification (returns `None`) or an
+/// update with its client id.
 #[cfg(not(feature = "build-script"))]
-pub fn receive() -> Option<(Update, i32)> {
-    let response_str = tdjson::receive(2.0)?;
+fn next_event(timeout: f64) -> Option<(Update, i32)> {
+    let response_str = tdjson::receive(timeout)?;
     let response = match parse_response_json(&response_str) {
         Ok(response) => response,
         Err(class) => {
@@ -111,13 +171,17 @@ pub(crate) async fn send_request(client_id: i32, mut request: Value) -> Value {
 /// Run a synchronous local TDLib query (`td_execute`) and return its
 /// direct JSON response. This bypasses the async `@extra` observer:
 /// use it only for local-only methods that answer immediately and
-/// synchronously (e.g. `getTextEntities`). An error payload is
-/// returned as-is; `None` means no usable response (malformed JSON
-/// or a null pointer from tdjson). Additive API (lib-session-1, L4);
-/// generated typed functions remain the async path.
+/// synchronously (e.g. `getTextEntities`, `setLogVerbosityLevel`).
+///
+/// tdjson 1.8.61's `td_execute` takes no client id — the parameter was
+/// dropped from the C API, so the L4 binding that passed one was wrong
+/// and is corrected here (lib-session-2; the query is process-wide).
+/// An error payload is returned as-is; `None` means no usable response
+/// (malformed JSON or a null pointer from tdjson). Generated typed
+/// functions remain the async path.
 #[cfg(not(feature = "build-script"))]
-pub fn execute(client_id: i32, request: Value) -> Option<Value> {
-    let text = tdjson::execute(client_id, &request.to_string())?;
+pub fn execute(request: Value) -> Option<Value> {
+    let text = tdjson::execute(&request.to_string())?;
     match parse_response_json(&text) {
         Ok(value) => Some(value),
         Err(class) => {
@@ -129,7 +193,7 @@ pub fn execute(client_id: i32, request: Value) -> Option<Value> {
 
 #[cfg(test)]
 mod tests {
-    use super::{client_id_of, parse_response_json};
+    use super::{TDLIB_VERSION, client_id_of, parse_response_json, receive_batch};
     use serde_json::json;
 
     #[test]
@@ -137,6 +201,20 @@ mod tests {
         assert_eq!(parse_response_json("not json"), Err("malformed_json"));
         assert_eq!(parse_response_json(""), Err("malformed_json"));
         assert!(parse_response_json(r#"{"@type":"ok"}"#).is_ok());
+    }
+
+    #[test]
+    fn the_pinned_version_is_exported() {
+        // The build script exports the same literal it downloads, so a
+        // client never has to hardcode the version string.
+        assert_eq!(TDLIB_VERSION, "1.8.61");
+    }
+
+    #[test]
+    fn an_empty_batch_makes_no_tdjson_call() {
+        // No tdjson instance exists in unit tests; a zero limit must not
+        // reach the FFI boundary.
+        assert!(receive_batch(0).is_empty());
     }
 
     #[test]

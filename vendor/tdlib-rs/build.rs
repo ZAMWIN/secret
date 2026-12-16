@@ -554,8 +554,15 @@ fn main() -> std::io::Result<()> {
     );
 
     println!("cargo:rerun-if-changed=build.rs");
+    // Single source for `tdlib_rs::TDLIB_VERSION` (lib-session-2, S7): the
+    // crate must not repeat the pinned version literal.
+    println!("cargo:rustc-env=TDLIB_RS_TDLIB_VERSION={TDLIB_VERSION}");
     // Local patch: regenerated types must track schema edits (see ../README.md).
     println!("cargo:rerun-if-changed=tl/api.tl");
+    // Pin files are build inputs too: editing a hash must re-run the
+    // verification, otherwise a stale success is cached (lib-session-2, S7).
+    println!("cargo:rerun-if-changed=tl/generated.sha256");
+    println!("cargo:rerun-if-changed=tdjson.sha256");
     #[cfg(feature = "download-tdlib")]
     println!("cargo:rerun-if-env-changed=TDLIB_RS_DOWNLOAD_URL");
 
