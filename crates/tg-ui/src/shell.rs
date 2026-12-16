@@ -4701,6 +4701,7 @@ pub fn run() -> iced::Result {
         }
         return Ok(());
     }
+    crate::console::hide_own_console_window();
     let args: Vec<String> = std::env::args().collect();
     let info = startup::detect(&args);
     let perf_enabled = std::env::var_os("TG_RS_PERF").is_some_and(|value| value == "1");

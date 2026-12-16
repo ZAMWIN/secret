@@ -7,6 +7,7 @@ Iced shell and rendering of app snapshots; converts UI input into `UserAction`.
 - `src/lib.rs`
 - `src/avatar.rs`
 - `src/composer.rs`
+- `src/console.rs` — hides the console window when the client owns it alone.
 - `src/controls.rs`
 - `src/feed.rs`
 - `src/feed/cards.rs` — structured message rows and poll selections.
@@ -33,7 +34,7 @@ Iced shell and rendering of app snapshots; converts UI input into `UserAction`.
 ## Invariants
 - Views render `State`; callbacks emit `Message`/`UserAction` and do no I/O, decoding, or network calls ([../../AGENTS.md](../../AGENTS.md), Architecture).
 - Keep the UI as Iced rendering only ([../../docs/ARCHITECTURE.md](../../docs/ARCHITECTURE.md), Workspace).
-- Unsafe code is Windows-gated in `src/links.rs`, `src/mem.rs`, and `src/taskbar.rs`. Every unsafe block needs a `// SAFETY:` comment explaining its invariants.
+- Unsafe code is Windows-gated in `src/console.rs`, `src/links.rs`, `src/mem.rs`, `src/taskbar.rs` and `src/tray.rs`. Every unsafe block needs a `// SAFETY:` comment explaining its invariants.
 
 ## Leave alone
 - Do not move protocol, async network, file decoding, or blocking work into views or callbacks.
