@@ -139,3 +139,76 @@ pub(crate) fn write_types_mod<W: Write>(
     // End outermost mod
     writeln!(file, "}}")
 }
+
+#[cfg(test)]
+mod tests {
+    //! Emitter tests (lib-session-2, S5): pin the drift-tolerance rules
+    //! that L1 introduced — builtin/optional fields default, enum-typed
+    //! fields stay required — so a generator change cannot silently
+    //! widen them.
+    use super::write_types_mod;
+    use crate::metadata::Metadata;
+    use tdlib_rs_parser::{parse_tl_file, tl::Definition};
+
+    fn generate(tl: &str, bots: bool) -> String {
+        let definitions: Vec<Definition> =
+            parse_tl_file(tl.to_owned()).map(Result::unwrap).collect();
+        let metadata = Metadata::new(&definitions);
+        let mut out = Vec::new();
+        write_types_mod(&mut out, &definitions, &metadata, bots).unwrap();
+        String::from_utf8(out).unwrap()
+    }
+
+    // Doc lines are `//@<field> <text>` in the real schema; capitalised
+    // type names are unions, so they land in `crate::enums`.
+    const THING: &str = "\
+        //@description A thing\n\
+        //@count Counter\n\
+        //@name Name\n\
+        //@kind Kind\n\
+        //@extra Extra data; may be null\n\
+        thing count:int32 name:string kind:ThingKind extra:ThingExtra = Thing;\n\
+        //@description A plain kind\n\
+        thingPlain = ThingKind;\n\
+        //@description A fancy kind\n\
+        thingFancy = ThingKind;\n";
+
+    #[test]
+    fn builtin_and_optional_fields_default_enum_fields_do_not() {
+        let out = generate(THING, false);
+        assert!(out.contains("pub struct Thing {"));
+        assert!(out.contains("pub count: i32,"));
+        assert!(out.contains("pub name: String,"));
+        assert!(out.contains("pub kind: crate::enums::ThingKind,"));
+        assert!(out.contains("pub extra: Option<crate::enums::ThingExtra>,"));
+        assert_eq!(
+            out.matches("#[serde(default)]").count(),
+            3,
+            "count, name, extra — not the enum-typed kind"
+        );
+        assert!(
+            !out.contains("#[serde(default)]\n        pub kind:"),
+            "an enum-typed field must stay required"
+        );
+    }
+
+    #[test]
+    fn bots_only_params_are_gated() {
+        let tl = "\
+            //@description A thing\n\
+            //@secret Secret; for bots only\n\
+            //@name Name\n\
+            thing secret:string name:string = Thing;\n";
+        assert!(!generate(tl, false).contains("pub secret: String,"));
+        assert!(generate(tl, true).contains("pub secret: String,"));
+    }
+
+    #[test]
+    fn an_empty_type_list_still_emits_the_module() {
+        // Guards the module wrapper itself: the crate imports
+        // `serde_with` from inside it, so the header must always exist.
+        let out = generate("", false);
+        assert!(out.contains("pub mod types {"));
+        assert!(out.contains("use serde::{Deserialize, Serialize};"));
+    }
+}

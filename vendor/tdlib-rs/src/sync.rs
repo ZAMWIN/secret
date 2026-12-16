@@ -24,13 +24,11 @@
 //! A method outside the whitelist returns a null pointer from
 //! `td_execute`; [`call`] maps that to a `TdError` instead of hanging.
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::enums::{JsonValue, LogStream, OptionValue, TextParseMode};
-use crate::error::{error_of, TdError};
-use crate::types::{
-    FormattedText, FoundPositions, LogTags, PushReceiverId, Text, TextEntities,
-};
+use crate::error::{TdError, error_of};
+use crate::types::{FormattedText, FoundPositions, LogTags, PushReceiverId, Text, TextEntities};
 
 /// Every whitelisted method, as named in the TL schema.
 ///
@@ -219,16 +217,16 @@ pub fn get_push_receiver_id(payload: String) -> Result<PushReceiverId, TdError> 
 
 #[cfg(test)]
 mod tests {
-    use super::{classify, SYNC_METHODS};
+    use super::{SYNC_METHODS, classify};
     use crate::error::TdError;
     use serde_json::json;
 
     const SCHEMA: &str = include_str!("../tl/api_1.8.61.tl");
 
     fn schema_has_function(name: &str) -> bool {
-        SCHEMA
-            .lines()
-            .any(|line| line.starts_with(&format!("{name} ")) || line.starts_with(&format!("{name}=")))
+        SCHEMA.lines().any(|line| {
+            line.starts_with(&format!("{name} ")) || line.starts_with(&format!("{name}="))
+        })
     }
 
     #[test]

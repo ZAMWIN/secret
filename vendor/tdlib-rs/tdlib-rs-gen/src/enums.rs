@@ -253,3 +253,78 @@ pub(crate) fn write_enums_mod<W: Write>(
     // End outermost mod
     writeln!(file, "}}")
 }
+
+#[cfg(test)]
+mod tests {
+    //! Emitter tests (lib-session-2, S5): the generated text is the
+    //! contract the crate compiles against, so the invariants that
+    //! matter on a schema bump are pinned here.
+    use super::write_enums_mod;
+    use crate::metadata::Metadata;
+    use tdlib_rs_parser::{parse_tl_file, tl::Definition};
+
+    fn generate(tl: &str, bots: bool) -> String {
+        let definitions: Vec<Definition> =
+            parse_tl_file(tl.to_owned()).map(Result::unwrap).collect();
+        let metadata = Metadata::new(&definitions);
+        let mut out = Vec::new();
+        write_enums_mod(&mut out, &definitions, &metadata, bots).unwrap();
+        String::from_utf8(out).unwrap()
+    }
+
+    const TWO_UPDATES: &str = "\
+        //@description A thing changed\n\
+        updateFoo value:int32 = Update;\n\
+        //@description Another thing changed\n\
+        updateBar = Update;\n\
+        //@description A text message\n\
+        messageText text:string = MessageContent;\n\
+        //@description A photo message\n\
+        messagePhoto photo:string = MessageContent;\n";
+
+    #[test]
+    fn only_update_gets_the_raw_catch_all() {
+        let out = generate(TWO_UPDATES, false);
+        // The catch-all is a variant; `serde_json::Value` also appears in
+        // the hand-written `Deserialize` impl, so count the variant.
+        assert_eq!(
+            out.matches("Unknown(serde_json::Value),").count(),
+            1,
+            "exactly one catch-all, and it belongs to Update"
+        );
+        assert!(out.contains("pub enum Update {"));
+        assert!(out.contains("enum UpdateKnown {"));
+        assert!(out.contains("impl<'de> serde::Deserialize<'de> for Update {"));
+        assert!(out.contains("impl serde::Serialize for Update {"));
+        assert!(out.contains("Self::Unknown(value) => value.serialize(serializer)"));
+    }
+
+    #[test]
+    fn other_enums_keep_derived_serde_impls() {
+        let out = generate(TWO_UPDATES, false);
+        let content = out
+            .split("pub enum MessageContent {")
+            .nth(1)
+            .expect("MessageContent enum");
+        assert!(!content.contains("Unknown"), "no catch-all outside Update");
+        // The derive and the tag sit immediately above the declaration.
+        assert!(out.contains(
+            "    #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]\n    #[serde(tag = \"@type\")]\n    pub enum MessageContent {"
+        ));
+    }
+
+    #[test]
+    fn bots_only_constructors_are_gated() {
+        let tl = "\
+            //@description A bot-only update; for bots only\n\
+            updateBotThing = Update;\n\
+            //@description A normal update\n\
+            updateCommonThing value:int32 = Update;\n";
+        let without_bots = generate(tl, false);
+        let with_bots = generate(tl, true);
+        // The bare variant name, not the `updateBotThing` rename string.
+        assert!(!without_bots.contains("        BotThing,"));
+        assert!(with_bots.contains("        BotThing,"));
+        assert!(without_bots.contains("CommonThing(crate::types::UpdateCommonThing)"));
+    }
+}

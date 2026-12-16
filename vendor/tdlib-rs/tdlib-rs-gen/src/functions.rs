@@ -167,3 +167,85 @@ pub(crate) fn write_functions_mod<W: Write>(
     // End outermost mod
     writeln!(file, "}}")
 }
+
+#[cfg(test)]
+mod tests {
+    //! Emitter tests (lib-session-2, S5): the generated functions are the
+    //! client's whole request path, so pin that they stay async, tag the
+    //! request correctly, and map failures to typed errors without an
+    //! `unwrap`.
+    use super::write_functions_mod;
+    use crate::metadata::Metadata;
+    use tdlib_rs_parser::{parse_tl_file, tl::Definition};
+
+    fn generate(tl: &str, bots: bool) -> String {
+        let definitions: Vec<Definition> =
+            parse_tl_file(tl.to_owned()).map(Result::unwrap).collect();
+        let metadata = Metadata::new(&definitions);
+        let mut out = Vec::new();
+        write_functions_mod(&mut out, &definitions, &metadata, bots).unwrap();
+        String::from_utf8(out).unwrap()
+    }
+
+    const TWO_FUNCTIONS: &str = "\
+        //@description A thing\n\
+        //@name Name\n\
+        thing name:string = Thing;\n\
+        ---functions---\n\
+        //@description Gets a thing\n\
+        //@name Name\n\
+        //@returns Thing\n\
+        getThing name:string = Thing;\n\
+        //@description Does it\n\
+        //@returns Ok\n\
+        doIt = Ok;\n";
+
+    #[test]
+    fn functions_are_async_and_tag_the_request() {
+        let out = generate(TWO_FUNCTIONS, false);
+        // A capitalised result type is a union, so it resolves to
+        // `crate::enums` (same shape as the real `getMe = User`).
+        assert!(out.contains(
+            "pub async fn get_thing(name: String, client_id: i32) -> Result<crate::enums::Thing, crate::types::Error> {"
+        ));
+        assert!(out.contains("\"@type\": \"getThing\","));
+        assert!(out.contains("let response = send_request(client_id, request).await;"));
+        assert!(out.contains("if response[\"@type\"] == \"error\" {"));
+    }
+
+    #[test]
+    fn decode_failures_are_typed_errors_not_unwraps() {
+        let out = generate(TWO_FUNCTIONS, false);
+        assert!(out.contains("code: -1"));
+        assert!(out.contains("decode failure in get_thing at line"));
+        assert!(
+            !out.contains("from_value(response).unwrap()"),
+            "no unwrap in generated request paths"
+        );
+        assert!(
+            !out.contains("panic!"),
+            "no panic in generated request paths"
+        );
+    }
+
+    #[test]
+    fn ok_results_become_unit() {
+        let out = generate(TWO_FUNCTIONS, false);
+        assert!(
+            out.contains("pub async fn do_it(client_id: i32) -> Result<(), crate::types::Error> {")
+        );
+    }
+
+    #[test]
+    fn bots_only_functions_are_gated() {
+        let tl = "\
+            ---functions---\n\
+            //@description A bot-only call; for bots only\n\
+            botCall = Ok;\n\
+            //@description A normal call\n\
+            commonCall = Ok;\n";
+        assert!(!generate(tl, false).contains("bot_call"));
+        assert!(generate(tl, true).contains("bot_call"));
+        assert!(generate(tl, false).contains("common_call"));
+    }
+}
