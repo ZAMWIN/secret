@@ -47,6 +47,22 @@ owner; costs are judgement, **Unverified**.
 | Linux / Flatpak (stretch) | Package a vendored `libtdjson.so` with the same SHA-256 pin discipline as Windows | Phase C; not promised for v0.1 (see MANUAL_TESTS device matrix) | proposed (agent), stretch |
 | CodeGraph trial (agent tooling) | Pre-indexed code graph MCP server for OpenCode (`github.com/colbymchenry/codegraph`, MIT, Rust kernel, local SQLite, auto-sync): callers/callees + blast radius in 1–3 calls instead of grep/read crawls. Trial discipline: install via npm (not `irm\|iex`), wire MCP with `--no-telemetry`, `codegraph init` with `vendor/` excluded, `.codegraph/` gitignored; measure on one architecture question vs grep; drop it (`codegraph uninstall`) if context footprint outweighs the win. Owner decision before any install (global binary + OpenCode config change) | proposed (agent), awaiting owner |
 
+## Deferred experiments in risky areas (owner direction 2026-12-16)
+
+Ideas that touch a risky zone (renderer start-up, read state, session, the
+update stream) and are therefore **not** backlog order. Each one waits for the
+owner, runs on its own branch and gets the owner's review of the diff before
+it can land. Numbers below are measured, not estimates.
+
+| Experiment | Touch point | Measurement | Status |
+|---|---|---|---|
+| Windows wgpu backend `gl` instead of the pinned `dx12` | `resolve_renderer` in [crates/tg-ui/src/shell.rs](../crates/tg-ui/src/shell.rs) (renderer start-up) | release `--mock`, process start → visible window, warm: tiny-skia 433–449 ms, wgpu `gl` 663–678 ms, wgpu `vulkan` 1141–1221 ms, wgpu `dx12` 1671–1735 ms (one 2241 ms cold-ish). Evidence in [PROGRESS.md](PROGRESS.md) 2026-12-16 08:36 | deferred (owner), own branch |
+
+The renderer stays a user-visible setting with both backends compiled in: the
+owner keeps wgpu because tiny-skia cannot keep up while dragging over adjacent
+messages (the context menu starts to go black) and lags on send, so the ~1.0 s
+start-up saving is not worth it on that machine.
+
 ## Do not implement
 
 - Delete-for-everyone checked by default: irreversible default.
