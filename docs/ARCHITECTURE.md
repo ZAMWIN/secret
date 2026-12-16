@@ -114,8 +114,8 @@ the seam for Worker/UI is the same `TgClient` trait.
 ## Unsafe code
 
 The workspace's unsafe blocks are Windows-gated and currently live in
-[`console.rs`](../crates/tg-ui/src/console.rs) (hide the console window the
-client owns alone),
+[`console.rs`](../crates/tg-ui/src/console.rs) (in a release build, hide the
+console window the client owns alone),
 [`proxy.rs`](../crates/tg-app/src/proxy.rs) (WinHTTP system proxy lookup),
 [`links.rs`](../crates/tg-ui/src/links.rs),
 [`mem.rs`](../crates/tg-ui/src/mem.rs),

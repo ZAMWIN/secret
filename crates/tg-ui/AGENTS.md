@@ -7,7 +7,7 @@ Iced shell and rendering of app snapshots; converts UI input into `UserAction`.
 - `src/lib.rs`
 - `src/avatar.rs`
 - `src/composer.rs`
-- `src/console.rs` — hides the console window when the client owns it alone.
+- `src/console.rs` — in release builds, hides the console window when the client owns it alone.
 - `src/controls.rs`
 - `src/feed.rs`
 - `src/feed/cards.rs` — structured message rows and poll selections.
