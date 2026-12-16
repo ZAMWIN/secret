@@ -14,12 +14,32 @@ Fix applied in L0 (inside write scope): an empty `[workspace]` table
 in `vendor/tdlib-rs/Cargo.toml` (and `.orig`). Library gates then run
 with working directory `vendor/tdlib-rs/`:
 
-1. `cargo test`
-2. `cargo clippy --all-targets --all-features -- -D warnings`
+1. `cargo test --features download-tdlib`
+2. `cargo clippy --all-targets --features download-tdlib,bots-only-api -- -D warnings`
 3. `cargo fmt --all -- --check`
+
+`--all-features` is **not** usable in this crate: the upstream
+features are mutually exclusive (`docs`/`pkg-config`/`download-tdlib`
+and `static`/`pkg-config` pairs `compile_error!`), so the clippy gate
+pins the two features the client and CI actually combine. The vendor
+`dev` profile keeps `opt-level = 1` because the generated serde impls
+for ~150-variant enums overflow the stack at `opt-level = 0`; a cold
+vendor compile therefore takes roughly 10–13 minutes here — run the
+gate in the background and read the exit code, do not shorten it.
 
 Root `cargo fmt --all` does not cover the vendor crate, so the
 vendor-local fmt check above is required in addition to the root one.
+
+The vendor workspace has three members; `cargo test` at its root only
+tests the `tdlib-rs` package, so the generator and parser are gated
+explicitly (lib-session-2, after S5 added the emitter tests):
+
+1. `cargo test -p tdlib-rs-gen --lib`
+2. `cargo test -p tdlib-rs-parser --all-targets` (also builds and
+   tests `examples/schema_diff.rs`)
+3. `cargo clippy --workspace --all-targets -- -D warnings` (covers
+   all three members; the feature-pinned clippy run above covers the
+   main crate)
 
 ## Deviation 2: feature unification in downstream runs
 

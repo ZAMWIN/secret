@@ -70,6 +70,15 @@ TextEntityType Update User UserFullInfo UserStatus UserType
 
 ## Compatibility notes
 
+- lib-session-2 changed `tdlib_rs::execute` from
+  `execute(client_id, request)` to `execute(request)`: tdjson 1.8.61's
+  `td_execute` takes no client id. `execute` is **not** in the pin above
+  (the client does not call it), so nothing downstream breaks.
+- Additive and unused by the client (safe to adopt later):
+  `receive_timeout`, `try_receive`, `receive_batch`,
+  `logging::install` / `logging::uninstall`, `TdError`, `error_of`,
+  `is_ok`, `TDLIB_VERSION`, and the `sync` module (19 typed wrappers
+  over the verified synchronous requests, plus `sync::SYNC_METHODS`).
 - The client uses irrefutable `let Enum::Variant(x) = ...` in many
   places (e.g. `td_real.rs`): adding a variant to a function-result
   enum is **breaking**. L1 therefore scopes the raw catch-all to the

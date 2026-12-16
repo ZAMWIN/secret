@@ -347,3 +347,121 @@ release build 20m04s, hash
 SHA256SUMS/FIRST_RUN/NOTICE regenerated in `dist/tg-rs-0.1.0/`.
 Manual-pending: owner live smoke on the NEW zip only (ADR 0010 gate);
 other live checks unchanged.
+
+## 2026-12-15 +04:00 - lib-session-2 slice 1: tdjson API completeness
+
+Owner asked for a project-wide scan and further development of the
+vendored crate ("what can we add/import from the real TDLib").
+Scan result: upstream `FedericoBruzzone/tdlib-rs` main (`33c56cd`) is
+1.4.0 plus CI/style only - its `src/lib.rs` is 69 lines with just
+`create_client`/`receive`; `TralahM/tdlib-rs` is a bit-identical
+mirror; every functional vitlav commit is already ported here. The
+real gap is TDLib's own C API (`tdjson.h`), which we bound 4 of 10
+entry points of.
+
+**Live-ABI bug found and fixed.** tdjson 1.8.61's
+`td_execute` takes one `const char *` argument - the `client_id`
+parameter was dropped from the C API - while the L4 binding passed
+the id first, which the callee reads as the request pointer. Probed
+the pinned DLL (`target/release/build/tdlib-rs-*/out/tdlib/bin/
+tdjson.dll`) with `ctypes`: the one-argument form returns
+`{"@type":"textEntities",...}` for `getTextEntities` and
+`{"@type":"optionValueString","value":"1.8.61"}` for
+`getOption name:"version"`; `td_get_log_verbosity_level` is **not
+exported** by 1.8.61. L4 was Manual-pending and the client never
+called `execute`, so correcting the signature breaks nothing
+(COMPATIBILITY.md notes it).
+
+Slice 1 (S1 + S2 + S4 + part of S7):
+
+- `execute(request: Value)` - corrected one-argument ABI.
+- `logging::install` / `uninstall` bind `td_set_log_message_callback`
+  (the only current logging entry point; the `td_log.h` setters are
+  deprecated since 1.4.0 and the verbosity getter is not exported).
+  Lines go to `log` target `tdlib`; the extern callback is
+  `catch_unwind`-guarded, copies the borrowed buffer and maps
+  `0..=1 -> error, 2 -> warn, 3 -> info, 4 -> debug, >=5 -> trace`.
+- `receive_timeout`, `try_receive`, `receive_batch(max)`; `receive()`
+  keeps its 2.0 s wait (compile pin) and the wait is now a named
+  constant.
+- `error::TdError` + `error_of` / `is_ok`: pure classifier, builds
+  under `build-script` too, malformed error payloads stay errors.
+- `TDLIB_VERSION` comes from `cargo:rustc-env` (no second literal);
+  `rerun-if-changed` added for `tl/generated.sha256` and
+  `tdjson.sha256` (editing a pin now re-runs verification).
+
+Gates (vendor dir, each command separately, log tail read after the
+exit code):
+
+- `cargo fmt --all` -> 0; `cargo fmt --all -- --check` -> 0
+- `cargo test --features download-tdlib` -> 0 (24 passed)
+- `cargo clippy --all-targets --features download-tdlib,bots-only-api
+  -- -D warnings` -> 0
+  (`--all-features` is impossible: upstream features are mutually
+  exclusive; recorded in TESTING.md)
+
+Manual-pending (owner, live tdjson): log lines from
+`logging::install` reaching `tracing`, one `execute` through the
+crate API (`getTextEntities`), unknown-update handling.
+
+## 2026-12-15 +04:00 - lib-session-2 slice 2: generator tests + schema diff
+
+S5 (generator regression tests). The `types`, `enums` and `functions`
+emitters had zero tests while the rules they encode kept growing.
+Each module now generates a tiny schema through the real parser and
+asserts on the emitted text: exactly one raw catch-all and only in
+`Update`; other unions keep the derived `serde(tag = "@type")`;
+builtin and optional fields get `#[serde(default)]` while enum-typed
+fields stay required; bots-only constructors/parameters disappear
+without `bots-only-api`; function signatures stay `async` with
+`client_id` last; capitalised result types resolve to
+`crate::enums` (the real `getMe = User` shape); decode failures stay
+typed errors with no `unwrap`/`panic!`.
+
+Fixtures use the schema's real doc syntax (`//@field text`). A first
+draft used `//@param field text`, which the parser keys on as the
+literal `param` name: the descriptions were silently dropped and the
+bots-gating assertions could never fire. Caught by running the tests
+before trusting them (6 failed, then green).
+
+S6 (schema diff helper). `tdlib-rs-parser/examples/schema_diff.rs`
+compares two `.tl` files through the same parser the build uses and
+reports added/removed constructors and functions. An optional focus
+file (one name per line, e.g. the code blocks of COMPATIBILITY.md)
+makes the exit code 1 only when a **removed** name is one the client
+compiles against. Focus names are normalized (lower case, separators
+dropped) because the pin is Rust (`get_me`) and the schema is TL
+(`getMe`).
+
+S7 tail: `build.rs` now also re-runs when `tl/generated.sha256` or
+`tdjson.sha256` changes, so editing a pin cannot reuse a stale
+verification result (the `TDLIB_VERSION` const landed in slice 1).
+
+Measured on the two schemas we keep (1.8.61 -> 1.8.71):
+
+- `cargo run -q -p tdlib-rs-parser --example schema_diff -- tl/api_1.8.61.tl tl/api_1.8.71.tl` -> 0
+  (`constructors: 394 added, 29 removed`; `functions: 161 added, 3 removed`;
+  the schema's leading `double ? = Double;` / `string ? = String;` are
+  skipped as unimplemented, same as the generator does).
+- with a focus file built from the three pin code blocks in
+  COMPATIBILITY.md -> 0, `focus: no removed name is used by the focus
+  set`. The 1.8.71 upgrade would not remove anything the client
+  compiles against; the upgrade decision itself stays owner-gated.
+
+Gates (vendor dir unless noted, each command separately, exit code
+read before any formatting command):
+
+- `cargo fmt --all` -> 0; `cargo fmt --all -- --check` -> 0
+- `cargo test --features download-tdlib` -> 0
+- `cargo test -p tdlib-rs-gen --lib` -> 0 (30 passed)
+- `cargo test -p tdlib-rs-parser --all-targets` -> 0 (19 + 1 passed)
+- `cargo clippy --workspace --all-targets -- -D warnings` -> 0
+- `cargo clippy --all-targets --features download-tdlib,bots-only-api -- -D warnings` -> 0
+- downstream at the repo root: `cargo clippy --all-targets
+  --all-features -- -D warnings` -> 0, `cargo test --all` -> 0,
+  `cargo run -- --mock --smoke` -> 0, `cargo fmt --all -- --check` ->
+  0, `tools/check-doc-links.ps1` -> 0
+
+Manual-pending (owner): the 1.8.71 decision uses the diff numbers
+above; no live account check applies to this slice.
+

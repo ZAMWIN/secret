@@ -22,3 +22,27 @@ session the order is owner-ordered; do not reshuffle silently.
    (windows-x86_64); upgrade only for a concrete API/fix need.
    `api_1.8.71.tl` lacks `updateMessageViews` and a live-pin variant
    (verified), so the current workarounds stay.
+
+## lib-session-2 (2026-12-15, owner-directed "further development")
+
+Owner asked to scan the project and add what the real TDLib/upstream
+have that we do not. Scan result: upstream `main` (`33c56cd`) is
+1.4.0 + CI/style only, `TralahM/tdlib-rs` is a bit-identical mirror,
+and every functional vitlav commit is already ported — so the gap is
+against TDLib's own C API, not against either Rust fork.
+
+1. S1 log bridge + S2 receive variants + S4 `TdError` + the L4
+   `td_execute` ABI fix — done (slice 1, see PROGRESS).
+2. S5 generator regression tests (emitters `types`/`enums`/
+   `functions`; `Update`-catch-all invariant) — done (slice 2).
+3. S3 typed synchronous layer over `td_execute` (whitelist verified
+   on the pinned 1.8.61 DLL; each name asserted present in
+   `api_1.8.61.tl`) — done (slice 3).
+4. S6 schema-diff tool (`tdlib-rs-parser` example) — done (slice 2);
+   makes the 1.8.71 upgrade mechanical.
+5. S7 build polish (`rerun-if-changed` for the pin files and
+   `TDLIB_VERSION`) — done (slice 1); the generated `--check` mode is
+   not needed: the regen pin already fails the build on drift.
+
+Owner-gated, unchanged: tdjson 1.8.71 (do it after S5+S6), static
+single-exe, public fork, CI in the repo.

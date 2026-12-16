@@ -1,6 +1,6 @@
 # TDLIB_RS_VENDOR — vendored tdlib-rs: current state
 
-State after the lib-session-1 hardening pass (2026-12-13/14 +04:00;
+State after the lib-session-2 development pass (2026-12-15 +04:00;
 per-slice evidence journal: [lib/PROGRESS.md](lib/PROGRESS.md)).
 This note is the **single source** for the library's current state;
 `vendor/README.md` remains the patch list of record and
@@ -29,8 +29,12 @@ NOTICE and ARCHITECTURE.md cross-link here instead of restating state.
 | Path | Role |
 |---|---|
 | `build.rs` | Schema selection, pinned+verified download, API generation, fallible-shape guard, regen pin check |
-| `src/lib.rs` | `create_client` / `receive` / `execute`, `@extra` observer plumbing, compile-pin test |
-| `src/tdjson.rs` | FFI: `td_create_client_id`, `td_send`, `td_receive`, `td_execute` |
+| `src/lib.rs` | `create_client` / `receive` (+`receive_timeout`/`try_receive`/`receive_batch`) / `execute`, `@extra` observer plumbing, `TDLIB_VERSION`, compile-pin test |
+| `src/error.rs` | `TdError` + `error_of` / `is_ok` classifier (pure, no FFI) |
+| `src/logging.rs` | TDLib internal log → `log` bridge (`install`/`uninstall`, panic-guarded callback) |
+| `src/sync.rs` | Typed wrappers over the synchronous requests (`td_execute`), whitelist verified on the pinned DLL |
+| `tdlib-rs-parser/examples/schema_diff.rs` | Schema diff helper: added/removed constructors and functions, plus a focus-file check |
+| `src/tdjson.rs` | FFI: `td_create_client_id`, `td_send`, `td_receive`, `td_execute(request)` (one argument in 1.8.61), `td_set_log_message_callback` |
 | `src/observer.rs` | `@extra` request/response matching (poison-recovering lock) |
 | `src/build.rs` | `tdlib_rs::build::build` entry used by `crates/td-core/build.rs` (second download path, same SHA pin since L0) |
 | `src/local_tdlib.rs`, `src/external_libs.rs` | Installed-TDLib detection; static-link dependency modes (vitlav) |
@@ -76,8 +80,32 @@ inside `vendor/tdlib-rs/` (see [lib/TESTING.md](lib/TESTING.md)).
 8. **Static wiring**: external-libs modes, C++ stdlib detection,
    `libzs.lib`, `Mswsock` ported (vitlav); actually linking static
    artifacts remains Manual-pending (owner-built tdjson).
-9. **`td_execute`**: additive `tdlib_rs::execute(client_id, Value)`
-   for synchronous local queries, bypassing the async observer.
+9. **`td_execute`**: `tdlib_rs::execute(Value)` for synchronous local
+   queries, bypassing the async observer. The L4 binding passed a
+   `client_id`; tdjson 1.8.61 dropped that parameter from the C API,
+   so the signature is corrected (lib-session-2) and the one-argument
+   form was verified against the pinned DLL.
+10. **Log bridge**: `logging::install(max_verbosity_level)` forwards
+    TDLib's internal log into `log` (target `tdlib`) through the only
+    current C entry point; the callback is `catch_unwind`-guarded and
+    never calls TDLib. File logging/verbosity stay on the synchronous
+    requests (the `td_log.h` setters are deprecated, and 1.8.61 does
+    not export the verbosity getter).
+11. **Receive variants and error classifier**: `receive_timeout`,
+    `try_receive`, `receive_batch(max)` (additive; `receive()` keeps
+    its 2.0 s wait), `TdError`/`error_of`/`is_ok`, and
+    `TDLIB_VERSION` exported from the build script (no duplicated
+    literal).
+12. **Typed synchronous layer**: `tdlib_rs::sync` wraps 19 requests
+    that TDLib answers synchronously (text entities, markdown, MIME,
+    JSON, options, log control, file-name cleaning, push receiver id).
+    The whitelist was verified by calling the pinned 1.8.61 DLL, not
+    copied from a newer source; a schema test fails if a name leaves
+    `api_1.8.61.tl`.
+13. **Generator regression tests**: the `types`, `enums` and
+    `functions` emitters now have unit tests pinning the Update-only
+    catch-all, the defaulted-builtin rule and the typed decode-error
+    path — the invariants that matter on the next schema bump.
 
 ## Compatibility
 
@@ -117,4 +145,5 @@ is no registry update to apply (see TDLIB_RS_REVIEW addendum).
   with a clean-directory smoke.
 
 Manual-pending (owner, live tdjson): unknown-update handling,
-`td_execute` local query, static-link attempt.
+`td_execute` through the crate API (`getTextEntities`), log lines from
+a real tdjson reaching `tracing`, static-link attempt.

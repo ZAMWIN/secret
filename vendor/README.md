@@ -78,6 +78,28 @@ vitlav contributions carry the same terms).
    schema version and refuses to start on mismatch unless
    `TG_RS_ALLOW_TD_VERSION_MISMATCH=1`.
 
+12. lib-session-2 (2026-12-15): tdjson C surface completed and the
+    `td_execute` ABI corrected. `td_execute` takes only the request in
+    1.8.61 (the `client_id` parameter was dropped from the C API), so
+    `tdlib_rs::execute(Value)` is the public form; verified against
+    the pinned DLL with a one-argument `getTextEntities` call.
+    `src/logging.rs` binds `td_set_log_message_callback` (the only
+    current logging entry point — `td_log.h` setters are deprecated
+    and `td_get_log_verbosity_level` is not exported by 1.8.61) and
+    forwards TDLib lines to `log` under the `tdlib` target, with a
+    panic-guarded callback. `receive_timeout`/`try_receive`/
+    `receive_batch` are additive (`receive()` keeps its 2.0 s wait);
+    `src/error.rs` adds the pure `TdError`/`error_of`/`is_ok`
+    classifier; `TDLIB_VERSION` comes from the build script.
+
+13. lib-session-2 (2026-12-15), second slice: the emitters for
+    `types`/`enums`/`functions` gained regression tests (Update-only
+    raw catch-all, defaulted builtin/optional fields, gated bots-only
+    members, typed decode errors), and
+    `tdlib-rs-parser/examples/schema_diff.rs` compares two schemas
+    and flags removals that hit a focus list such as the client's
+    compile pin. `build.rs` also re-runs when a pin file changes.
+
 One upstream behaviour is deliberately unchanged: on Windows the
 build copies `tdjson.dll`, `libcrypto-3-x64.dll`, `libssl-3-x64.dll`
 and `zlib1.dll` into `~/.cargo/bin` (and deletes previous copies
