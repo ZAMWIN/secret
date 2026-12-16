@@ -28,6 +28,22 @@ PROGRESS “≤200 MB Private proposed” — adopted; ADR 0011 “≤150 MB rul
 — that rule decided the renderer default, not this budget). The
 after-scroll sample remains Manual-pending. See MVP.md §3.
 
+## 0a. Launch timing (LP-1)
+
+- `tools/measure-launch.ps1` reports two different numbers and they are
+  never interchangeable. **window** is external: from just before
+  `CreateProcess` until a visible window of that process with class
+  `Window Class` and title containing `tg-rs` exists. **phases** are
+  inside the app (`TG_RS_PERF=1`): `worker_ready`, `bootstrap_done`,
+  `first_history`, `first_dialogs`, `status_online`, `window_opened`,
+  all in ms since `shell::run` started its process clock. Quote a number
+  with its build (debug/release), renderer and arguments; `--mock` never
+  waits for TDLib, so a real-mode figure is a separate measurement.
+- The renderer is part of the measurement: the stored preference decides,
+  `ICED_BACKEND` overrides it. Compare builds with the same value.
+- `mark_once` keeps one `Vec<&'static str>` behind a `Mutex` and is only
+  reached with the flag on; with it off a mark is one `OnceLock` read.
+
 ## 1. Perf-snapshot instrumentation (tg-ui)
 
 - Gate: `TG_RS_PERF` read once via `std::sync::OnceLock<bool>` in

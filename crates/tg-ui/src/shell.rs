@@ -631,6 +631,13 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
                 }
                 _ => None,
             };
+            match &delta {
+                Delta::Chats(chats) if !chats.is_empty() => {
+                    tg_app::perf::mark_once("first_dialogs");
+                }
+                Delta::Status(Status::Online) => tg_app::perf::mark_once("status_online"),
+                _ => {}
+            }
             app.state.apply(delta);
             if matches!(app.menu, Some(ContextTarget::Message { .. }))
                 && !app
@@ -1082,6 +1089,10 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
                 app.menu = None;
                 app.pending_delete = None;
             }
+            Task::none()
+        }
+        Message::WindowOpened => {
+            tg_app::perf::mark_once("window_opened");
             Task::none()
         }
         Message::TrayClicked => iced::window::oldest().then(|id| match id {
@@ -4427,6 +4438,7 @@ pub fn subscription(app: &App) -> Subscription<Message> {
         iced::window::events().filter_map(|(_, event)| match event {
             iced::window::Event::Focused => Some(Message::WindowFocus(true)),
             iced::window::Event::Unfocused => Some(Message::WindowFocus(false)),
+            iced::window::Event::Opened { .. } => Some(Message::WindowOpened),
             _ => None,
         }),
         keyboard::listen().map(Message::KeyEvent),
@@ -4568,6 +4580,7 @@ async fn run_worker<C: tg_app::client::TgClient>(
         .await
         .is_ok()
     {
+        tg_app::perf::mark_once("worker_ready");
         // Replacing the subscription drops the worker along with its transport.
         tokio::select! {
             () = worker.run() => {}
@@ -4695,6 +4708,7 @@ fn format_bytes(bytes: u64) -> String {
 /// # Errors
 /// Returns a window, renderer or event loop initialization error.
 pub fn run() -> iced::Result {
+    tg_app::perf::start_clock();
     if std::env::args().any(|arg| arg == "--mem-report") {
         if crate::mem::run().is_err() {
             eprintln!("memory report failed");

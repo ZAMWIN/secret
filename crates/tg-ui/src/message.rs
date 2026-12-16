@@ -258,6 +258,8 @@ pub enum Message {
     ProfileMessage,
     /// Window focus changed (balloon gating).
     WindowFocus(bool),
+    /// The main window was created; used only for startup timing.
+    WindowOpened,
     /// Tray icon clicked: restore the window.
     TrayClicked,
     /// Toggle the in-chat search panel.

@@ -31,6 +31,9 @@ pub use model::{AvatarTarget, Chat, ChatId, Folder, Message, MsgId};
 pub use state::State;
 pub use worker::Worker;
 
+/// Opt-in timing seam (`TG_RS_PERF=1`) shared with the UI startup phases.
+pub use tg_core::perf;
+
 /// Pinned tdjson version the vendored tdlib-rs schema targets (ADR 0010
 /// runtime gate in td-core). Re-exported for the About/diagnostics panel.
 pub use td_core::PINNED_TDLIB_VERSION;
