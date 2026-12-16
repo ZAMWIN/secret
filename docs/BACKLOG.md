@@ -9,6 +9,33 @@ reviews the diff after the tests).
 
 ## Owner-directed
 
+- **Launch performance and a startup budget (owner direction 2026-12-16,
+  recorded)** — the owner reports that opening the client feels slower than
+  the original Telegram Desktop; a friend's benchmark named "2 s from
+  spawning the binary". Measured so far on the release build, process
+  start → visible client window, `--mock`: 986 ms on the first launch of a
+  fresh copy, 416–431 ms warm. The window is not the slow part; the
+  real-mode wait after it is not instrumented yet. Order proposed by the
+  agent, owner confirms; statuses follow the last verified run.
+  1. **LP-1 — launch harness and metric** — normal — a repeatable
+     `tools/measure-launch.ps1` (cold/warm, N runs, spawn → first client
+     window, table output) plus the metric's definition in
+     [MEMORY.md](MEMORY.md) vocabulary; tool only, no runtime code.
+  2. **LP-2 — startup phase marks** — normal — opt-in `TG_RS_PERF=1` marks
+     through the maintained `tg_core::perf` seam: window shown, worker
+     ready, first dialogs, first history; one owner real-mode run gives
+     the split between UI, `tdjson` start and TDLib.
+  3. **LP-3 — release profile** — normal — `strip = true` + `lto = "fat"`
+     with `panic = "unwind"` kept (`abort` stays rejected,
+     [DECISIONS.md](decisions/DECISIONS.md) §«Release startup experiment»);
+     compare cold/warm launch and binary size before it ships.
+  4. **LP-4 — dialog cache** — risky — persist a bounded dialog snapshot
+     and hydrate the list before TDLib answers, then reconcile; the file
+     follows the versioned/atomic JSON rules and is dropped on logout.
+  5. **LP-5 — lazy `tdjson` start** — normal — only if LP-2 shows the DLL
+     load dominating: overlap client start with renderer initialization
+     instead of adding another thread.
+
 - **Design port track (owner direction 2026-12-13, recorded)** —
   module-by-module port from the tdesktop originals under our Iced
   architecture (plan: DESIGN.md §«Corrected port plan»; order and

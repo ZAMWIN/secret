@@ -190,6 +190,19 @@ profile](../tools/release-fat.toml) uses fat LTO and aborts on panic.
 See [PROGRESS.md](PROGRESS.md) for the run and [DECISIONS.md](decisions/DECISIONS.md#release-startup-experiment)
 for the trade-off.
 
+## Launch performance (2026-12-16)
+
+Owner report: opening the client feels slower than the original Telegram
+Desktop. Measured on the release build (process start → visible client
+window, `--mock`): 986 ms on the first launch of a fresh copy, 416–431 ms
+warm, so the window is not the slow part; the real-mode wait after it is
+not instrumented yet. The owned sequence (order and status in
+[BACKLOG.md](BACKLOG.md) §«Launch performance»): a repeatable launch
+harness, opt-in phase marks through `tg_core::perf`, a shipped `strip` +
+fat-LTO profile with unwinding kept, a bounded dialog cache for an instant
+list, and a lazy `tdjson` start only if the marks show the DLL load
+dominating.
+
 ## Phase B — broader media
 
 - Animated sticker playback (.tgs decoder) and in-app playback surfaces
