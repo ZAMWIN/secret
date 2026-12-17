@@ -28,3 +28,5 @@ codegen-units = 1
 # Remove this section when upstream ships the fixes.
 [patch.crates-io]
 tdlib-rs = { path = "vendor/tdlib-rs" }
+# Local damage/redraw fix for tiny-skia popups (see vendor/README.md).
+iced_tiny_skia = { path = "vendor/iced_tiny_skia" }

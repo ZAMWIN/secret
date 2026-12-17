@@ -117,3 +117,38 @@ When a newer tdlib-rs is released:
    panics on the owner-log fixture in td-core tests).
 3. Update the checksum note here and remove the `[patch]` section once
    upstream no longer needs the patch.
+
+# Vendored iced_tiny_skia
+
+`iced_tiny_skia/` is a copy of the crates.io `iced_tiny_skia 0.14.1`
+package (registry checksum
+`c267596d742714b1853cc10c3983a367762816fc4836bd3b79f76ce76787d6f8`),
+loaded via `[patch.crates-io]` in the workspace `Cargo.toml`. Licence:
+MIT. Latest published version as of 2026-09-06; upstream reports of the
+same family: #2339, #2712, #3359, #3351.
+
+## Local patch
+
+The stock renderer leaves black rectangles over popups and feed bubbles
+once the pointer moves across message-menu rows (reproduced with the
+scripted GUI probe, recorded in `docs/PROGRESS.md` 2026-12-17). The
+shadow pixmap of every quad (bubbles, cards) was drawn without a clip
+mask, so each partial-damage redraw blended the shadow additively over
+the previous frame until it saturated to black. Two changes, both
+marked `Local patch` in the source; incremental damage is kept:
+
+1. `src/engine.rs` `draw_quad()`: clip the shadow pixmap with the layer
+   clip mask when the shadow bounds are not within `clip_bounds`; unit
+   test `shadow_respects_clip_bounds` pins the clip.
+2. `src/layer.rs` `Layer::damage()`: expand changed-quad damage to
+   include the shadow halo (`offset`/`blur_radius`) so clipped shadows
+   are redrawn in full instead of leaving stale edges; unit test
+   `quad_damage_includes_shadow_bounds` pins the halo.
+
+An earlier full-frame-redraw variant in `present()` also fixed the
+corruption but roughly doubled CPU per hover step (9.45 → 15.0 ms/step,
+60% → 96% of one core on the measurement script); it was dropped.
+
+Rebase procedure: take the next published `iced_tiny_skia`, diff it
+against `vendor/iced_tiny_skia/`, and drop each patch once upstream
+fixes the damage/shadow clipping (then remove the `[patch]` line).
