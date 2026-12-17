@@ -21,8 +21,12 @@ tg-app = { path = "crates/tg-app" }
 opt-level = 1
 
 [profile.release]
-lto = "thin"
+lto = "fat"
 codegen-units = 1
+# LP-3: strip symbols from the shipped binary. `panic = "abort"` must stay
+# unset — it bypasses td_core's panic containment (DECISIONS.md, Release
+# startup experiment).
+strip = true
 
 # Vendored tdlib-rs 1.4.0 with local schema patches (see vendor/README.md).
 # Remove this section when upstream ships the fixes.

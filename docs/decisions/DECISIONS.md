@@ -82,6 +82,12 @@ owner-requested fat LTO experiment. `panic = "abort"` bypasses both
 handling. Keep unwinding in the shipping profile. Mock startup exercises
 the UI only and cannot establish TDLib decoder resilience.
 
+LP-3 (2026-12-17): the shipping `[profile.release]` now uses `lto = "fat"`
+and `strip = true` (no `abort`). Measured release `--mock`, warm:
+tiny-skia 420 ms median window (baseline 433–449), binary 44.7 MB against
+47.0 MB, build about 2.7× longer; wgpu `dx12` unchanged within noise.
+Evidence in [PROGRESS.md](../PROGRESS.md) 2026-12-17 10:27.
+
 ## Context menu rendering
 
 The Iced stack keeps the feed mounted. A passive widget samples window
