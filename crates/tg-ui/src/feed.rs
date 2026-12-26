@@ -169,7 +169,12 @@ fn estimate_row_heights(messages: &[Message], chat_width: u32, scale: u16) -> Ve
                 bubble_text_width(bubble_width_for(&message.text, chat_width, scale)).max(40);
             if let Some(kind) = message.media {
                 height += if kind.is_image() {
-                    media_size(kind, message.media_dimensions, text_width).1 as f32
+                    let width = if kind == MediaKind::Sticker {
+                        chat_width.saturating_sub(60).max(120)
+                    } else {
+                        text_width
+                    };
+                    preview_size(message, kind, width).1 as f32
                 } else {
                     ROW_MEDIA_TILE
                 };
@@ -626,21 +631,16 @@ fn build_rows(messages: &[Message], options: FeedOptions) -> Element<'static, Ui
             .unwrap_or_default();
         let media_width = message
             .media
-            .map(|kind| {
-                media_size(
-                    kind,
-                    message.media_dimensions,
-                    chat_width.saturating_sub(60).max(120),
-                )
-                .0 + 24
-            })
+            .map(|kind| preview_size(message, kind, chat_width.saturating_sub(60).max(120)).0 + 24)
             .unwrap_or_default();
         let bubble_width = text_width
-            .max(if message.detail.is_some() {
-                chat_width.saturating_sub(90).min(340)
-            } else {
-                0
-            })
+            .max(
+                if message.detail.is_some() && message.media != Some(MediaKind::Sticker) {
+                    chat_width.saturating_sub(90).min(340)
+                } else {
+                    0
+                },
+            )
             .max(media_width)
             .max(sender_width)
             .max(reply_width);
@@ -1008,7 +1008,7 @@ fn bubble(
         )));
     }
     if let Some(kind) = message.media {
-        let (media_width, media_height) = media_size(kind, message.media_dimensions, text_width);
+        let (media_width, media_height) = preview_size(message, kind, text_width);
         let media: Element<'static, UiMessage> = if !kind.is_image() {
             // Video, voice, audio and documents cannot go through the
             // image widget: a labeled tile that opens the downloaded
@@ -1049,6 +1049,17 @@ fn bubble(
             } else {
                 preview.into()
             }
+        } else if kind == MediaKind::Sticker {
+            let (label, font_size) = sticker_fallback(message);
+            container(
+                text(label.to_owned())
+                    .size(font_size)
+                    .color(tokens.text)
+                    .shaping(iced::widget::text::Shaping::Advanced),
+            )
+            .center_x(media_width)
+            .center_y(media_height)
+            .into()
         } else {
             let placeholder = container(
                 text(format!("{} loading…", kind.label()))
@@ -1093,6 +1104,7 @@ fn bubble(
     let mut card = message
         .detail
         .as_deref()
+        .filter(|detail| !matches!(detail, MessageDetail::Sticker { .. }))
         .map(|detail| cards::view(message, detail, selected, tokens, size));
     if above {
         if let Some(preview) = card.take() {
@@ -1240,6 +1252,19 @@ fn avatar_widget(
         .center(size)
         .style(ThemeTokens::avatar(rgb(color)))
         .into()
+}
+
+fn sticker_fallback(message: &Message) -> (&str, u32) {
+    message
+        .sticker_emoji()
+        .map_or((MediaKind::Sticker.label(), 12), |emoji| (emoji, 36))
+}
+
+fn preview_size(message: &Message, kind: MediaKind, available_width: u32) -> (u32, u32) {
+    if kind == MediaKind::Sticker && message.media_image.is_none() {
+        return (64, 52);
+    }
+    media_size(kind, message.media_dimensions, available_width)
 }
 
 fn media_size(kind: MediaKind, dimensions: Option<(u32, u32)>, available_width: u32) -> (u32, u32) {
@@ -1469,6 +1494,35 @@ mod tests {
 
         assert!(label.chars().count() <= SENDER_LABEL_CHARS);
         assert!(label.ends_with('…'));
+    }
+
+    #[test]
+    fn sticker_fallback_uses_a_compact_label_for_missing_emoji() {
+        let mut row = sample_message();
+        row.media = Some(MediaKind::Sticker);
+        for (emoji, expected) in [("🐈‍⬛", "🐈‍⬛"), ("  ", "Sticker")] {
+            row.detail = Some(Arc::new(MessageDetail::Sticker {
+                emoji: emoji.into(),
+                preview: tg_app::model::StickerPreview::Missing,
+            }));
+            assert_eq!(sticker_fallback(&row).0, expected);
+        }
+    }
+
+    #[test]
+    fn sticker_fallback_occupies_less_space_than_a_square_preview() {
+        let mut row = sample_message();
+        row.text.clear();
+        row.media = Some(MediaKind::Sticker);
+        row.media_dimensions = Some((512, 512));
+        let fallback = estimate_row_heights(std::slice::from_ref(&row), 700, 100)[0];
+        row.media_image = Some(Arc::new(RasterImage {
+            width: 1,
+            height: 1,
+            rgba: Arc::from([1, 2, 3, 255]),
+        }));
+        let decoded = estimate_row_heights(&[row], 700, 100)[0];
+        assert!(decoded > fallback);
     }
 
     #[test]

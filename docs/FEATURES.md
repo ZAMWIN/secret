@@ -43,6 +43,7 @@ former checklist (fix-pass cases 41–57, T1–T24) is archived in
 | Message summaries | Explicit history, search, dialog and quote labels for the pinned TDLib client schema | Auto — typed fixtures and exhaustive match. Manual-pending — T21 |
 | Structured message cards | Link-preview cards, service-event pills, poll/quiz options with result bars, and editable checklists; typed vote/task actions | Auto — TDLib and MockTg fixtures. Manual-pending — T22 |
 | Sticker catalogue/send | `get_stickers` catalogue, composer picker, send by remote id, optimistic rows | Auto: catalogue/send tests; <!-- Manual-pending --> live check: live round-trip |
+| Sticker previews | Original WebP or a static TGS/WebM thumbnail; emoji or compact label while no image is available | Auto: TDLib, worker and layout fixtures. Manual-pending: live display and transfers |
 | Settings toggles | Auto-download media gate, view counters, group sender avatars — persisted, default-on | Auto: persist/worker tests; <!-- Manual-pending --> live check: live effect |
 | Storage limit + files size | `storage_limit` preference (500 MiB/1 GiB default/2/5 GiB), periodic `optimizeStorage`, Settings shows measured `files/` size | Auto: plan/timer tests; <!-- Manual-pending --> live check: directory actually shrinks to cap |
 | ProxyRoute toggle | Login-screen Direct/Native/SOCKS toggle over env resolution; forced route without env = named error; Direct calls `disableProxy` | Auto: route-matrix tests; <!-- Manual-pending --> live check: live run per route |

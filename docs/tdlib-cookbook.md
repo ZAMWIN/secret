@@ -127,6 +127,15 @@ then applied through the normal edited-message path.
 | `download_file` | Media preview, full photo, avatar. Register the pending download in the live bridge *before* requesting, so a fast completion update is not lost; priority 1, synchronous flag off here. The worker `auto_download_media` gate decides *whether* to request; TDLib is never told about the preference. |
 | `optimize_storage` | Two uses: manual `clear_cache` (clear-to-(almost)-zero, `size=1`) and the periodic `storage_plan` run behind `TgClient::optimize_storage` (cap from `storage_limit`, TTL 14 d, immunity 3600 s, empty filters — TDLib defaults spare thumbnails/profile photos/stickers/wallpapers, so `files/` can exceed the cap; see [STORAGE.md](STORAGE.md)). |
 
+### Sticker previews
+
+`stickerFormatWebp` uses `sticker.sticker`. For `stickerFormatTgs` and
+`stickerFormatWebm`, use only `sticker.thumbnail.file` (WebP or JPEG in
+1.8.61). A completed local file goes directly to the bridge for decoding;
+otherwise the same selection drives `download_file`.
+Keep `sticker.emoji` separate from the caption. The picker still sends the
+original sticker's remote ID, even when the preview is missing.
+
 ## Update translation (`tg-app/src/td_live.rs`)
 
 `Update` variants are matched in `LiveBridge::handle` and projected to

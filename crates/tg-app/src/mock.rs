@@ -77,7 +77,16 @@ impl MockTg {
         let (live, _) = broadcast::channel(512);
         let chats = fixture_chats();
         let mut messages = BTreeMap::new();
-        messages.insert(10, fixture_history(10));
+        let mut private = fixture_history(10);
+        if let Some(row) = private.iter_mut().find(|row| row.id == 6) {
+            row.text.clear();
+            row.media = Some(MediaKind::Sticker);
+            row.detail = Some(Arc::new(crate::model::MessageDetail::Sticker {
+                emoji: "🐱".into(),
+                preview: crate::model::StickerPreview::Missing,
+            }));
+        }
+        messages.insert(10, private);
         messages.insert(11, team_history());
         Self {
             data: Arc::new(Mutex::new(MockData {
@@ -805,6 +814,7 @@ impl TgClient for MockTg {
             .into_iter()
             .map(|emoji| crate::model::StickerRef {
                 emoji: emoji.into(),
+                has_preview: false,
                 remote_id: format!("mock-sticker-{emoji}"),
                 width: 512,
                 height: 512,

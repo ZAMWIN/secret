@@ -9,7 +9,7 @@ use std::sync::Arc;
 use crate::delta::{Delta, LoginStep, Me, Profile, Settings, Status};
 use crate::model::{
     AvatarTarget, Chat, ChatId, DeleteScope, Folder, Message, MsgId, RasterImage, SearchHit,
-    SendState, StickerRef,
+    SendState, StickerPreview, StickerRef,
 };
 
 /// Keep sender photos bounded while sharing one decoded image across messages.
@@ -369,6 +369,11 @@ impl State {
                     for message in feed.iter_mut() {
                         message.media_path = None;
                         message.media_image = None;
+                        if let Some(preview @ StickerPreview::Invalid) =
+                            message.sticker_preview_mut()
+                        {
+                            *preview = StickerPreview::Available;
+                        }
                     }
                 }
                 self.sender_avatars = Arc::new(HashMap::new());
@@ -1262,6 +1267,7 @@ mod tests {
         let mut state = State::new();
         let sticker = crate::model::StickerRef {
             emoji: "🐱".into(),
+            has_preview: true,
             remote_id: "remote-cat".into(),
             width: 512,
             height: 512,

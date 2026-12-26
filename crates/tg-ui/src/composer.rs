@@ -377,6 +377,7 @@ mod tests {
         state.emoji_open = true;
         state.stickers = vec![tg_app::model::StickerRef {
             emoji: "🐱".into(),
+            has_preview: true,
             remote_id: "remote-cat".into(),
             width: 512,
             height: 512,

@@ -405,11 +405,24 @@ pub struct MenuRights {
     pub revoke: bool,
 }
 
+/// Whether a sticker has a still file the worker can request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StickerPreview {
+    Available,
+    Missing,
+    /// The cached file failed decoding. Clearing the cache allows a retry.
+    Invalid,
+}
+
 /// Structured content shared by feed snapshots. `Message::text` stays compact
 /// for notifications, search, reply excerpts and dialog previews.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MessageDetail {
     Service,
+    Sticker {
+        emoji: String,
+        preview: StickerPreview,
+    },
     Link {
         site: String,
         title: String,
@@ -524,9 +537,37 @@ impl Message {
         matches!(self.detail.as_deref(), Some(MessageDetail::Service))
     }
 
-    /// Whether this row still needs its media fetched/decoded: no file
-    /// yet, or an image kind whose preview raster is not decoded.
+    /// Fallback glyph for stickers, kept out of the message caption.
+    pub fn sticker_emoji(&self) -> Option<&str> {
+        match self.detail.as_deref() {
+            Some(MessageDetail::Sticker { emoji, .. }) if !emoji.trim().is_empty() => Some(emoji),
+            _ => None,
+        }
+    }
+
+    /// Only the TDLib and mock sticker rows carry preview metadata.
+    pub(crate) fn sticker_preview_mut(&mut self) -> Option<&mut StickerPreview> {
+        if self.media != Some(MediaKind::Sticker) {
+            return None;
+        }
+        match Arc::make_mut(self.detail.as_mut()?) {
+            MessageDetail::Sticker { preview, .. } => Some(preview),
+            _ => None,
+        }
+    }
+
+    /// Whether this row still needs a file or a decoded image.
     pub fn media_pending(&self) -> bool {
+        if self.media == Some(MediaKind::Sticker) {
+            return self.media_image.is_none()
+                && !matches!(
+                    self.detail.as_deref(),
+                    Some(MessageDetail::Sticker {
+                        preview: StickerPreview::Missing | StickerPreview::Invalid,
+                        ..
+                    })
+                );
+        }
         self.media.is_some()
             && (self.media_path.is_none()
                 || (self.media.is_some_and(MediaKind::is_image) && self.media_image.is_none()))
@@ -587,6 +628,8 @@ pub struct Folder {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StickerRef {
     pub emoji: String,
+    /// The picker knows whether the optimistic row can fetch a still image.
+    pub has_preview: bool,
     pub remote_id: String,
     pub width: u32,
     pub height: u32,

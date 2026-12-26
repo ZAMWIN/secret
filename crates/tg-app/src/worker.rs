@@ -17,7 +17,10 @@ use tokio::sync::{broadcast, mpsc};
 use crate::action::UserAction;
 use crate::client::{Acknowledgement, LiveEvent, TgClient};
 use crate::delta::{Delta, LoginStep, Status};
-use crate::model::{AvatarTarget, ChatKind, DeleteScope, Message, Preview, RasterImage, SendState};
+use crate::model::{
+    AvatarTarget, ChatKind, DeleteScope, MediaKind, Message, MessageDetail, Preview, RasterImage,
+    SendState, StickerPreview,
+};
 use crate::proxy::ProxyMode;
 use crate::reads::ReadQueue;
 use crate::state::{State, HISTORY_CAP};
@@ -629,7 +632,20 @@ impl<C: TgClient> Worker<C> {
             }
             UserAction::LoadOlder(chat) => self.load_older(chat).await,
             UserAction::LoadNewer(chat) => self.load_newer(chat).await,
-            UserAction::RequestMedia { chat, message_ids } => {
+            UserAction::RequestMedia {
+                chat,
+                mut message_ids,
+            } => {
+                // The scroll event can predate a completed or rejected preview.
+                if let Some(rows) = self.state.messages.get(&chat) {
+                    message_ids.retain(|id| {
+                        !rows.iter().any(|row| {
+                            row.id == *id
+                                && row.media == Some(MediaKind::Sticker)
+                                && !row.media_pending()
+                        })
+                    });
+                }
                 self.spawn_media_requests(chat, message_ids);
             }
             UserAction::RequestFullPhoto { chat, message_id } => {
@@ -1298,7 +1314,14 @@ impl<C: TgClient> Worker<C> {
             sender_color: 0x52_88_c1,
             text: String::new(),
             rich_text: None,
-            detail: None,
+            detail: Some(Arc::new(MessageDetail::Sticker {
+                emoji: sticker.emoji.clone(),
+                preview: if sticker.has_preview {
+                    StickerPreview::Available
+                } else {
+                    StickerPreview::Missing
+                },
+            })),
             date: now(),
             outgoing: true,
             state: SendState::Sending,
@@ -1368,6 +1391,12 @@ impl<C: TgClient> Worker<C> {
                 accepted.id = id;
                 accepted.state = SendState::Sent;
                 accepted.date = date;
+                if accepted.media == Some(MediaKind::Sticker)
+                    && accepted.media_pending()
+                    && self.state.selected == Some(accepted.chat_id)
+                {
+                    self.spawn_media_requests(accepted.chat_id, vec![id]);
+                }
                 self.apply(Delta::MessageUpsert(accepted));
             }
             Err(error) => {
@@ -1716,14 +1745,14 @@ impl<C: TgClient> Worker<C> {
                 {
                     message.media_path = Some(path.clone());
                     message.media_image = image;
-                    // Adapters that only deliver a path (grammers) still
-                    // owe the feed a verified raster for image kinds:
-                    // decode here, once, instead of trusting the path
-                    // at render time.
                     if message.media_image.is_none()
-                        && message.media.is_some_and(crate::model::MediaKind::is_image)
+                        && message.media.is_some_and(MediaKind::is_image)
                     {
-                        if let Ok(pixels) = tg_core::tg::pixels::load(path, 720).await {
+                        if let Some(preview) = message.sticker_preview_mut() {
+                            // TDLib already tried decoding this file. Stop retrying on scroll.
+                            *preview = StickerPreview::Invalid;
+                        } else if let Ok(pixels) = tg_core::tg::pixels::load(path, 720).await {
+                            // Path-only adapters still owe the feed a verified raster.
                             message.media_image = Some(Arc::new(crate::model::RasterImage {
                                 width: pixels.width,
                                 height: pixels.height,
@@ -1761,10 +1790,7 @@ impl<C: TgClient> Worker<C> {
                 id,
                 date,
             } => {
-                let upload = matches!(
-                    self.retry_media.remove(&random_id),
-                    Some(RetryMedia::File(_))
-                );
+                let sent_media = self.retry_media.remove(&random_id).is_some();
                 let found = self
                     .state
                     .messages
@@ -1776,7 +1802,10 @@ impl<C: TgClient> Worker<C> {
                     message.id = id;
                     message.state = SendState::Sent;
                     message.date = date;
-                    if upload && self.state.selected == Some(message.chat_id) {
+                    if sent_media
+                        && message.media_pending()
+                        && self.state.selected == Some(message.chat_id)
+                    {
                         self.spawn_media_requests(message.chat_id, vec![id]);
                     }
                     self.apply(Delta::MessageUpsert(message));
@@ -2372,6 +2401,73 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn sticker_preview_keeps_webp_alpha_and_stops_after_a_bad_decode() {
+        // A lossless 2x1 WebP with one transparent and one opaque pixel.
+        const WEBP: &[u8] = &[
+            82, 73, 70, 70, 32, 0, 0, 0, 87, 69, 66, 80, 86, 80, 56, 76, 19, 0, 0, 0, 47, 1, 0, 0,
+            16, 15, 48, 138, 243, 60, 7, 243, 31, 240, 168, 64, 68, 255, 3, 0,
+        ];
+        let mock = MockTg::new();
+        let (_tx, rx) = mpsc::unbounded_channel();
+        let (out, _deltas) = mpsc::unbounded_channel();
+        let mut worker = Worker::new(mock.clone(), mock.subscribe(), rx, out);
+        let path = std::env::temp_dir().join(format!("tg-sticker-{}.webp", std::process::id()));
+        for (id, bytes) in [(1, WEBP), (2, &WEBP[..16])] {
+            let mut row = message(id, 10, 2, false);
+            row.media = Some(MediaKind::Sticker);
+            row.detail = Some(Arc::new(MessageDetail::Sticker {
+                emoji: "🐱".into(),
+                preview: StickerPreview::Available,
+            }));
+            row.media_path = Some(path.clone());
+            assert!(row.media_pending(), "cached files still need decoding");
+            worker.state.apply(Delta::MessageUpsert(row));
+            std::fs::write(&path, bytes).expect("write WebP fixture");
+            let image = tg_core::tg::pixels::load(path.clone(), 720)
+                .await
+                .ok()
+                .map(|pixels| {
+                    Arc::new(RasterImage {
+                        width: pixels.width,
+                        height: pixels.height,
+                        rgba: Arc::from(pixels.bytes),
+                    })
+                });
+            worker
+                .live_event(LiveEvent::MediaReady {
+                    chat_id: 10,
+                    message_id: id,
+                    path: path.clone(),
+                    image,
+                })
+                .await;
+        }
+        let _ = std::fs::remove_file(path);
+        let rows = &worker.state.messages[&10];
+        let image = rows[0].media_image.as_ref().expect("decoded WebP");
+        assert_eq!((image.width, image.height), (2, 1));
+        assert_eq!((image.rgba[3], image.rgba[7]), (0, 255));
+        assert!(rows[1].media_image.is_none());
+        assert_eq!(rows[1].sticker_emoji(), Some("🐱"));
+        assert!(
+            !rows[1].media_pending(),
+            "a corrupt sticker must stop retrying"
+        );
+        // A queued scroll may still refer to the old list of pending IDs.
+        worker
+            .handle(UserAction::RequestMedia {
+                chat: 10,
+                message_ids: vec![1, 2, 3],
+            })
+            .await;
+        wait_for_media_requests(&mock, &[(10, vec![3])]).await;
+        worker.state.apply(Delta::CacheCleared);
+        assert!(worker.state.messages[&10]
+            .iter()
+            .all(Message::media_pending));
+    }
+
+    #[tokio::test]
     async fn clearing_the_cache_emits_a_delta_and_forgets_media_paths() {
         let mock = MockTg::new();
         let live = mock.subscribe();
@@ -2639,6 +2735,26 @@ mod tests {
         let feed = worker.state.messages.get(&10).expect("failed attachment");
         assert_eq!(feed.len(), 1);
         assert_eq!(feed[0].state, SendState::Failed);
+    }
+
+    #[tokio::test]
+    async fn sticker_without_a_thumbnail_is_skipped_on_chat_open() {
+        let mock = MockTg::new();
+        let (_tx, rx) = mpsc::unbounded_channel();
+        let (out, _deltas) = mpsc::unbounded_channel();
+        let mut worker = Worker::new(mock.clone(), mock.subscribe(), rx, out);
+        worker.handle(UserAction::SelectChat(10)).await;
+        let sticker = worker
+            .state
+            .open_messages()
+            .iter()
+            .find(|row| row.media == Some(crate::model::MediaKind::Sticker))
+            .expect("sticker in the mock feed");
+        assert!(sticker.text.is_empty());
+        assert_eq!(sticker.sticker_emoji(), Some("🐱"));
+        assert!(!sticker.media_pending());
+        // Only the photo should be queued.
+        wait_for_media_requests(&mock, &[(10, vec![4])]).await;
     }
 
     #[tokio::test]
@@ -3152,7 +3268,7 @@ mod tests {
         let live = mock.subscribe();
         let (_actions, action_rx) = mpsc::unbounded_channel();
         let (delta_tx, _deltas) = mpsc::unbounded_channel();
-        let mut worker = Worker::new(mock, live, action_rx, delta_tx);
+        let mut worker = Worker::new(mock.clone(), live, action_rx, delta_tx);
         worker.state.apply(Delta::Selected(Some(10)));
         worker.state.apply(Delta::EmojiToggle);
         assert!(worker.state.emoji_open);
@@ -3162,6 +3278,7 @@ mod tests {
                 chat: 10,
                 sticker: crate::model::StickerRef {
                     emoji: "🐱".into(),
+                    has_preview: true,
                     remote_id: "remote-cat".into(),
                     width: 512,
                     height: 512,
@@ -3171,6 +3288,8 @@ mod tests {
 
         let row = &worker.state.messages[&10][0];
         assert_eq!(row.media, Some(crate::model::MediaKind::Sticker));
+        assert!(row.text.is_empty());
+        assert_eq!(row.sticker_emoji(), Some("🐱"));
         assert_eq!(row.state, SendState::Sending);
         assert!(!worker.state.emoji_open, "the picker closes after sending");
 
@@ -3179,6 +3298,44 @@ mod tests {
         let row = &worker.state.messages[&10][0];
         assert!(row.id > 0);
         assert_eq!(row.state, SendState::Sent);
+        wait_for_media_requests(&mock, &[(10, vec![row.id])]).await;
+    }
+
+    #[tokio::test]
+    async fn live_sticker_ack_respects_auto_download_and_preview_availability() {
+        for (enabled, has_preview) in [(true, true), (true, false), (false, true)] {
+            let mock = MockTg::new();
+            let (_tx, rx) = mpsc::unbounded_channel();
+            let (out, _deltas) = mpsc::unbounded_channel();
+            let mut worker = Worker::new(mock.clone(), mock.subscribe(), rx, out);
+            worker.state.apply(Delta::Selected(Some(10)));
+            worker
+                .handle(UserAction::SetAutoDownloadMedia(enabled))
+                .await;
+            worker.send_sticker_to(
+                10,
+                crate::model::StickerRef {
+                    emoji: "🐱".into(),
+                    remote_id: "cat".into(),
+                    width: 512,
+                    height: 512,
+                    has_preview,
+                },
+            );
+            let ack = worker.live.recv().await.expect("mock sticker ack");
+            worker.live_event(ack).await;
+            let outcome = worker.sends.recv().await.expect("send result");
+            worker.finish_send(outcome);
+            let row = &worker.state.open_messages()[0];
+            assert_eq!(row.media_pending(), has_preview);
+            assert_eq!(row.sticker_emoji(), Some("🐱"));
+            tokio::task::yield_now().await;
+            if enabled && has_preview {
+                wait_for_media_requests(&mock, &[(10, vec![row.id])]).await;
+            } else {
+                assert!(mock.media_requests().is_empty());
+            }
+        }
     }
 
     #[tokio::test]

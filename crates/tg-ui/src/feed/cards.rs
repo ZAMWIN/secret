@@ -36,7 +36,7 @@ pub(super) fn estimated_height(detail: &MessageDetail, line: f32) -> f32 {
         MessageDetail::Checklist { tasks, .. } => tasks.len() + 1,
         MessageDetail::Link { .. } => 4,
         MessageDetail::Info { body } => body.lines().count(),
-        MessageDetail::Service => 0,
+        MessageDetail::Service | MessageDetail::Sticker { .. } => 0,
     };
     (line + 7.0) * rows as f32
 }
@@ -155,7 +155,7 @@ pub(super) fn view(
         MessageDetail::Info { body: note } => {
             body = body.push(text(note.clone()).size(size).color(tokens.link))
         }
-        MessageDetail::Service => {}
+        MessageDetail::Service | MessageDetail::Sticker { .. } => {}
     }
     container(body).padding([6, 0]).into()
 }

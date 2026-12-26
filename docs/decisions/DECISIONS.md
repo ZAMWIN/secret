@@ -114,6 +114,14 @@ keeps one lazy handle so the renderer can reuse its image cache.
 No OWNER DECISIONs remain open from the docs-polish-2 list. New ones
 arising in slices are recorded here when the owner settles them.
 
+## Static sticker previews (2026-12-26)
+
+Use TDLib's still thumbnails for TGS and WebM in the feed. This keeps the
+existing decoder and avoids downloading animated originals for previews.
+The thumbnail may be smaller than the display slot. Keep full-resolution
+WebP stickers and show the sticker emoji when no raster is available.
+Playback and its dependencies remain a separate decision.
+
 ## OWNER DECISION settled 2026-12-16
 
 | Question | Decision | Rationale |

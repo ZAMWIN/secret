@@ -1379,14 +1379,17 @@ impl TgClient for TdTg {
             if file.id == 0 {
                 continue;
             }
-            self.start_download(
-                file.id,
-                Download::Media {
-                    chat_id,
-                    message_id: id,
-                },
-            )
-            .await?;
+            let target = Download::Media {
+                chat_id,
+                message_id: id,
+            };
+            if matches!(message.content, MessageContent::MessageSticker(_))
+                && cached_path(file).is_some()
+            {
+                self.bridge.expect(file, target).await;
+            } else {
+                self.start_download(file.id, target).await?;
+            }
         }
         Ok(())
     }
@@ -2176,6 +2179,14 @@ fn message_detail(content: &MessageContent) -> Option<crate::model::MessageDetai
     use tdlib_rs::enums::{MessageContent::*, PollType};
     let info = |s: &str| (!s.trim().is_empty()).then(|| Detail::Info { body: s.to_owned() });
     match content {
+        MessageSticker(m) => Some(Detail::Sticker {
+            emoji: m.sticker.emoji.clone(),
+            preview: if sticker_preview(&m.sticker).is_some() {
+                crate::model::StickerPreview::Available
+            } else {
+                crate::model::StickerPreview::Missing
+            },
+        }),
         MessageText(m) => {
             let link = m.link_preview.as_ref()?;
             Some(Detail::Link {
@@ -2318,10 +2329,9 @@ pub fn map_message(message: &TdMessage) -> Message {
         media,
         media_duration,
         media_dimensions,
-        media_path: preview_file(&message.content).and_then(|file| {
-            (file.local.is_downloading_completed && !file.local.path.is_empty())
-                .then(|| PathBuf::from(&file.local.path))
-        }),
+        media_path: preview_file(&message.content)
+            .and_then(cached_path)
+            .map(PathBuf::from),
         media_image: None,
         edited: message.edit_date > 0,
         reactions: message
@@ -2379,6 +2389,7 @@ fn sticker_refs(stickers: &[tdlib_rs::types::Sticker]) -> Vec<crate::model::Stic
         .filter(|sticker| !sticker.sticker.remote.id.is_empty())
         .map(|sticker| crate::model::StickerRef {
             emoji: sticker.emoji.clone(),
+            has_preview: sticker_preview(sticker).is_some(),
             remote_id: sticker.sticker.remote.id.clone(),
             width: u32::try_from(sticker.width)
                 .ok()
@@ -2608,11 +2619,41 @@ fn largest_photo(photo: &tdlib_rs::types::Photo) -> Option<&tdlib_rs::types::Pho
         .max_by_key(|size| size.width.max(size.height))
 }
 
+fn cached_path(file: &TdFile) -> Option<&str> {
+    let local = &file.local;
+    (local.is_downloading_completed && !local.path.is_empty()).then_some(local.path.as_str())
+}
+
+/// Only a still image can enter the raster decoder. TDLib may already have
+/// the thumbnail locally even when a new download is unavailable.
+fn sticker_preview(sticker: &tdlib_rs::types::Sticker) -> Option<&TdFile> {
+    use tdlib_rs::enums::{StickerFormat, ThumbnailFormat};
+    let file = match sticker.format {
+        StickerFormat::Webp => &sticker.sticker,
+        StickerFormat::Tgs | StickerFormat::Webm => {
+            let thumbnail = sticker.thumbnail.as_ref()?;
+            if thumbnail.file.id == sticker.sticker.id
+                || !matches!(
+                    thumbnail.format,
+                    ThumbnailFormat::Webp | ThumbnailFormat::Jpeg
+                )
+            {
+                return None;
+            }
+            &thumbnail.file
+        }
+    };
+    let local = &file.local;
+    (file.id != 0
+        && (cached_path(file).is_some() || local.can_be_downloaded || local.is_downloading_active))
+        .then_some(file)
+}
+
 /// The file to download for an inline media preview.
 fn preview_file(content: &MessageContent) -> Option<&TdFile> {
     match content {
         MessageContent::MessagePhoto(photo) => preview_photo(&photo.photo.sizes),
-        MessageContent::MessageSticker(sticker) => Some(&sticker.sticker.sticker),
+        MessageContent::MessageSticker(sticker) => sticker_preview(&sticker.sticker),
         MessageContent::MessageAnimation(animation) => Some(&animation.animation.animation),
         MessageContent::MessageVideo(video) => Some(&video.video.video),
         MessageContent::MessageDocument(document) => Some(&document.document.document),
@@ -3259,35 +3300,129 @@ mod tests {
         assert_eq!(super::preview_choice(&[]), None);
     }
 
-    #[test]
-    fn sticker_refs_skip_entries_without_a_remote_id() {
+    fn sticker(id: i64, remote: &str, emoji: &str) -> tdlib_rs::types::Sticker {
         use tdlib_rs::types as t;
 
-        fn sticker(id: i64, remote: &str, emoji: &str) -> t::Sticker {
-            t::Sticker {
-                id,
-                set_id: 1,
-                width: 512,
-                height: 512,
-                emoji: emoji.into(),
-                format: tdlib_rs::enums::StickerFormat::Webp,
-                full_type: tdlib_rs::enums::StickerFullType::CustomEmoji(
-                    t::StickerFullTypeCustomEmoji {
-                        custom_emoji_id: id,
-                        needs_repainting: false,
-                    },
-                ),
-                thumbnail: None,
-                sticker: t::File {
-                    remote: t::RemoteFile {
-                        id: remote.into(),
+        t::Sticker {
+            id,
+            set_id: 1,
+            width: 512,
+            height: 512,
+            emoji: emoji.into(),
+            format: tdlib_rs::enums::StickerFormat::Webp,
+            full_type: tdlib_rs::enums::StickerFullType::CustomEmoji(
+                t::StickerFullTypeCustomEmoji {
+                    custom_emoji_id: id,
+                    needs_repainting: false,
+                },
+            ),
+            thumbnail: None,
+            sticker: t::File {
+                remote: t::RemoteFile {
+                    id: remote.into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        }
+    }
+
+    #[test]
+    fn sticker_previews_choose_only_static_files() {
+        use tdlib_rs::enums::{MessageContent, StickerFormat as S, ThumbnailFormat as T};
+        use tdlib_rs::types as t;
+
+        for (format, thumbnail, expected) in [
+            (S::Webp, Some(T::Jpeg), Some(11)),
+            (S::Tgs, Some(T::Webp), Some(22)),
+            (S::Webm, Some(T::Jpeg), Some(22)),
+            (S::Tgs, None, None),
+            (S::Webm, Some(T::Webm), None),
+        ] {
+            let mut sticker = sticker(1, "cat", "🐱");
+            sticker.format = format;
+            sticker.sticker.id = 11;
+            sticker.sticker.local.can_be_downloaded = true;
+            sticker.thumbnail = thumbnail.map(|format| t::Thumbnail {
+                format,
+                width: 64,
+                height: 64,
+                file: t::File {
+                    id: 22,
+                    local: t::LocalFile {
+                        can_be_downloaded: true,
                         ..Default::default()
                     },
                     ..Default::default()
                 },
-            }
+            });
+            let content = MessageContent::MessageSticker(t::MessageSticker {
+                sticker,
+                is_premium: false,
+            });
+            assert_eq!(super::preview_file(&content).map(|f| f.id), expected);
+            assert!(super::message_media_full(&content).0.is_empty());
+            let preview = match expected {
+                Some(_) => crate::model::StickerPreview::Available,
+                None => crate::model::StickerPreview::Missing,
+            };
+            assert_eq!(
+                super::message_detail(&content),
+                Some(crate::model::MessageDetail::Sticker {
+                    emoji: "🐱".into(),
+                    preview
+                })
+            );
         }
+    }
 
+    #[test]
+    fn sticker_previews_reject_unavailable_thumbnails_but_keep_cached_ones() {
+        use tdlib_rs::enums::{MessageContent, StickerFormat, ThumbnailFormat};
+        use tdlib_rs::types as t;
+
+        for (id, cached, expected) in [
+            (0, true, None),
+            (11, true, None),
+            (22, false, None),
+            (22, true, Some(22)),
+        ] {
+            let mut sticker = sticker(1, "cat", "🐱");
+            sticker.format = StickerFormat::Tgs;
+            sticker.sticker.id = 11;
+            sticker.sticker.local.path = "animation.tgs".into();
+            sticker.sticker.local.is_downloading_completed = true;
+            sticker.thumbnail = Some(t::Thumbnail {
+                format: ThumbnailFormat::Webp,
+                width: 64,
+                height: 64,
+                file: t::File {
+                    id,
+                    local: t::LocalFile {
+                        path: "preview.webp".into(),
+                        is_downloading_completed: cached,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+            });
+            let refs = super::sticker_refs(std::slice::from_ref(&sticker));
+            assert_eq!(refs[0].remote_id, "cat");
+            assert_eq!(refs[0].has_preview, expected.is_some());
+            let content = MessageContent::MessageSticker(t::MessageSticker {
+                sticker,
+                is_premium: false,
+            });
+            assert_eq!(super::preview_file(&content).map(|f| f.id), expected);
+            assert_eq!(
+                super::preview_file(&content).and_then(super::cached_path),
+                expected.map(|_| "preview.webp")
+            );
+        }
+    }
+
+    #[test]
+    fn sticker_refs_skip_entries_without_a_remote_id() {
         let refs = super::sticker_refs(&[
             sticker(1, "remote-cat", "🐱"),
             sticker(2, "", "🐶"),

@@ -532,7 +532,7 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
                 Delta::MessageUpsert(message) => Some(message.chat_id) == selected,
                 Delta::Reactions { chat_id, .. } => Some(*chat_id) == selected,
                 Delta::MessageViews { chat_id, .. } => Some(*chat_id) == selected,
-                Delta::AvatarReady { .. } => true,
+                Delta::AvatarReady { .. } | Delta::CacheCleared => true,
                 Delta::MessagesRemoved { scope, ids } => {
                     selected.is_some_and(|chat| scope.matches(chat))
                         && app
@@ -4794,12 +4794,14 @@ mod tests {
         state.stickers = vec![
             tg_app::model::StickerRef {
                 emoji: "a".into(),
+                has_preview: true,
                 remote_id: "r1".into(),
                 width: 1,
                 height: 1,
             },
             tg_app::model::StickerRef {
                 emoji: "b".into(),
+                has_preview: false,
                 remote_id: "r2".into(),
                 width: 1,
                 height: 1,
@@ -6114,6 +6116,15 @@ mod tests {
             }
         );
         assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn clearing_cached_sticker_images_rebuilds_the_feed() {
+        let mut app = App::default();
+        app.state.selected = Some(10);
+        let initial = app.feed_revision;
+        let _ = update(&mut app, Message::Delta(Delta::CacheCleared));
+        assert_ne!(app.feed_revision, initial);
     }
 
     #[test]
