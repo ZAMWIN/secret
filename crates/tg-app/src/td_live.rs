@@ -65,10 +65,6 @@ pub enum Download {
     Avatar(AvatarTarget),
 }
 
-/// Pending downloads keyed by `TDLib` file id.
-///
-/// Shared between the client methods, which register a request, and the
-/// update loop, which consumes it when the file is complete.
 /// Bounded buffer for a terminal send update that arrived before the
 /// `sendMessage` response registered its local id (cap + TTL, oldest
 /// evicted first).
@@ -105,9 +101,10 @@ impl SendResult {
     }
 }
 
+/// Requests registered by the adapter and consumed by the update loop.
 #[derive(Default)]
 pub struct Pending {
-    files: HashMap<i32, Download>,
+    files: HashMap<i32, VecDeque<Download>>,
     /// `TDLib` local message id -> the worker's optimistic random id, so
     /// `updateMessageSendSucceeded/Failed` can acknowledge the right row.
     acks: HashMap<(ChatId, MsgId), i64>,
@@ -115,14 +112,43 @@ pub struct Pending {
 }
 
 impl Pending {
-    /// Remember the target of a file id, replacing an older request.
+    /// Keep distinct preview rows and the latest lightbox and avatar requests.
     pub fn insert(&mut self, file_id: i32, download: Download) {
-        self.files.insert(file_id, download);
+        let targets = self.files.entry(file_id).or_default();
+        match download {
+            Download::Media { .. } => {
+                if targets.contains(&download) {
+                    return;
+                }
+                let is_preview = |t: &Download| matches!(t, Download::Media { .. });
+                if targets.len() >= crate::state::HISTORY_CAP
+                    && targets.iter().filter(|t| is_preview(t)).count() >= crate::state::HISTORY_CAP
+                {
+                    if let Some(oldest) = targets.iter().position(is_preview) {
+                        targets.remove(oldest);
+                    }
+                }
+            }
+            Download::Avatar(_) => targets.retain(|t| !matches!(t, Download::Avatar(_))),
+            Download::FullPhoto { .. } => {
+                targets.retain(|t| !matches!(t, Download::FullPhoto { .. }))
+            }
+        }
+        targets.push_back(download);
     }
 
-    /// Remove and return the target of a finished file id.
+    /// Consume one pending target for this file.
     pub fn take(&mut self, file_id: i32) -> Option<Download> {
-        self.files.remove(&file_id)
+        let targets = self.files.get_mut(&file_id)?;
+        let target = targets.pop_front();
+        if targets.is_empty() {
+            self.files.remove(&file_id);
+        }
+        target
+    }
+
+    fn take_all(&mut self, file_id: i32) -> VecDeque<Download> {
+        self.files.remove(&file_id).unwrap_or_default()
     }
 
     fn prune_early_acks(&mut self, now: Instant) {
@@ -586,6 +612,11 @@ impl LiveBridge {
     /// Track a requested file; deliver it now when `TDLib` already has it.
     pub async fn expect(self: &Arc<Self>, file: &tdlib_rs::types::File, download: Download) {
         self.pending.lock().await.insert(file.id, download);
+        self.complete_download(file).await;
+    }
+
+    /// A fast update may already have consumed the registered targets.
+    pub(crate) async fn complete_download(self: &Arc<Self>, file: &tdlib_rs::types::File) {
         if file.local.is_downloading_completed && !file.local.path.is_empty() {
             let path = PathBuf::from(&file.local.path);
             self.finish(file.id, path).await;
@@ -594,77 +625,85 @@ impl LiveBridge {
 
     async fn file(self: &Arc<Self>, file: tdlib_rs::types::File) {
         let local = &file.local;
-        if local.is_downloading_completed && !local.path.is_empty() {
-            self.finish(file.id, PathBuf::from(&local.path)).await;
+        if local.is_downloading_completed {
+            self.complete_download(&file).await;
         } else if !local.is_downloading_active && !local.path.is_empty() {
             // The download stopped without completing; report only what the
             // worker can act on.
-            let target = self.pending.lock().await.take(file.id);
-            if let Some(Download::FullPhoto {
-                chat_id,
-                message_id,
-            }) = target
-            {
-                self.emit(LiveEvent::FullPhotoFailed {
+            let targets = self.pending.lock().await.take_all(file.id);
+            for target in targets {
+                if let Download::FullPhoto {
                     chat_id,
                     message_id,
-                    error: "photo download failed".into(),
-                });
+                } = target
+                {
+                    self.emit(LiveEvent::FullPhotoFailed {
+                        chat_id,
+                        message_id,
+                        error: "photo download failed".into(),
+                    });
+                }
             }
         }
     }
 
-    /// Deliver a completed file to the event its request asked for.
+    /// Claim the entire batch before decoding. Later completions see no targets.
     async fn finish(self: &Arc<Self>, file_id: i32, path: PathBuf) {
-        let Some(target) = self.pending.lock().await.take(file_id) else {
+        let targets = self.pending.lock().await.take_all(file_id);
+        if targets.is_empty() {
             return;
+        }
+        let bridge = Arc::clone(self);
+        tokio::spawn(async move {
+            bridge.deliver(targets, path).await;
+        });
+    }
+
+    async fn deliver(&self, targets: VecDeque<Download>, path: PathBuf) {
+        // Only verified rasters reach the renderer. Non-images keep their path
+        // for the external player. All preview rows share a single decode.
+        let preview = if targets.iter().any(|t| matches!(t, Download::Media { .. })) {
+            tg_core::tg::pixels::load(path.clone(), MEDIA_PREVIEW_EDGE)
+                .await
+                .ok()
+                .map(|pixels| Arc::new(raster(pixels)))
+        } else {
+            None
         };
-        match target {
-            Download::Media {
-                chat_id,
-                message_id,
-            } => {
-                // Decode off-loop: the feed must render image kinds from
-                // a verified raster, never from the path (tiny-skia
-                // panics on undecodable image handles). Non-image files
-                // simply fail the decode and keep their path for the
-                // system-player tile.
-                let bridge = Arc::clone(self);
-                tokio::spawn(async move {
-                    let image = tg_core::tg::pixels::load(path.clone(), MEDIA_PREVIEW_EDGE)
-                        .await
-                        .ok()
-                        .map(|pixels| Arc::new(raster(pixels)));
-                    bridge.emit(LiveEvent::MediaReady {
+        for target in targets {
+            match target {
+                Download::Media {
+                    chat_id,
+                    message_id,
+                } => self.emit(LiveEvent::MediaReady {
+                    chat_id,
+                    message_id,
+                    path: path.clone(),
+                    image: preview.clone(),
+                }),
+                Download::FullPhoto {
+                    chat_id,
+                    message_id,
+                } => match tg_core::tg::pixels::load(path.clone(), LIGHTBOX_EDGE).await {
+                    Ok(pixels) => self.emit(LiveEvent::FullPhotoReady {
                         chat_id,
                         message_id,
-                        path,
-                        image,
-                    });
-                });
-            }
-            Download::FullPhoto {
-                chat_id,
-                message_id,
-            } => match tg_core::tg::pixels::load(path, LIGHTBOX_EDGE).await {
-                Ok(pixels) => self.emit(LiveEvent::FullPhotoReady {
-                    chat_id,
-                    message_id,
-                    image: Arc::new(raster(pixels)),
-                }),
-                Err(error) => self.emit(LiveEvent::FullPhotoFailed {
-                    chat_id,
-                    message_id,
-                    error: format!("{error:#}"),
-                }),
-            },
-            Download::Avatar(target) => {
-                let edge = tg_core::tg::pixels::AVATAR_EDGE;
-                if let Ok(pixels) = tg_core::tg::pixels::load(path, edge).await {
-                    self.emit(LiveEvent::AvatarReady {
-                        target,
                         image: Arc::new(raster(pixels)),
-                    });
+                    }),
+                    Err(error) => self.emit(LiveEvent::FullPhotoFailed {
+                        chat_id,
+                        message_id,
+                        error: format!("{error:#}"),
+                    }),
+                },
+                Download::Avatar(target) => {
+                    let edge = tg_core::tg::pixels::AVATAR_EDGE;
+                    if let Ok(pixels) = tg_core::tg::pixels::load(path.clone(), edge).await {
+                        self.emit(LiveEvent::AvatarReady {
+                            target,
+                            image: Arc::new(raster(pixels)),
+                        });
+                    }
                 }
             }
         }
@@ -857,6 +896,144 @@ mod tests {
         pending.insert(7, target);
 
         assert_eq!(pending.take(7), Some(target));
+        assert_eq!(pending.take(7), None);
+    }
+
+    #[tokio::test]
+    async fn one_file_update_reaches_each_waiting_media_row_once() {
+        use std::sync::Arc;
+
+        let bridge = Arc::new(super::LiveBridge::new());
+        let mut events = bridge.subscribe();
+        // One sticker in two chats, plus a repeated scroll request.
+        {
+            let mut pending = bridge.pending.lock().await;
+            for (chat_id, message_id) in [(10, 20), (10, 21), (10, 21), (11, 20)] {
+                pending.insert(
+                    7,
+                    Download::Media {
+                        chat_id,
+                        message_id,
+                    },
+                );
+            }
+        }
+        // Routing is format-independent; use a small checked-in raster.
+        let file = tdlib_rs::types::File {
+            id: 7,
+            local: tdlib_rs::types::LocalFile {
+                path: concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../../assets/app-icons/png/chat_input_attach.png"
+                )
+                .into(),
+                is_downloading_completed: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        bridge.file(file.clone()).await;
+        // A completed downloadFile response can follow updateFile.
+        bridge.complete_download(&file).await;
+        // The last decoder drops the final sender, so no sleep is needed.
+        drop(bridge);
+        let mut rows = Vec::new();
+        let mut images = Vec::new();
+        while let Ok(event) = events.recv().await {
+            let LiveEvent::MediaReady {
+                chat_id,
+                message_id,
+                image,
+                ..
+            } = event
+            else {
+                panic!("expected a media preview");
+            };
+            rows.push((chat_id, message_id));
+            images.push(image.expect("fixture decoded"));
+        }
+        rows.sort_unstable();
+        assert_eq!(rows, [(10, 20), (10, 21), (11, 20)]);
+        assert!(
+            images.iter().all(|image| Arc::ptr_eq(&images[0], image)),
+            "share the decoded raster"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_stopped_preview_still_reports_a_pending_full_photo_failure() {
+        let bridge = std::sync::Arc::new(super::LiveBridge::new());
+        let mut events = bridge.subscribe();
+        {
+            let mut pending = bridge.pending.lock().await;
+            pending.insert(
+                7,
+                Download::FullPhoto {
+                    chat_id: 10,
+                    message_id: 20,
+                },
+            );
+            pending.insert(
+                7,
+                Download::Media {
+                    chat_id: 10,
+                    message_id: 21,
+                },
+            );
+        }
+        bridge
+            .file(tdlib_rs::types::File {
+                id: 7,
+                local: tdlib_rs::types::LocalFile {
+                    path: "partial".into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+            .await;
+        assert!(matches!(
+            events.try_recv(),
+            Ok(LiveEvent::FullPhotoFailed {
+                chat_id: 10,
+                message_id: 20,
+                ..
+            })
+        ));
+        assert!(bridge.pending.lock().await.take(7).is_none());
+    }
+
+    #[test]
+    fn a_preview_and_a_full_photo_can_wait_for_the_same_file() {
+        let mut pending = Pending::default();
+        let preview = Download::Media {
+            chat_id: 10,
+            message_id: 20,
+        };
+        let photo = Download::FullPhoto {
+            chat_id: 10,
+            message_id: 20,
+        };
+        pending.insert(7, preview);
+        pending.insert(7, photo);
+        assert_eq!(pending.take(7), Some(preview));
+        assert_eq!(pending.take(7), Some(photo));
+        assert_eq!(pending.take(7), None);
+    }
+
+    #[test]
+    fn a_shared_file_keeps_at_most_one_history_window_of_previews() {
+        let mut pending = Pending::default();
+        let limit = i64::try_from(crate::state::HISTORY_CAP).unwrap();
+        let target = |message_id| Download::Media {
+            chat_id: 10,
+            message_id,
+        };
+        for id in 1..=limit + 1 {
+            pending.insert(7, target(id));
+        }
+        for id in 2..=limit + 1 {
+            assert_eq!(pending.take(7), Some(target(id)));
+        }
         assert_eq!(pending.take(7), None);
     }
 

@@ -61,6 +61,9 @@ the seam for Worker/UI is the same `TgClient` trait.
   layers trigger the same recovery.
 - Search results are relevance-bound by query epoch and selection epoch;
   stale results (including A→B→A) are dropped.
+- A file completion claims its waiting rows under the pending-download lock.
+  Decoding runs off the update loop after releasing the lock. Preview rows
+  in the batch share one raster; see [download routing](tdlib-cookbook.md#files-and-cache).
 
 ## Renderer invariants
 

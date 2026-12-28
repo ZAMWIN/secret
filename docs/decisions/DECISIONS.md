@@ -127,6 +127,12 @@ Queued rows sharing a file share the resulting raster. Clear this work on
 selection change, logout or cache clear. An evicted file remains eligible
 for download when enabled; a corrupt preview keeps its fallback.
 
+With auto-download on, one file completion supplies a shared preview raster
+to all waiting rows. Keep up to one history window of distinct rows per
+file, dropping the oldest request on overflow. A full photo and an avatar
+use separate sizes and each keeps its latest target. This bounds the queue
+per file without a persistent raster cache.
+
 ## OWNER DECISION settled 2026-12-16
 
 | Question | Decision | Rationale |

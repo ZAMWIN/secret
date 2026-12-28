@@ -265,3 +265,6 @@
 
 - 2026-12-28 15:56 +04:00 — Added the owner's Rust quote below the [README](../README.md) navigation. Auto: ordinal comparison confirmed a single verbatim copy. Relative links and navigation anchors passed.
   Manual-pending — check line wrapping on the GitHub project page.
+
+- 2026-12-28 15:59 +04:00 — Fixed lost preview recipients when several messages wait for one TDLib file. Auto: the failing fixture delivered only the last row. It now delivers a single shared raster to distinct rows across chats, including a duplicate scroll request and a second completion signal. Covered queue overflow, full-photo failure and avatar replacement. Formatting, strict Clippy, workspace tests, links, debug build and `--mock --smoke` on tiny-skia and wgpu passed. Rustdoc completed with the existing td-core `REQUEST_TIMEOUT` private-link warning. `just` unavailable; ran the link checker directly.
+  Manual-pending — verify repeated stickers during a download, scroll between chats and open a full photo while its preview is loading. The original screenshots alone cannot establish the cause of each fallback.

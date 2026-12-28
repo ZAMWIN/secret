@@ -146,9 +146,7 @@ impl TdTg {
             tdlib_rs::functions::download_file(file_id, 1, 0, 0, false, self.client.id())
                 .await
                 .map_err(td_error)?;
-        if file.local.is_downloading_completed {
-            self.bridge.expect(&file, target).await;
-        }
+        self.bridge.complete_download(&file).await;
         Ok(())
     }
 
