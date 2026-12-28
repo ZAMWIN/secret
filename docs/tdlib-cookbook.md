@@ -147,6 +147,13 @@ the worker can suppress it.
 
 ### Sticker previews
 
+The picker keeps a map from the original remote ID to the selected still
+file for the current catalogue. Only the sticker tab requests thumbnails.
+Use a local completed path first. With automatic downloads enabled, a
+background task can await `download_file` with `synchronous=true`; decode
+at 96 px. Four tasks run at most, each with a 12-second timeout. Closing
+the picker drops pending work. Sending always uses the original remote ID.
+
 `stickerFormatWebp` uses `sticker.sticker`. For `stickerFormatTgs` and
 `stickerFormatWebm`, use only `sticker.thumbnail.file` (WebP or JPEG in
 1.8.61). With auto-download on, the bridge decodes a completed local file;

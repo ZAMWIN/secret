@@ -102,6 +102,8 @@ pub enum Message {
     DrawerAction(UserAction),
     /// Switch the composer emoji panel tab (Emoji / Stickers / GIFs).
     SelectEmojiTab(crate::composer::EmojiTab),
+    /// Consume wheel events at the picker boundary without scrolling the feed.
+    PickerScrollEnd,
     /// Open the available-reactions picker for one message (RX-4).
     OpenReactionPicker {
         chat: i64,

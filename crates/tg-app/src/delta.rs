@@ -228,6 +228,11 @@ pub enum Delta {
     Status(Status),
     Loading(bool),
     EmojiToggle,
+    EmojiClosed,
+    StickerImage {
+        remote_id: String,
+        image: Arc<RasterImage>,
+    },
     /// The sticker picker's current contents.
     Stickers(Vec<StickerRef>),
     /// Reactions available on one message, for the reaction picker.

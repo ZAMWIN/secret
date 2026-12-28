@@ -61,6 +61,9 @@ pub struct Worker<C: TgClient> {
     storage_limit_tx: tokio::sync::watch::Sender<crate::persist::StorageLimit>,
     retry_media: HashMap<i64, RetryMedia>,
     outgoing: outgoing::Outgoing,
+    thumbnails: tokio::task::JoinSet<(String, Option<Arc<RasterImage>>)>,
+    thumbnail_queue: VecDeque<String>,
+    thumbnail_requests: HashSet<String>,
     /// Local photo and sticker previews, grouped by file in the selected chat.
     cached_previews: VecDeque<(PathBuf, Vec<i64>)>,
     preview_decode: tokio::task::JoinSet<anyhow::Result<tg_core::tg::pixels::Pixels>>,
@@ -165,6 +168,9 @@ impl<C: TgClient> Worker<C> {
             storage_limit_tx,
             retry_media: HashMap::new(),
             outgoing: outgoing::Outgoing::default(),
+            thumbnails: tokio::task::JoinSet::new(),
+            thumbnail_queue: VecDeque::new(),
+            thumbnail_requests: HashSet::new(),
             cached_previews: VecDeque::new(),
             preview_decode: tokio::task::JoinSet::new(),
             search_task: tokio::task::JoinSet::new(),
@@ -223,6 +229,9 @@ impl<C: TgClient> Worker<C> {
                     }
                 }
                 Some(Ok(result)) = self.search_task.join_next(), if !self.search_task.is_empty() => self.finish_search(result),
+                Some(result) = self.thumbnails.join_next(), if !self.thumbnails.is_empty() => {
+                    if let Ok(result) = result { self.finish_thumbnail(result); } else { self.start_thumbnails(); }
+                }
                 Some(result) = self.preview_decode.join_next(), if !self.preview_decode.is_empty() => {
                     self.finish_cached_preview(result.unwrap_or_else(|error| Err(error.into())));
                 }
@@ -257,6 +266,19 @@ impl<C: TgClient> Worker<C> {
     }
 
     fn publish(&mut self, delta: Delta) {
+        if matches!(
+            delta,
+            Delta::EmojiClosed
+                | Delta::EmojiToggle
+                | Delta::Selected(_)
+                | Delta::SignedOut
+                | Delta::CacheCleared
+                | Delta::Stickers(_)
+        ) {
+            self.thumbnails = tokio::task::JoinSet::new();
+            self.thumbnail_queue.clear();
+            self.thumbnail_requests.clear();
+        }
         if matches!(
             delta,
             Delta::Selected(_) | Delta::SignedOut | Delta::CacheCleared
@@ -337,7 +359,9 @@ impl<C: TgClient> Worker<C> {
                 self.send_to(chat, text, reply_to);
             }
             UserAction::SendSticker { chat, sticker } => {
-                self.send_sticker_to(chat, sticker);
+                if self.state.emoji_open && self.state.selected == Some(chat) {
+                    self.send_sticker_to(chat, sticker);
+                }
             }
             UserAction::SetAutoDownloadMedia(enabled) => {
                 // Shell-originated preference: mirror it into the worker's
@@ -757,6 +781,20 @@ impl<C: TgClient> Worker<C> {
                 self.state.apply(Delta::Draft(String::new()));
             }
             UserAction::ToggleEmoji => self.apply(Delta::EmojiToggle),
+            UserAction::CloseEmoji => self.apply(Delta::EmojiClosed),
+            UserAction::StickerWindow(start) => {
+                if self.state.emoji_open {
+                    for sticker in self.state.stickers.iter().skip(start).take(30) {
+                        if sticker.has_preview
+                            && !self.state.sticker_images.contains_key(&sticker.remote_id)
+                            && self.thumbnail_requests.insert(sticker.remote_id.clone())
+                        {
+                            self.thumbnail_queue.push_back(sticker.remote_id.clone());
+                        }
+                    }
+                    self.start_thumbnails();
+                }
+            }
             UserAction::InsertEmoji(emoji) => {
                 let mut draft = self.state.draft.clone();
                 draft.push_str(&emoji);
@@ -1362,8 +1400,35 @@ impl<C: TgClient> Worker<C> {
         self.deliver(message);
     }
 
-    /// Optimistic sticker send: a media row with no caption, acked by the
-    /// same background path as text. The picker closes on send.
+    /// Limit picker downloads and decoding independently of chat media.
+    fn start_thumbnails(&mut self) {
+        while self.thumbnails.len() < 4 {
+            let Some(original) = self.thumbnail_queue.pop_front() else {
+                break;
+            };
+            let client = Arc::clone(&self.client);
+            let auto = self.state.settings.auto_download_media;
+            self.thumbnails.spawn(async move {
+                let image = tokio::time::timeout(
+                    std::time::Duration::from_secs(12),
+                    client.sticker_thumbnail(&original, auto),
+                )
+                .await
+                .ok()
+                .flatten();
+                (original, image)
+            });
+        }
+    }
+
+    fn finish_thumbnail(&mut self, (remote_id, image): (String, Option<Arc<RasterImage>>)) {
+        if let Some(image) = image {
+            self.apply(Delta::StickerImage { remote_id, image });
+        }
+        self.start_thumbnails();
+    }
+
+    /// Optimistic sticker send, acknowledged by the same path as text.
     fn send_sticker_to(&mut self, chat_id: i64, sticker: crate::model::StickerRef) {
         let random_id = rand::thread_rng().gen_range(1..i64::MAX);
         let message = Message {
@@ -1405,7 +1470,7 @@ impl<C: TgClient> Worker<C> {
             .insert(message.random_id, RetryMedia::Sticker(sticker.clone()));
         self.apply(Delta::MessageUpsert(message.clone()));
         if self.state.emoji_open {
-            self.apply(Delta::EmojiToggle);
+            self.apply(Delta::EmojiClosed);
         }
         let client = Arc::clone(&self.client);
         let out = self.sends_tx.clone();
@@ -3956,6 +4021,64 @@ mod tests {
                 && row.random_id == sent.random_id
                 && row.state == SendState::Sent));
         }
+    }
+
+    #[tokio::test]
+    async fn picker_thumbnails_follow_originals_with_identical_emoji() {
+        let mock = MockTg::new();
+        let (_tx, rx) = mpsc::unbounded_channel();
+        let (out, _) = mpsc::unbounded_channel();
+        let mut worker = Worker::new(mock.clone(), mock.subscribe(), rx, out);
+        let mut stickers = mock.stickers().await.expect("fixtures");
+        stickers[1].emoji = stickers[0].emoji.clone();
+        let first = stickers[0].remote_id.clone();
+        let second = stickers[1].remote_id.clone();
+        worker.apply(Delta::Selected(Some(13)));
+        worker.apply(Delta::Stickers(stickers));
+        worker.apply(Delta::EmojiToggle);
+        worker.handle(UserAction::StickerWindow(0)).await;
+        worker.handle(UserAction::StickerWindow(0)).await;
+        while let Some(result) = worker.thumbnails.join_next().await {
+            worker.finish_thumbnail(result.expect("decode"));
+        }
+        assert_ne!(
+            worker.state.sticker_images[&first],
+            worker.state.sticker_images[&second]
+        );
+        let sticker = worker.state.stickers[1].clone();
+        assert_eq!(sticker.remote_id, second);
+        worker
+            .handle(UserAction::SendSticker { chat: 13, sticker })
+            .await;
+        assert!(
+            matches!(worker.retry_media.values().next(), Some(RetryMedia::Sticker(row)) if row.remote_id == second)
+        );
+        worker.apply(Delta::CacheCleared);
+        assert!(worker.state.sticker_images.is_empty());
+    }
+
+    #[tokio::test]
+    async fn picker_ignores_a_second_click_and_preserves_the_draft() {
+        let mock = MockTg::new();
+        let (_tx, rx) = mpsc::unbounded_channel();
+        let (out, _) = mpsc::unbounded_channel();
+        let mut worker = Worker::new(mock.clone(), mock.subscribe(), rx, out);
+        worker.apply(Delta::Selected(Some(13)));
+        worker.apply(Delta::Draft("keep".into()));
+        worker.apply(Delta::EmojiToggle);
+        let sticker = mock.stickers().await.expect("catalogue").remove(1);
+        let click = UserAction::SendSticker { chat: 13, sticker };
+        worker.handle(click.clone()).await;
+        worker.handle(click).await;
+        assert_eq!(worker.state.open_messages().len(), 1);
+        assert!(!worker.state.emoji_open);
+        assert_eq!(worker.state.draft, "keep");
+        let outcome = worker.sends.recv().await.expect("send");
+        worker.finish_send(outcome);
+        assert_eq!(
+            mock.history(13, i64::MAX, 10).await.expect("history").len(),
+            1
+        );
     }
 
     #[tokio::test]

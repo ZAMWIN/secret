@@ -821,12 +821,41 @@ impl TgClient for MockTg {
             .into_iter()
             .map(|emoji| crate::model::StickerRef {
                 emoji: emoji.into(),
-                has_preview: false,
+                has_preview: true,
                 remote_id: format!("mock-sticker-{emoji}"),
                 width: 512,
                 height: 512,
             })
             .collect())
+    }
+
+    async fn sticker_thumbnail(
+        &self,
+        original: &str,
+        _auto_download: bool,
+    ) -> Option<std::sync::Arc<crate::model::RasterImage>> {
+        // Distinct synthetic tiles exercise the same image path without network I/O.
+        let shade = original.bytes().fold(0u8, u8::wrapping_add);
+        let mut rgba = Vec::new();
+        for y in 0..32i32 {
+            for x in 0..32i32 {
+                let pixel = if (x - 16).pow(2) + (y - 16).pow(2) > 225 {
+                    [0, 0, 0, 0]
+                } else if (11..15).contains(&y) && ((9..12).contains(&x) || (20..23).contains(&x))
+                    || (y == 21 && (11..21).contains(&x))
+                {
+                    [20, 30, 50, 255]
+                } else {
+                    [shade, 180, 255 - shade, 255]
+                };
+                rgba.extend(pixel);
+            }
+        }
+        Some(std::sync::Arc::new(crate::model::RasterImage {
+            width: 32,
+            height: 32,
+            rgba: rgba.into(),
+        }))
     }
 
     async fn send_sticker(

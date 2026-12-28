@@ -204,6 +204,9 @@ pub enum UserAction {
     EditLast,
     CancelEdit,
     ToggleEmoji,
+    CloseEmoji,
+    /// First visible index in the sticker grid.
+    StickerWindow(usize),
     InsertEmoji(String),
     SetTyping {
         chat: ChatId,

@@ -50,6 +50,7 @@ pub struct TdTg {
     bridge: Arc<LiveBridge>,
     /// Chat currently opened in `TDLib` (`openChat`/`closeChat` tracking).
     open_chat: std::sync::Mutex<Option<ChatId>>,
+    picker_files: tokio::sync::Mutex<PickerFiles>,
 }
 
 impl TdTg {
@@ -68,6 +69,7 @@ impl TdTg {
             session: tokio::sync::Mutex::new(session),
             bridge,
             open_chat: std::sync::Mutex::new(None),
+            picker_files: tokio::sync::Mutex::default(),
         }
     }
 
@@ -1170,7 +1172,33 @@ impl TgClient for TdTg {
         ))
         .await?;
         let tdlib_rs::enums::Stickers::Stickers(stickers) = response;
+        *self.picker_files.lock().await = picker_files(&stickers.stickers);
         Ok(sticker_refs(&stickers.stickers))
+    }
+
+    async fn sticker_thumbnail(
+        &self,
+        original: &str,
+        auto_download: bool,
+    ) -> Option<Arc<RasterImage>> {
+        let (id, local) = self.picker_files.lock().await.get(original).cloned()?;
+        let path = match local {
+            Some(path) => path,
+            None if !auto_download => return None,
+            None => {
+                let tdlib_rs::enums::File::File(file) =
+                    tdlib_rs::functions::download_file(id, 1, 0, 0, true, self.client.id())
+                        .await
+                        .ok()?;
+                PathBuf::from(cached_path(&file)?)
+            }
+        };
+        let pixels = tg_core::tg::pixels::load(path, 96).await.ok()?;
+        Some(Arc::new(RasterImage {
+            width: pixels.width,
+            height: pixels.height,
+            rgba: Arc::from(pixels.bytes),
+        }))
     }
 
     async fn send_sticker(
@@ -2432,6 +2460,22 @@ fn map_reply(reply: &tdlib_rs::enums::MessageReplyTo) -> Option<crate::model::Re
     }
 }
 
+type PickerFiles = std::collections::HashMap<String, (i32, Option<PathBuf>)>;
+
+fn picker_files(stickers: &[tdlib_rs::types::Sticker]) -> PickerFiles {
+    stickers
+        .iter()
+        .filter(|s| !s.sticker.remote.id.is_empty())
+        .filter_map(|s| {
+            let file = sticker_preview(s)?;
+            Some((
+                s.sticker.remote.id.clone(),
+                (file.id, cached_path(file).map(PathBuf::from)),
+            ))
+        })
+        .collect()
+}
+
 /// Sendable sticker references, skipping entries `TDLib` cannot resolve
 /// remotely (no remote file id). Unknown dimensions fall back to 512.
 fn sticker_refs(stickers: &[tdlib_rs::types::Sticker]) -> Vec<crate::model::StickerRef> {
@@ -3518,6 +3562,10 @@ mod tests {
                 is_premium: false,
             });
             assert_eq!(super::preview_file(&content).map(|f| f.id), expected);
+            if let MessageContent::MessageSticker(s) = &content {
+                let files = super::picker_files(std::slice::from_ref(&s.sticker));
+                assert_eq!(files.get("cat").map(|(id, _)| *id), expected);
+            }
             assert!(super::message_media_full(&content).0.is_empty());
             let preview = match expected {
                 Some(_) => crate::model::StickerPreview::Available,

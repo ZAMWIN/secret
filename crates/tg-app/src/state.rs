@@ -57,6 +57,8 @@ pub struct State {
     pub search: Vec<SearchHit>,
     /// Sendable stickers shown by the composer picker.
     pub stickers: Vec<StickerRef>,
+    /// Decoded picker thumbnails keyed by the sendable original.
+    pub sticker_images: HashMap<String, Arc<RasterImage>>,
     /// Latest available-reactions answer: (chat, message, emoji glyphs).
     /// Single-entry by design; the shell renders it only for its target.
     pub reaction_options: Option<(i64, i64, Vec<String>)>,
@@ -111,6 +113,7 @@ impl Default for State {
             folders: Vec::new(),
             search: Vec::new(),
             stickers: Vec::new(),
+            sticker_images: HashMap::new(),
             reaction_options: None,
             query: String::new(),
             search_epoch: 0,
@@ -347,6 +350,7 @@ impl State {
                 }
             }
             Delta::Selected(id) => {
+                self.emoji_open = false;
                 self.photo_previews.clear();
                 self.selected = id;
                 self.selection_epoch = self.selection_epoch.wrapping_add(1);
@@ -360,6 +364,7 @@ impl State {
                 self.refresh_unread();
             }
             Delta::CacheCleared => {
+                self.sticker_images.clear();
                 self.photo_previews.clear();
                 for feed in self.messages.values_mut() {
                     for message in feed.iter_mut() {
@@ -404,7 +409,16 @@ impl State {
                 // Results for the previous query must not appear under the new one.
                 self.search.clear();
             }
-            Delta::Stickers(stickers) => self.stickers = stickers,
+            Delta::Stickers(stickers) => {
+                self.sticker_images.clear();
+                self.stickers = stickers;
+            }
+            Delta::StickerImage { remote_id, image } => {
+                if self.stickers.iter().any(|s| s.remote_id == remote_id) {
+                    self.sticker_images.insert(remote_id, image);
+                }
+            }
+            Delta::EmojiClosed => self.emoji_open = false,
             Delta::AvailableReactions { chat, id, emojis } => {
                 self.reaction_options = Some((chat, id, emojis));
             }

@@ -364,7 +364,10 @@ pub fn new() -> App {
 
 impl App {
     fn emoji_close(&mut self) {
-        self.state.emoji_open = false;
+        if self.state.emoji_open {
+            send(self, UserAction::CloseEmoji);
+            self.state.apply(Delta::EmojiClosed);
+        }
         self.emoji_tab = composer::EmojiTab::Emoji;
         self.reaction_picker = None;
         self.text_selection = None;
@@ -643,7 +646,19 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
                 Delta::Status(Status::Online) => tg_app::perf::mark_once("status_online"),
                 _ => {}
             }
+            let picker_changed = matches!(delta, Delta::EmojiToggle)
+                || (app.state.emoji_open && matches!(delta, Delta::EmojiClosed));
+            let catalogue_changed = matches!(delta, Delta::Stickers(_));
             app.state.apply(delta);
+            if picker_changed || reset_feed {
+                app.emoji_tab = composer::EmojiTab::Emoji;
+            }
+            if catalogue_changed
+                && app.state.emoji_open
+                && app.emoji_tab == composer::EmojiTab::Stickers
+            {
+                send(app, UserAction::StickerWindow(0));
+            }
             if matches!(app.menu, Some(ContextTarget::Message { .. }))
                 && !app
                     .state
@@ -671,7 +686,9 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
                     .unwrap_or_default();
                 app.state.apply(Delta::Draft(draft));
             }
-            let task = if reset_feed {
+            let task = if picker_changed {
+                operation::focus(composer::input_id())
+            } else if reset_feed {
                 app.menu = None;
                 app.pending_delete = None;
                 app.last_typing = None;
@@ -713,6 +730,17 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::Action(action) => {
+            if matches!(action, UserAction::CloseEmoji) {
+                app.emoji_close();
+                return operation::focus(composer::input_id());
+            }
+            if matches!(action, UserAction::SendSticker { .. }) && !app.state.emoji_open {
+                return Task::none();
+            }
+            if matches!(action, UserAction::StickerWindow(_)) {
+                send(app, action);
+                return Task::none();
+            }
             app.proxy_menu = None;
             if matches!(
                 action,
@@ -783,7 +811,10 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             if let UserAction::InsertEmoji(emoji) = action {
                 let mut draft = app.state.draft.clone();
                 draft.push_str(&emoji);
-                return update(app, Message::ComposerInput(draft));
+                return Task::batch([
+                    update(app, Message::ComposerInput(draft)),
+                    operation::focus(composer::input_id()),
+                ]);
             }
             if let UserAction::Delete { chat, id, .. } = &action {
                 if app.pending_delete != Some((*chat, *id)) {
@@ -1021,13 +1052,16 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
         }
         Message::OpenUrl(url) => Task::perform(open_link(url), Message::LinkOpened),
         Message::OpenPath(path) => Task::perform(open_media_path(path), Message::LinkOpened),
-        Message::PickFile => match app.state.selected {
-            Some(chat) => Task::perform(pick_file(), move |path| match path {
-                Some(path) => Message::Action(UserAction::Attach { chat, path }),
-                None => Message::FilePicked(None),
-            }),
-            None => Task::none(),
-        },
+        Message::PickFile => {
+            app.emoji_close();
+            match app.state.selected {
+                Some(chat) => Task::perform(pick_file(), move |path| match path {
+                    Some(path) => Message::Action(UserAction::Attach { chat, path }),
+                    None => Message::FilePicked(None),
+                }),
+                None => Task::none(),
+            }
+        }
         Message::FilePicked(_) => Task::none(),
         Message::LinkOpened(error) => {
             if let Some(error) = error {
@@ -1563,9 +1597,13 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             }
             Task::none()
         }
+        Message::PickerScrollEnd => Task::none(),
         Message::SelectEmojiTab(tab) => {
             app.emoji_tab = tab;
-            Task::none()
+            if tab == composer::EmojiTab::Stickers && app.state.emoji_open {
+                send(app, UserAction::StickerWindow(0));
+            }
+            operation::focus(composer::input_id())
         }
         Message::EditFolders => {
             // Rail Edit opens the Settings modal on the Folders page
@@ -1983,6 +2021,9 @@ fn key_event(app: &mut App, event: keyboard::Event) -> Task<Message> {
         return Task::none();
     };
     if matches!(key, keyboard::Key::Named(keyboard::key::Named::Escape)) {
+        if app.state.emoji_open && !app.settings_open && !app.drawer_open && !app.about_open {
+            return update(app, Message::Action(UserAction::CloseEmoji));
+        }
         if app.settings_open && app.settings_page == SettingsPage::Proxy {
             if app.proxy_menu.take().is_some() {
                 return Task::none();
@@ -2161,13 +2202,24 @@ pub fn view(app: &App) -> Element<'_, Message> {
     {
         center_stack = center_stack.push(overlay(text_selection_panel(app, &tokens)));
     }
+    if app.state.emoji_open && app.state.selected.is_some() {
+        let close = Message::Action(UserAction::CloseEmoji);
+        let shield = mouse_area(Space::new().width(Fill).height(Fill))
+            .on_press(close.clone())
+            .on_right_press(close);
+        let panel = composer::emoji_panel(&app.state, &tokens, app.emoji_tab, chat_width);
+        center_stack = center_stack.push(shield).push(
+            container(opaque(
+                mouse_area(panel).on_scroll(|_| Message::PickerScrollEnd),
+            ))
+            .padding(6)
+            .align_right(Fill)
+            .align_bottom(Fill),
+        );
+    }
     chat = chat.push(center_stack.width(Fill).height(Fill));
     if app.state.selected.is_some() {
-        chat = chat.push(composer::view(
-            &app.state,
-            app.config.composer_min_height,
-            app.emoji_tab,
-        ));
+        chat = chat.push(composer::view(&app.state, app.config.composer_min_height));
     }
     let rail_panel = rail::view(&app.state, &app.config);
     let sidebar_panel = sidebar::view(
@@ -5572,6 +5624,24 @@ mod tests {
         let _ = update(&mut app, Message::SetRenderer(persist::RendererPref::Wgpu));
         assert_eq!(app.preferences.renderer, persist::RendererPref::Wgpu);
         assert_eq!(app.state.settings.renderer, app.preferences.renderer);
+    }
+
+    #[test]
+    fn picker_closes_on_selection_without_resizing_the_feed_or_erasing_input() {
+        let mut app = App::default();
+        app.state.selected = Some(10);
+        app.state.draft = "draft".into();
+        let revision = app.feed_revision;
+        let _ = update(&mut app, Message::Delta(Delta::EmojiToggle));
+        let _ = update(
+            &mut app,
+            Message::SelectEmojiTab(composer::EmojiTab::Stickers),
+        );
+        assert!(app.state.emoji_open);
+        assert_eq!(app.state.draft, "draft");
+        assert_eq!(app.feed_revision, revision);
+        let _ = update(&mut app, Message::Delta(Delta::Selected(Some(11))));
+        assert!(!app.state.emoji_open);
     }
 
     #[test]

@@ -5,7 +5,7 @@
 //! always sends, so Enter can be reserved for the field. Reply and edit
 //! banners carry the target name and a snippet.
 
-use iced::widget::{button, container, row, svg, text, text_input, Column};
+use iced::widget::{button, container, image, row, scrollable, svg, text, text_input, Column};
 use iced::{Element, Length};
 use tg_app::emoji::{self, Category};
 use tg_app::state::State;
@@ -49,7 +49,7 @@ pub const fn input_id() -> iced::widget::Id {
 }
 
 /// Render the composer from local draft state.
-pub fn view(state: &State, min_height: u16, tab: EmojiTab) -> Element<'_, Message> {
+pub fn view(state: &State, min_height: u16) -> Element<'_, Message> {
     let tokens = ThemeTokens::default();
     let height = composer_height(&state.draft, min_height);
     let submit = send_action(state).map(Message::Action);
@@ -99,9 +99,6 @@ pub fn view(state: &State, min_height: u16, tab: EmojiTab) -> Element<'_, Messag
             &tokens,
             Message::Action(UserAction::CancelEdit),
         ));
-    }
-    if state.emoji_open {
-        top = top.push(emoji_panel(state, &tokens, tab));
     }
 
     // Flat bottom bar (owner night screenshot): ghost attach at the
@@ -224,8 +221,19 @@ fn banner<'a>(
     .into()
 }
 
-fn emoji_panel<'a>(state: &'a State, tokens: &ThemeTokens, tab: EmojiTab) -> Element<'a, Message> {
-    let mut panel = Column::new().spacing(4);
+const CELL: u32 = 62;
+fn picker_columns(chat_width: u32) -> usize {
+    (chat_width.saturating_sub(36) / CELL).clamp(1, 5) as usize
+}
+
+pub fn emoji_panel<'a>(
+    state: &'a State,
+    tokens: &ThemeTokens,
+    tab: EmojiTab,
+    chat_width: u32,
+) -> Element<'a, Message> {
+    let columns = picker_columns(chat_width);
+    let mut panel = Column::new().width(iced::Fill);
     let mut tabs = row![].spacing(4);
     for candidate in EmojiTab::ALL {
         let active = candidate == tab;
@@ -246,7 +254,6 @@ fn emoji_panel<'a>(state: &'a State, tokens: &ThemeTokens, tab: EmojiTab) -> Ele
             )),
         );
     }
-    panel = panel.push(tabs);
     match tab {
         EmojiTab::Emoji => {
             for category in [
@@ -255,7 +262,8 @@ fn emoji_panel<'a>(state: &'a State, tokens: &ThemeTokens, tab: EmojiTab) -> Ele
                 Category::Hearts,
                 Category::Objects,
             ] {
-                let mut line = row![text(category.label()).size(11).color(tokens.muted)];
+                panel = panel.push(text(category.label()).size(11).color(tokens.muted));
+                let mut line = row![];
                 for emoji in emoji::search("")
                     .into_iter()
                     .filter(|emoji| emoji.category == category)
@@ -268,7 +276,7 @@ fn emoji_panel<'a>(state: &'a State, tokens: &ThemeTokens, tab: EmojiTab) -> Ele
                             .style(ThemeTokens::flat_button(tokens.header_bg, tokens.text)),
                     );
                 }
-                panel = panel.push(line);
+                panel = panel.push(line.wrap());
             }
         }
         EmojiTab::Gifs => {
@@ -283,7 +291,7 @@ fn emoji_panel<'a>(state: &'a State, tokens: &ThemeTokens, tab: EmojiTab) -> Ele
         EmojiTab::Stickers => {}
     }
     if tab == EmojiTab::Stickers && !state.stickers.is_empty() {
-        for chunk in state.stickers.chunks(8) {
+        for chunk in state.stickers.chunks(columns) {
             let mut line = row![];
             for sticker in chunk {
                 let action = state.selected.map(|chat| {
@@ -292,8 +300,24 @@ fn emoji_panel<'a>(state: &'a State, tokens: &ThemeTokens, tab: EmojiTab) -> Ele
                         sticker: sticker.clone(),
                     })
                 });
+                let tile: Element<'_, Message> = match state.sticker_images.get(&sticker.remote_id)
+                {
+                    Some(raster) => image(crate::avatar::handle_plain(raster))
+                        .width(54)
+                        .height(54)
+                        .content_fit(iced::ContentFit::Contain)
+                        .into(),
+                    None => text(if sticker.emoji.is_empty() {
+                        "Sticker"
+                    } else {
+                        &sticker.emoji
+                    })
+                    .size(if sticker.emoji.is_empty() { 11 } else { 24 })
+                    .into(),
+                };
                 line = line.push(
-                    button(text(sticker.emoji.clone()).size(24))
+                    button(container(tile).center(CELL))
+                        .padding(0)
                         .on_press_maybe(action)
                         .style(ThemeTokens::flat_button(tokens.header_bg, tokens.text)),
                 );
@@ -303,7 +327,17 @@ fn emoji_panel<'a>(state: &'a State, tokens: &ThemeTokens, tab: EmojiTab) -> Ele
     } else if tab == EmojiTab::Stickers {
         panel = panel.push(text("No stickers available").size(12).color(tokens.muted));
     }
-    container(panel)
+    let mut content = scrollable(panel).height(iced::Fill);
+    if tab == EmojiTab::Stickers {
+        content = content.on_scroll(move |viewport| {
+            let start = (viewport.absolute_offset().y / CELL as f32) as usize * columns;
+            Message::Action(UserAction::StickerWindow(start))
+        });
+    }
+    container(iced::widget::column![tabs.wrap(), content].spacing(6))
+        .width(chat_width.saturating_sub(12).min(334))
+        .height(348)
+        .clip(true)
         .padding(6)
         .style(ThemeTokens::panel(tokens.header_bg))
         .into()
@@ -363,11 +397,18 @@ mod tests {
         // send when there is text (send_action gates on the draft).
         let mut state = State::new();
         state.selected = Some(10);
-        let _ = view(&state, 52, EmojiTab::Emoji);
+        let _ = view(&state, 52);
         assert!(send_action(&state).is_none());
         state.draft = "hello".into();
-        let _ = view(&state, 52, EmojiTab::Emoji);
+        let _ = view(&state, 52);
         assert!(send_action(&state).is_some());
+    }
+
+    #[test]
+    fn picker_grid_fits_narrow_and_wide_chats() {
+        assert_eq!(picker_columns(160), 2);
+        assert_eq!(picker_columns(760), 5);
+        assert_eq!(picker_columns(0), 1);
     }
 
     #[test]
@@ -382,7 +423,7 @@ mod tests {
             width: 512,
             height: 512,
         }];
-        let _ = view(&state, 52, EmojiTab::Stickers);
+        let _ = emoji_panel(&state, &ThemeTokens::default(), EmojiTab::Stickers, 540);
     }
 
     #[test]
@@ -391,7 +432,9 @@ mod tests {
         state.selected = Some(10);
         state.emoji_open = true;
         for tab in EmojiTab::ALL {
-            let _ = view(&state, 52, tab);
+            for width in [140, 720] {
+                let _ = emoji_panel(&state, &ThemeTokens::default(), tab, width);
+            }
         }
         assert_eq!(EmojiTab::default(), EmojiTab::Emoji);
         assert_eq!(

@@ -323,3 +323,6 @@
 
 - 2026-12-29 00:40 +04:00 - Auto: reproduced a portrait sticker occupying a square slot without metadata. Standalone stickers now use decoded proportions on the chat background and a separate time/status badge. Kept the shared reply, reaction and context-menu paths and the compact fallback.
   Manual-pending - compare incoming, sent and reopened WebP and static TGS/WebM thumbnails in both themes. Check transparency, replies and the context menu.
+
+- 2026-12-29 00:59 +04:00 - Auto: reproduced duplicate picker clicks and a panel surviving selection changes. Moved the picker into the conversation stack with its own scroll area and [bounded thumbnail loading](tdlib-cookbook.md#sticker-previews). Tested original identity for matching emoji, grid widths, draft retention and selection changes. Kept one-click send and close.
+  Manual-pending - compare the picker with the reference screenshots in narrow and wide windows, check scroll isolation, focus, dismissal, cached stills and one send on both renderers.

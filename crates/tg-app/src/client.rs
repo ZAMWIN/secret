@@ -349,6 +349,14 @@ pub trait TgClient: Send + Sync + 'static {
     ) -> impl Future<Output = anyhow::Result<Acknowledgement>> + Send;
     /// Sendable stickers for the composer picker (may be empty).
     fn stickers(&self) -> impl Future<Output = anyhow::Result<Vec<StickerRef>>> + Send;
+    /// Load a still thumbnail for the picker, respecting the media preference.
+    fn sticker_thumbnail(
+        &self,
+        _original: &str,
+        _auto_download: bool,
+    ) -> impl Future<Output = Option<Arc<RasterImage>>> + Send {
+        std::future::ready(None)
+    }
     /// Send one sticker as the optimistic `message` row.
     fn send_sticker(
         &self,

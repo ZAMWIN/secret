@@ -635,7 +635,7 @@ pub struct Folder {
 }
 
 /// One sendable sticker from the picker's fixture/server list. The
-/// picker shows the emoji glyph; sending uses the remote file id, which
+/// picker and sending use the original remote file id, which
 /// `TDLib` resolves without the client holding the sticker bytes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StickerRef {
