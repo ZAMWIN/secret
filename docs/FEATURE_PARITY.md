@@ -23,7 +23,7 @@ Playback dependencies still need an **OWNER DECISION** in the [decision registry
 
 | Workflow | Desktop | TDLib / local | tg-rs evidence or remaining work |
 | --- | --- | --- | --- |
-| 🟡 Static stickers in history | `history/view/media/history_view_sticker.cpp` | `messageSticker`, `downloadFile` | `td_real.rs` → `td_live.rs` → `feed.rs`: WebP original or TGS/WebM thumbnail. Owner saw emoji and label fallbacks; the cause for those files is unknown. |
+| 🟡 Static stickers in history | `history/view/media/history_view_sticker.cpp` | `messageSticker`, `downloadFile` | WebP original or TGS/WebM thumbnail. With auto-download off, `worker.rs` decodes cached previews locally. The cause of the owner's individual fallbacks still needs live verification. |
 | ✅ Unavailable sticker fallback | `history/view/media/history_view_sticker.cpp` | Local | `feed.rs::sticker_fallback_uses_a_compact_label_for_missing_emoji`; `worker.rs` tests missing files and failed decode. |
 | ❌ TGS and WebM motion | `history/view/media/history_view_sticker_player.cpp` | `stickerFormatTgs`, `stickerFormatWebm` + local decoders | No player, frame scheduling or bounded animation cache. |
 | 🟡 Choose and send a sticker | `chat_helpers/stickers_list_widget.cpp` | `getStickers`, `inputMessageSticker` | `composer.rs` has emoji buttons; `worker.rs` sends an original reference. No visual pack grid. |

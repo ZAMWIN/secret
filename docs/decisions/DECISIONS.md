@@ -122,6 +122,11 @@ The thumbnail may be smaller than the display slot. Keep full-resolution
 WebP stickers and show the sticker emoji when no raster is available.
 Playback and its dependencies remain a separate decision.
 
+With auto-download off, decode local sticker previews one file at a time.
+Queued rows sharing a file share the resulting raster. Clear this work on
+selection change, logout or cache clear. An evicted file remains eligible
+for download when enabled; a corrupt preview keeps its fallback.
+
 ## OWNER DECISION settled 2026-12-16
 
 | Question | Decision | Rationale |

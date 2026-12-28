@@ -7,7 +7,7 @@
 //! Kept above the 150-line soft limit deliberately: splitting the action
 //! match across modules would hide the priority guarantee this file proves.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -58,6 +58,9 @@ pub struct Worker<C: TgClient> {
     storage_task: Option<tokio::task::JoinHandle<()>>,
     storage_limit_tx: tokio::sync::watch::Sender<crate::persist::StorageLimit>,
     retry_media: HashMap<i64, RetryMedia>,
+    /// Local-only sticker previews, grouped by file in the selected chat.
+    cached_stickers: VecDeque<(PathBuf, Vec<i64>)>,
+    sticker_decode: tokio::task::JoinSet<anyhow::Result<tg_core::tg::pixels::Pixels>>,
     search_task: tokio::task::JoinSet<SearchOutcome>,
     menu_tasks: tokio::task::JoinSet<()>,
     proxy_checks: tokio::task::JoinSet<(i32, crate::model::ProxyCheck)>,
@@ -158,6 +161,8 @@ impl<C: TgClient> Worker<C> {
             storage_task: None,
             storage_limit_tx,
             retry_media: HashMap::new(),
+            cached_stickers: VecDeque::new(),
+            sticker_decode: tokio::task::JoinSet::new(),
             search_task: tokio::task::JoinSet::new(),
             menu_tasks: tokio::task::JoinSet::new(),
             proxy_checks: tokio::task::JoinSet::new(),
@@ -170,6 +175,14 @@ impl<C: TgClient> Worker<C> {
         let mut retry = tokio::time::interval(std::time::Duration::from_secs(15));
         retry.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
+            // Keep only one raster in flight. Repeated scroll events can add
+            // recipients to the front entry while its decode is running.
+            if self.sticker_decode.is_empty() {
+                if let Some((path, _)) = self.cached_stickers.front() {
+                    self.sticker_decode
+                        .spawn(tg_core::tg::pixels::load(path.clone(), 720));
+                }
+            }
             tokio::select! {
                 biased;
                 action = self.actions.recv() => match action {
@@ -200,6 +213,9 @@ impl<C: TgClient> Worker<C> {
                     }
                 }
                 Some(Ok(result)) = self.search_task.join_next(), if !self.search_task.is_empty() => self.finish_search(result),
+                Some(result) = self.sticker_decode.join_next(), if !self.sticker_decode.is_empty() => {
+                    self.finish_cached_sticker(result.unwrap_or_else(|error| Err(error.into())));
+                }
                 Some(Ok((id, check))) = self.proxy_checks.join_next(), if !self.proxy_checks.is_empty() => {
                     self.apply(Delta::ProxyChecked {id, check});
                     if self.recovery_pending && self.proxy_checks.is_empty() { self.recover_proxy().await; }
@@ -220,6 +236,13 @@ impl<C: TgClient> Worker<C> {
 
     /// Apply a change locally and publish it to the UI.
     fn apply(&mut self, delta: Delta) {
+        if matches!(
+            delta,
+            Delta::Selected(_) | Delta::SignedOut | Delta::CacheCleared
+        ) {
+            self.cached_stickers.clear();
+            self.sticker_decode = tokio::task::JoinSet::new();
+        }
         if matches!(delta, Delta::Selected(_) | Delta::SignedOut) {
             self.search_task.abort_all();
             self.menu_tasks.abort_all();
@@ -1937,8 +1960,14 @@ impl<C: TgClient> Worker<C> {
     /// behind it) on one slow request; completions still arrive
     /// chat-scoped (`MediaReady` carries chat/message ids), so a late
     /// result can only land in its own chat's feed.
-    fn spawn_media_requests(&self, chat: i64, message_ids: Vec<i64>) {
-        if message_ids.is_empty() || !self.state.settings.auto_download_media {
+    fn spawn_media_requests(&mut self, chat: i64, message_ids: Vec<i64>) {
+        if message_ids.is_empty() {
+            return;
+        }
+        if !self.state.settings.auto_download_media {
+            if self.state.selected == Some(chat) {
+                self.queue_cached_stickers(&message_ids);
+            }
             return;
         }
         let client = Arc::clone(&self.client);
@@ -1958,6 +1987,72 @@ impl<C: TgClient> Worker<C> {
                 }
             }
         });
+    }
+
+    fn queue_cached_stickers(&mut self, ids: &[i64]) {
+        let rows = self.state.open_messages();
+        for id in ids {
+            let Some(row) = rows.iter().find(|row| {
+                row.id == *id && row.media == Some(MediaKind::Sticker) && row.media_pending()
+            }) else {
+                continue;
+            };
+            let Some(path) = &row.media_path else {
+                continue;
+            };
+            if let Some((_, targets)) = self.cached_stickers.iter_mut().find(|(p, _)| p == path) {
+                if targets.len() < HISTORY_CAP && !targets.contains(id) {
+                    targets.push(row.id);
+                }
+            } else if self.cached_stickers.len() < HISTORY_CAP {
+                self.cached_stickers.push_back((path.clone(), vec![row.id]));
+            }
+        }
+    }
+
+    fn finish_cached_sticker(&mut self, result: anyhow::Result<tg_core::tg::pixels::Pixels>) {
+        let Some((path, ids)) = self.cached_stickers.pop_front() else {
+            return;
+        };
+        let missing = result.as_ref().is_err_and(|error| {
+            error
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|io| io.kind() == std::io::ErrorKind::NotFound)
+        });
+        let image = result.ok().map(|pixels| {
+            Arc::new(RasterImage {
+                width: pixels.width,
+                height: pixels.height,
+                rgba: Arc::from(pixels.bytes),
+            })
+        });
+        for id in ids {
+            let Some(mut row) = self
+                .state
+                .open_messages()
+                .iter()
+                .find(|row| {
+                    row.id == id
+                        && row.media == Some(MediaKind::Sticker)
+                        && row.media_pending()
+                        && row.media_path.as_ref() == Some(&path)
+                })
+                .cloned()
+            else {
+                continue;
+            };
+            if missing {
+                // Eviction since the history snapshot: allow a later download.
+                row.media_path = None;
+            } else if image.is_none() {
+                if let Some(preview) = row.sticker_preview_mut() {
+                    *preview = StickerPreview::Invalid;
+                }
+            } else {
+                row.media_image.clone_from(&image);
+            }
+            self.apply(Delta::MessageUpsert(row));
+        }
     }
 
     /// Queue avatar downloads on a background task (see
@@ -2400,13 +2495,113 @@ mod tests {
         assert!(worker.state.messages[&10][0].media_image.is_none());
     }
 
+    // A lossless 2x1 WebP with one transparent and one opaque pixel.
+    const WEBP: &[u8] = &[
+        82, 73, 70, 70, 32, 0, 0, 0, 87, 69, 66, 80, 86, 80, 56, 76, 19, 0, 0, 0, 47, 1, 0, 0, 16,
+        15, 48, 138, 243, 60, 7, 243, 31, 240, 168, 64, 68, 255, 3, 0,
+    ];
+
+    #[tokio::test]
+    async fn cached_sticker_renders_without_auto_download() {
+        let mock = MockTg::new();
+        let (tx, rx) = mpsc::unbounded_channel();
+        let (out, mut deltas) = mpsc::unbounded_channel();
+        let mut worker = Worker::new(mock.clone(), mock.subscribe(), rx, out);
+        worker.state.apply(Delta::Selected(Some(10)));
+        worker.handle(UserAction::SetAutoDownloadMedia(false)).await;
+        let path =
+            std::env::temp_dir().join(format!("tg-cached-sticker-{}.webp", std::process::id()));
+        std::fs::write(&path, WEBP).expect("write cached sticker");
+        for id in [1, 2, 3] {
+            let mut row = message(id, 10, 2, false);
+            row.media = Some(MediaKind::Sticker);
+            row.detail = Some(Arc::new(MessageDetail::Sticker {
+                emoji: "🐱".into(),
+                preview: StickerPreview::Available,
+            }));
+            row.media_path = (id != 2).then(|| path.clone());
+            assert!(row.media_pending());
+            worker.state.apply(Delta::MessageUpsert(row));
+        }
+        tx.send(UserAction::RequestMedia {
+            chat: 10,
+            message_ids: vec![1, 2, 3, 1],
+        })
+        .unwrap();
+        let task = tokio::spawn(async move {
+            worker.run().await;
+            worker
+        });
+        let result = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            let mut images = Vec::new();
+            while let Some(delta) = deltas.recv().await {
+                if let Delta::MessageUpsert(row) = delta {
+                    images.push(row.media_image.expect("decoded sticker"));
+                    if images.len() == 2 {
+                        break;
+                    }
+                }
+            }
+            images
+        })
+        .await;
+        drop(tx);
+        let worker = task.await.unwrap();
+        let _ = std::fs::remove_file(path);
+        let images = result.expect("cached sticker never reached the feed");
+        let image = &images[0];
+        assert!(Arc::ptr_eq(image, &images[1]));
+        assert_eq!((image.rgba[3], image.rgba[7]), (0, 255));
+        assert!(worker.state.open_messages()[1].media_pending());
+        assert!(mock.media_requests().is_empty());
+    }
+
+    #[tokio::test]
+    async fn cached_stickers_discard_stale_results_and_distinguish_eviction_from_corruption() {
+        let mock = MockTg::new();
+        let (_tx, rx) = mpsc::unbounded_channel();
+        let (out, mut deltas) = mpsc::unbounded_channel();
+        let mut worker = Worker::new(mock.clone(), mock.subscribe(), rx, out);
+        worker.state.apply(Delta::Selected(Some(10)));
+        worker.handle(UserAction::SetAutoDownloadMedia(false)).await;
+        let mut row = message(1, 10, 2, false);
+        row.media = Some(MediaKind::Sticker);
+        row.media_path = Some("old.webp".into());
+        row.detail = Some(Arc::new(MessageDetail::Sticker {
+            emoji: "🐱".into(),
+            preview: StickerPreview::Available,
+        }));
+        worker.state.apply(Delta::MessageUpsert(row.clone()));
+        worker.spawn_media_requests(10, vec![1]);
+        row.media_path = Some("new.webp".into());
+        worker.state.apply(Delta::MessageUpsert(row.clone()));
+        worker.finish_cached_sticker(Err(anyhow::anyhow!("stale")));
+        assert!(drain(&mut deltas).is_empty());
+
+        worker.spawn_media_requests(10, vec![1]);
+        worker.finish_cached_sticker(Err(
+            std::io::Error::from(std::io::ErrorKind::NotFound).into()
+        ));
+        assert!(worker.state.open_messages()[0].media_path.is_none());
+        assert!(worker.state.open_messages()[0].media_pending());
+
+        worker.state.apply(Delta::MessageUpsert(row.clone()));
+        worker.spawn_media_requests(10, vec![1]);
+        worker.finish_cached_sticker(Err(anyhow::anyhow!("corrupt")));
+        assert!(!worker.state.open_messages()[0].media_pending());
+        assert_eq!(worker.state.open_messages()[0].sticker_emoji(), Some("🐱"));
+        for reset in [Delta::CacheCleared, Delta::Selected(Some(11))] {
+            worker.state.apply(Delta::MessageUpsert(row.clone()));
+            worker.spawn_media_requests(10, vec![1]);
+            assert_eq!(worker.cached_stickers.len(), 1);
+            worker.apply(reset);
+            assert!(worker.cached_stickers.is_empty());
+        }
+        assert!(mock.media_requests().is_empty());
+    }
+
     #[tokio::test]
     async fn sticker_preview_keeps_webp_alpha_and_stops_after_a_bad_decode() {
-        // A lossless 2x1 WebP with one transparent and one opaque pixel.
-        const WEBP: &[u8] = &[
-            82, 73, 70, 70, 32, 0, 0, 0, 87, 69, 66, 80, 86, 80, 56, 76, 19, 0, 0, 0, 47, 1, 0, 0,
-            16, 15, 48, 138, 243, 60, 7, 243, 31, 240, 168, 64, 68, 255, 3, 0,
-        ];
         let mock = MockTg::new();
         let (_tx, rx) = mpsc::unbounded_channel();
         let (out, _deltas) = mpsc::unbounded_channel();

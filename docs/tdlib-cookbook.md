@@ -131,8 +131,10 @@ then applied through the normal edited-message path.
 
 `stickerFormatWebp` uses `sticker.sticker`. For `stickerFormatTgs` and
 `stickerFormatWebm`, use only `sticker.thumbnail.file` (WebP or JPEG in
-1.8.61). A completed local file goes directly to the bridge for decoding;
-otherwise the same selection drives `download_file`.
+1.8.61). With auto-download on, the bridge decodes a completed local file;
+otherwise the same selection drives `download_file`. With auto-download off,
+the worker decodes only completed paths from the message snapshot, without
+`get_message` or `download_file` for previews.
 Keep `sticker.emoji` separate from the caption. The picker still sends the
 original sticker's remote ID, even when the preview is missing.
 
