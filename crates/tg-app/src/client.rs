@@ -67,6 +67,19 @@ pub enum LiveEvent {
         scope: DeleteScope,
         ids: Vec<MsgId>,
     },
+    /// The protocol assigned a temporary id to an optimistic send.
+    SendRegistered {
+        chat_id: ChatId,
+        local_id: MsgId,
+        random_id: i64,
+    },
+    /// A terminal update with the complete server message and its send token.
+    SendSucceeded(Message),
+    /// The temporary message was deleted instead of succeeding or failing.
+    SendRemoved {
+        chat_id: ChatId,
+        random_id: i64,
+    },
     Acknowledged {
         random_id: i64,
         id: MsgId,

@@ -168,9 +168,13 @@ DECISIONS.md when they arise.
 
 Before shipping a Linux build, verify [graphics API selection](ROADMAP.md#graphics-api-selection):
 
+- Verify a direct mock launch from a clean shell using the documented TDLib
+  setup. See the [Arch Linux follow-up](ROADMAP.md#arch-linux-and-hyprland-follow-up).
 - Test old preferences, saved API choices across restarts, environment
   overrides and recovery from an unavailable API, including a Windows-only
   setting. Recovery must leave Settings accessible.
 - Manual-pending: run the GUI on Linux with tiny-skia, wgpu Auto, Vulkan and
   OpenGL on supported drivers. Confirm the reported API and adapter, scroll
   a media chat and verify fallback when GPU initialization fails.
+- Select and verify the [Linux package format](ROADMAP.md#arch-linux-and-hyprland-follow-up)
+  before publishing the first Linux build.

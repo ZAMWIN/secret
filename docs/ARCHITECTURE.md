@@ -44,10 +44,11 @@ the seam for Worker/UI is the same `TgClient` trait.
 
 ## Update fan-out and ordering (TDLib path)
 
-- Send acknowledgement: `TdTg::send` registers `local id -> random_id` in
-  the bridge ack registry; `updateMessageSendSucceeded/Failed` map back
-  through it. An early-ack buffer (cap 64, TTL 10 s) covers a
-  succeeded-event that arrives before the `sendMessage` response registers.
+- Send acknowledgement: the bridge publishes `SendRegistered` before a
+  terminal result can consume the `(chat, local id) -> random_id` mapping.
+  The early-ack buffer (cap 64, TTL 10 s) covers success or failure before
+  registration. The worker [reconciles outgoing copies](decisions/DECISIONS.md#outgoing-message-identity-2026-12-29)
+  before publishing feed deltas.
 - Deleted-message tombstones are bounded per chat (512) so delayed edit
   refetches and stale history pages cannot resurrect deleted rows.
 - Dialog order is the server `ChatPosition.order` (descending, chat id

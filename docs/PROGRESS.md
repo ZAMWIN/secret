@@ -282,3 +282,37 @@
 - 2026-12-28 18:10 +04:00 — Implemented [graphics API selection](ROADMAP.md#graphics-api-selection). Auto: the original fixtures lost the API on save and requested wgpu alone. Tests cover legacy settings, independent choices, platform defaults, overrides, active diagnostics and editable preferences after fallback. The original smoke timer exited before DX12 and Vulkan diagnostics arrived. After gating exit on Iced's compositor report, Windows debug `--mock --smoke` confirmed tiny-skia, DirectX 12, Vulkan and OpenGL. Requesting Metal selected tiny-skia and reported the failure.
   Formatting, strict Clippy, debug build, workspace tests (including `smoke_waits_for_the_actual_renderer_before_exiting`) and direct Markdown link checks (`just` unavailable) passed. Rustdoc completed with the existing td-core `REQUEST_TIMEOUT` private-link warning.
   Manual-pending — inspect the Performance panel (synthetic clicks in the mock window did not reliably navigate past the drawer), change the saved renderer and API, restart, compare the reported adapter in Performance and About, and try scrolling a media chat. Verify the [Linux matrix](MVP.md#linux-graphics) on target hardware.
+
+- 2026-12-28 21:07 +04:00 - Owner confirmed the graphics API choices are selectable. Recorded the [message and media fix plan](ROADMAP.md#message-and-media-fix-plan) from the owner report and screenshots. Planning only; no runtime changes.
+  Manual-pending - graphics persistence and adapter verification after restart, Linux checks and the message/media scenarios in the plan.
+
+- 2026-12-28 22:38 +04:00 - Recorded the [Arch Linux and Hyprland report](ROADMAP.md#arch-linux-and-hyprland-follow-up) and linked it from the Linux release checks. Source inspection confirmed the mock write guard, the Linux tray stub and the expected sticker picker dismissal. Added a requirement to anonymize shareable diagnostics before writing. No code or vendor changes.
+  Manual-pending - verify the TDLib asset, direct launch, preference persistence and Wayland behaviour on Arch Linux; agree on sticker selection and dismissal.
+
+- 2026-12-28 22:44 +04:00 - Extended the [fix plan](ROADMAP.md#message-and-media-fix-plan) after external feedback on image paste and folder badges. Source inspection confirmed the rail sums unread messages. Recorded AppImage and Flatpak as [Linux release candidates](ROADMAP.md#arch-linux-and-hyprland-follow-up). Documentation only.
+  Manual-pending - reproduce clipboard image paste on Windows and Arch/Hyprland, compare folder chat counts after read and archive changes, and choose a Linux package format before building it.
+
+- 2026-12-28 22:51 +04:00 - Recorded the [Arch/Hyprland Heaptrack and chat responsiveness report](MEMORY.md#arch-linux-and-hyprland-report). Checked the allocation and feed rebuild paths in source. No profiling or runtime changes in this follow-up.
+  Manual-pending - collect comparable anonymized heap and CPU samples on Arch/Hyprland after the message and media fixes.
+
+- 2026-12-28 23:13 +04:00 - Outgoing row investigation, tests only. Auto: `cargo test -j 2 -p tg-app --lib -- outgoing_ worker_processes_actions_while_an_attachment_upload_is_blocked` reproduced a transient photo duplicate on a tokenless `MessageUpsert` after one upload, a pending history row surviving `Resync` and early ACK, and loss of a decoded sticker on ACK. Controls preserved distinct identical sends across retry and chat switch and a separate outgoing row from another device. Strict tg-app Clippy passed. Paused for owner review before changing the update stream.
+  Manual-pending - compare chat reopen and reconnect during sends after the fix. The fixtures establish possible event orders; the live order remains unknown.
+
+- 2026-12-28 23:13 +04:00 - Recorded the [numbered screenshot report](ROADMAP.md#message-display-and-media-report), right-side picker request and [profiled Linux startup summary](MEMORY.md#arch-linux-and-hyprland-report). No runtime changes or live checks.
+  Manual-pending - compare the reported cases with Desktop and repeat launch and chat opening without Heaptrack.
+
+- 2026-12-28 23:16 +04:00 - Recorded the [profile panel follow-up](ROADMAP.md#profile-panel-follow-up). Source inspection confirmed the shared `Message` action and plain text fields. Documentation only.
+  Manual-pending - compare actions by chat type with Desktop and check selection and copying of profile text.
+
+- 2026-12-28 23:18 +04:00 - Recorded the [Linux memory retention report](MEMORY.md#linux-memory-retention-report) from a cropped process monitor. No profiling or runtime changes.
+  Manual-pending - confirm the metric and compare repeated workload and idle samples when profiling resumes.
+
+- 2026-12-28 23:21 +04:00 - Added the [Linux Heaptrack scroll trace](MEMORY.md#linux-memory-retention-report). Source inspection identified the plain feed image copy and the shared handle cache's entry limit. Recorded the profiler's end-of-trace figures separately from peak RSS. No new profiling or runtime changes.
+  Manual-pending - compare repeated and new media, idle and eviction with a completed trace and a separate unprofiled run.
+
+- 2026-12-28 23:25 +04:00 - Checked the [Heaptrack text report](MEMORY.md#linux-memory-retention-report) against TDLib delivery, Iced image creation and Tokio channel initialization. Summed the listed preview and unmasked image stacks separately from avatar decode and the one-time update buffer. Only anonymized aggregates retained in the docs. No runtime changes.
+  Manual-pending - verify cache retention and release across repeated workloads, idle and clean shutdown. Measure RSS separately without the profiler.
+
+- 2026-12-29 00:21 +04:00 - Recorded the [native feature proposals](IDEAS.md#native-feature-proposals-2026-12-28) and implemented [outgoing row reconciliation](decisions/DECISIONS.md#outgoing-message-identity-2026-12-29) for owner review. Auto: replayed UI deltas in all six orders of echo, direct result and acknowledgement. Fixtures also reproduced stale history losing the confirmed row, a missing server text change, a read receipt reverting to sent, a redundant sticker preview request and a temporary deletion leaving a send pending. Regressions passed, including reverse confirmations, retry, chat switching and another device's identical post.
+  Formatting, strict Clippy, workspace tests, tg-app rustdoc, debug build, direct link checks (`just` unavailable), diff checks and Gitleaks on history and app sources passed. Windows debug `--mock --smoke` started with tiny-skia and wgpu Vulkan. Vulkan startup reported driver and system font warnings.
+  Manual-pending - review the update and read changes. Send text, photos and stickers, reopen the chat and reconnect during delivery. Check late confirmations, intentional repeats, another device's posts and read marks. A slow confirmation can still briefly expose both rows after the bounded wait.

@@ -1,6 +1,7 @@
 # Implemented features and verification
 
 See the [Telegram Desktop comparison](FEATURE_PARITY.md) for missing workflows.
+See [native feature proposals](IDEAS.md#native-feature-proposals-2026-12-28) for future work.
 **Auto** means the named behavior has offline coverage (`cargo test --all`).
 Account and visual checks are **Manual-pending** until the owner records the
 result in the [journal](PROGRESS.md).
@@ -29,7 +30,7 @@ former checklist (fix-pass cases 41–57, T1–T24) is archived in
 
 | Feature | Current behavior | Verification |
 | --- | --- | --- |
-| Send ack + early-ack buffer | `local→random` ack registry; succeeded-before-response buffered (cap 64, TTL 10 s) | Auto: bridge/worker tests; <!-- Manual-pending --> live check: live send |
+| Send acknowledgement | [Outgoing row reconciliation](decisions/DECISIONS.md#outgoing-message-identity-2026-12-29), including early confirmation and preview retention. | Auto: event permutations, history reload, retry, identical sends, deletion and chat switches. Manual-pending: delayed sends and reconnect on a live account. |
 | Deleted tombstones | Per-chat bounded (512); stale pages/refetches cannot resurrect rows | Auto: state tests; <!-- Manual-pending --> live check: live delete |
 | Server order/pins | Dialog order = `ChatPosition.order` desc (chat-id tiebreak); archive separate list | Auto: mapping tests; <!-- Manual-pending --> live check: live folders/pins |
 | LoadNewer / MessagesAppend + latch reset | Symmetric paging (newest kept on append), page-failure latch reset, bottom-triggered newer requests | Auto: paging tests; <!-- Manual-pending --> live check: live scroll both directions |

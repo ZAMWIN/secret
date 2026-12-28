@@ -10,6 +10,27 @@ Do not treat a release as ready until its gates are verified:
 - The recorded settings panel, forward banner, edited marker, sender colours, unread switches, config-driven panels, fetched replies, attachment transfer and TCP_NODELAY A/B checks are Manual-pending in [PROGRESS.md](PROGRESS.md).
 - `reads::tests::a_lower_target_never_moves_the_cursor_back` no longer fails: commit `6b0c74d` changed `ReadQueue` (the in-flight id is now stored per chat and lower/equal targets are ignored). The original test assertion was not changed; a new equal-target test was added. See [BACKLOG.md](BACKLOG.md) A01 for owner confirmation.
 
+## Native feature proposals (2026-12-28)
+
+Owner feedback, for later review. Prefer small opt-in features in Advanced
+Settings. These proposals have no assigned release or backlog position.
+
+- **Outgoing formatting defaults.** Apply a chosen style (for example,
+  italics) to each outgoing text. Offer a separate automatic quote style
+  for replies. Preview the result, preserve explicit formatting and links,
+  and let the sender override it for one message.
+- **Per-chat automation.** Select source chats, including private conversations,
+  and content types (messages, images, videos or files). Configure local
+  archiving and forwarding separately. Show the destination and require
+  explicit opt-in, respect content protection and permissions, bound disk
+  use, prevent forwarding loops and allow pausing or deleting a rule.
+- **Bot sign-in.** Explore a dedicated interface for an owned bot account,
+  with clear bot identity, supported actions and session isolation. Keep bot
+  credentials out of preferences and diagnostics.
+- **Embedded players.** Explore optional inline media players alongside the
+  planned media work. Check dependency size, memory and lazy loading before
+  selecting an implementation.
+
 ## Post-MVP backlog
 
 All sources below are recorded only at README level; no claim is made about fork implementation.

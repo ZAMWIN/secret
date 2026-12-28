@@ -29,6 +29,118 @@ with the relevant feature in use.
 These are planning targets. Release requirements stay in [MVP.md](MVP.md);
 the older phases below record implementation history.
 
+## Message and media fix plan
+
+Owner approved this order on 2026-12-28. See the [screenshot report](#message-display-and-media-report)
+for additional cases. Use TDLib fixtures and `MockTg` first. For
+changes to the update stream, stop after the failing tests for owner review.
+
+1. **One row per send.** Extend the existing `state.rs` and `worker.rs` tests
+   through the deltas consumed by the UI. Count send calls and visible rows
+   separately. Replay the optimistic row, TDLib local response, live message,
+   success or failure and history reload in different orders. Include delayed
+   acknowledgements after a chat switch, reconnect, retry, photos and stickers.
+   Check each step for temporary doubles as well as the final state. Reconcile
+   by chat, send token and TDLib local-to-server mapping. Never merge on text,
+   timestamp or shared file. One send must settle on one server row with its
+   media intact; two deliberate identical sends must remain two.
+2. **Photo previews.** Reproduce a missing inline image while the full viewer
+   works. Trace preview selection, queueing, file completion, decode, delivery
+   to the current row and feed refresh. Cover cached and remote photos,
+   auto-download on/off, shared files, outgoing ID replacement, scrolling,
+   chat switches, failed starts and bad bytes. `feed.rs` currently labels any
+   photo without a raster as loading. Show progress only for active work;
+   provide a manual load or retry when appropriate. An available preview
+   should appear without opening the viewer. Keep full-size opening independent
+   and avoid downloading the original just to fill the feed.
+3. **Sticker images in messages.** Check the same incoming, outgoing and
+   reloaded sticker with and without a local file. Follow the existing
+   [static preview rules](decisions/DECISIONS.md#static-sticker-previews-2026-12-26):
+   WebP original or a usable still thumbnail for TGS/WebM. Preserve aspect
+   ratio and alpha. Draw standalone stickers directly on the chat background,
+   with readable time and status, preserving replies and context actions.
+   Keep a compact fallback when no usable image is available. Ordinary emoji
+   messages stay distinct. Animation still needs separate dependency approval.
+4. **Floating picker.** Move `emoji_panel` out of the composer layout into
+   a layer above the conversation. Align the panel to the right edge of the
+   chat, anchored to the smiley button.
+   Keep Emoji, Stickers and GIFs tabs. Clamp to the chat bounds on resize;
+   scroll inside the panel. Opening and closing must preserve feed position,
+   composer height, draft and focus. Close on Escape, outside click or chat
+   switch; prevent clicks from reaching covered messages. Use a bounded,
+    lazy grid of sticker previews instead of the current emoji-only buttons.
+    Two stickers sharing an emoji must show their own available images and
+    send the selected original exactly once. The Arch tester reported that
+    one click sends a sticker and closes the picker; the existing worker test
+    expects this. Confirm with the owner whether a click should preview the
+    sticker first and when the picker should close. Test the agreed behaviour
+    for selection, send, dismissal and accidental duplicate clicks. GIF search,
+    pack management and animated playback remain separate work.
+5. **Paste an image into the composer.** Reproduce `Ctrl+V` with an actual
+   clipboard image on Windows and Arch/Hyprland; distinguish image data from
+   a copied path or URL. Preserve normal text paste. Stage the image as a
+   photo in the selected chat, with a preview, Send and Cancel. Reuse the photo
+   attachment path for the confirmed send. Test image-only and text-only
+   clipboard contents, cancel, chat switch during clipboard read, and one
+   send after confirmation. A late read must never attach to a different chat.
+6. **Folder badges count chats.** The rail currently sums message counts.
+   Count each unread or manually marked unread chat once per matching folder
+   across All Chats, Archived and custom folders. Preserve folder membership
+   and mute filters. A chat with 100 unread messages contributes one; marking
+   it read removes one. Preserve per-chat message badges and leave title and
+   taskbar counters unchanged. Test manually marked chats, folder and archive
+   moves, and read transitions. If the count depends on loaded dialogs, test
+   partial loading and verify against TDLib before calling the total exact.
+
+Manual-pending — owner checks sends in Saved Messages, scrolling and reopening
+photos, the same stickers in both clients, and picker placement in narrow and
+wide windows on tiny-skia and wgpu. Compare against the supplied screenshots
+before claiming visual parity. Paste an image and plain text, cancel an image,
+and verify folder badges against several chats with different message counts.
+
+## Message display and media report
+
+2026-12-28, Arch Linux / Hyprland. Manual-pending. Numbers refer to the
+owner's attachments in order. These observations supplement the existing
+[fix plan](#message-and-media-fix-plan); they do not set a new work order.
+See [startup and chat responsiveness](MEMORY.md#arch-linux-and-hyprland-report)
+for the accompanying performance report. Screenshots and raw logs are omitted.
+
+| Capture | Observation and comparison to make |
+| --- | --- |
+| 1 | Missing glyph in formatted text. Compare ordinary Unicode, emoji and Telegram custom emoji with and without fallback fonts. The installed font set is unknown. |
+| 2 | Poll reference. Compare the question, anonymity label, selected mark, percentage column, per-option counts, bars, wrapped answers and total votes. The exact fault was unspecified. |
+| 3 | Channel date wraps above the time beside the view count. Keep the footer legible on short posts. Investigate `Unsupported message` separately: distinguish TDLib `messageUnsupported` from a known type the client fails to render. |
+| 4 | Two identical outgoing rows, with time/status extending past the bubble edge. Check temporary and persistent copies separately from footer overflow. A screenshot alone cannot establish the number of sends. |
+| 5–6 | Client and Desktop comparison: the pinned-message event sits in the centre of the full pane. Keep day separators distinct; align the event with the message column and include actor, pinned excerpt and time. Compare sender truncation, role badge, link preview and reply thumbnails too. |
+| 7 | The photo viewer is a dimmed in-app overlay. Compare a separately movable viewer window and the requested background blur. Check focus, close and movement between displays. The dialog pictured inside the photo is image content. |
+| 8 | `.plugin` documents show a play icon and “open in player”. The file tile uses the same label as media even when the path allowlist blocks opening. Offer document actions without executing plugins. Separately, allowed media also fails to open on Linux: `links.rs` has a non-Windows stub for external dispatch. |
+| 9 | Recognize Telegram SOCKS and proxy links and offer a configuration preview with confirm/cancel. Never auto-connect or log the link or credentials. |
+| 10–11 | Standalone sticker has a surrounding bubble; a captioned screenshot shows nested borders. Check sticker and photo padding independently, preserving borders already present in the source pixels. |
+| 12–13 | Reply comparison: generic self label and text-only quote versus the sender's display name, media thumbnail and caption in Desktop. Preserve navigation to the original. |
+| 14–15 | A tall narrow image leaves a large empty area beside it. Compare caption wrapping and bubble width with a wide image, which looks correct. A short message with a heart reaction leaves excess space before the timestamp. Capture 14 also illustrates the folder badge issue in step 6. |
+| 16 | `Fit` resets the displayed zoom to 100%. The current multiplier is relative to `Contain`. Distinguish fit-to-viewport from actual pixel size and test resize, small images and large images. |
+| 17 | Public channel posts lack a comments entry point. Compare posts with a linked discussion, zero replies and comments disabled. Check count, thread opening and return to the post. |
+| 18 | Group profile avatar looks pixelated. The panel displays the 40 px sidebar raster at 112 logical pixels. Check a higher-resolution profile image at different display scales while keeping sidebar thumbnails small. |
+
+The same report requests the Emoji / Stickers / GIFs panel on the right
+(step 4). Click-to-send and dismissal behaviour remain open.
+
+### Profile panel follow-up
+
+2026-12-28, second pair of captures. Manual-pending.
+
+1. **Actions by chat type.** The Desktop group profile has no `Message`
+   button. In tg-rs the shared panel shows it for private chats, groups,
+   channels and Saved Messages. `ProfileMessage` closes the panel and focuses
+   the current composer. Compare available actions by chat type and posting
+   permissions. Omit the redundant button on group profiles and check channels
+   separately, including read-only channels.
+2. **Selectable profile text.** The owner could not select or copy profile
+   values. The panel renders plain text. Check selection and copying of the
+   display name, username, phone number, bio and links, including wrapped text.
+   Copying a link must leave it unopened. Use synthetic values for tests.
+
 ## Graphics API selection
 
 **Implemented in Settings → Performance; required for Linux.** One Iced UI
@@ -50,6 +162,59 @@ Use the same scrolling, sticker and video scenarios to compare frame times
 and input responsiveness across available APIs as playback lands. Keep
 startup timing separate. See the [Linux release checks](MVP.md#linux-graphics)
 and [current defaults](adr/0011-renderer-backend.md).
+
+## Arch Linux and Hyprland follow-up
+
+External tester report, 2026-12-28. Use a separate Linux track for platform and
+packaging work. Clipboard and folder fixes are in the
+[message and media fix plan](#message-and-media-fix-plan).
+
+1. **TDLib archive.** The local workaround added a SHA-256 entry for an
+   x86-64 Linux tdjson 1.8.61 zip, then replaced the digest. The submitted
+   download URL points to the GitHub homepage. Identify the actual release
+   asset and verify the archive and digest against a trusted source before
+   adding the Linux pin. Preserve the existing Windows pin and verification.
+2. **Direct launch.** The tester reported that `./target/debug/tg-rs --mock`
+   could not load `libtdjson.so.1.8.61`. Check the extracted files and symlinks,
+   SONAME, `NEEDED` and `RUNPATH` on the final executable, and transitive
+   dependencies. Compare `cargo run` with direct execution. Verify that the
+   documented Linux debug build launches from a clean shell without a manual
+   `LD_LIBRARY_PATH` or copying a library into a system directory.
+3. **Preferences and renderer.** `--mock` currently skips preference writes.
+   Use a temporary preferences directory for save and restart tests without a
+   Telegram session. Verify the saved renderer and API separately from the
+   active renderer, API and adapter after restart. Preferences currently live
+   under `$XDG_DATA_HOME/tg-rs` (default `~/.local/share/tg-rs`). If the owner
+   approves moving them to `$XDG_CONFIG_HOME/tg-rs` (default `~/.config/tg-rs`),
+   read existing preferences during migration, give an existing config file
+   precedence, retain atomic writes and leave drafts, sessions and cache in place.
+4. **Platform controls and layout.** The tray option is visible while the
+   Linux tray stub installs no icon. Hide or disable the option until Linux
+   support exists and confirm the window remains accessible without a tray.
+   Reproduce the reported click-induced jump on Hyprland and identify the
+   affected control. For the picker, verify that opening, closing and changing
+   tabs keep the trigger, composer and feed in place. Treat saved window
+   geometry as a request on Wayland; test tiled and floating windows with the
+   size and position Hyprland actually assigns. Check display resolution and
+   scaling separately from window size. Keep Windows behaviour intact.
+5. **Linux distribution (OWNER DECISION).** Choose one cross-distribution
+   format for the first Linux release: AppImage or Flatpak. The tester
+   recommended these to avoid maintaining separate packages and repositories
+   for each distribution. Compare pinned TDLib loading, desktop integration,
+   Wayland clipboard and file access, GPU support and update maintenance.
+   Verify the chosen package on Arch/Hyprland and a second Linux distribution
+   without a developer toolchain or manual library paths. Package builds and
+   publication wait for approval.
+
+Keep shareable logs and test reports anonymous at the point of writing. Record
+platform, build, renderer/API, relevant versions, error class and reproduction
+steps. Use placeholders for paths and strip usernames, hostnames, account and
+chat identifiers, message content and credentials. Exercise failure paths with
+synthetic values and verify those values stay out of the output.
+
+Manual-pending — rerun the direct mock launch, restart with a saved wgpu
+choice, and check the picker, tray controls and window geometry on Arch Linux
+with Hyprland. See the [Linux graphics matrix](MVP.md#linux-graphics).
 
 ## Protocol decision (ADR 0009 → 0010/0011)
 

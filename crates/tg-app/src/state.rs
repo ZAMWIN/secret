@@ -239,6 +239,7 @@ impl State {
                     .retain(|message| !(message.id > 0 && self.is_tombstoned(chat_id, message.id)));
                 self.touch_history(chat_id);
                 let feed = self.messages.entry(chat_id).or_default();
+                reconcile_history(feed, &mut messages, !prepend);
                 if prepend {
                     // Keep the existing copy when a page overlaps an edit/live update.
                     feed.extend(messages);
@@ -262,6 +263,7 @@ impl State {
                     .retain(|message| !(message.id > 0 && self.is_tombstoned(chat_id, message.id)));
                 self.touch_history(chat_id);
                 let feed = self.messages.entry(chat_id).or_default();
+                reconcile_history(feed, &mut messages, false);
                 feed.extend(messages);
                 feed.sort_by_key(message_order);
                 feed.dedup_by_key(|message| message.id);
@@ -273,55 +275,10 @@ impl State {
                 let tombstoned = message.id > 0 && self.is_tombstoned(message.chat_id, message.id);
                 self.touch_history(message.chat_id);
                 let feed = self.messages.entry(message.chat_id).or_default();
-                // One send arrives through several copies: the optimistic
-                // row, the server's NewMessage (no random id) and the ack
-                // (random id, server id), plus the direct send response
-                // carrying a *local* id. Merge by random id so every order
-                // converges to a single row instead of duplicating.
-                let mut merged = tombstoned;
-                if !tombstoned && message.random_id != 0 {
-                    if message.id > 0 {
-                        let server_id = message.id;
-                        let random_id = message.random_id;
-                        feed.retain(|row| !(row.id == server_id && row.random_id != random_id));
-                    }
-                    if let Some(old) = feed
-                        .iter_mut()
-                        .find(|row| row.random_id == message.random_id)
-                    {
-                        let moved = message_order(old) != message_order(&message);
-                        *old = message.clone();
-                        if moved {
-                            feed.sort_by_key(message_order);
-                        }
-                        merged = true;
-                    }
-                }
-                if merged {
-                    // fall through to trim below
-                } else if message.id > 0 && message.random_id != 0 {
+                if !tombstoned {
+                    upsert(feed, message);
+                } else if message.random_id != 0 {
                     feed.retain(|row| row.id > 0 || row.random_id != message.random_id);
-                    if let Some(old) = feed.iter_mut().find(|m| m.id == message.id) {
-                        *old = message;
-                    } else {
-                        let order = message_order(&message);
-                        let append = feed.last().is_none_or(|last| message_order(last) <= order);
-                        feed.push(message);
-                        if !append {
-                            feed.sort_by_key(message_order);
-                        }
-                    }
-                } else if let Some(old) = feed.iter_mut().find(|m| m.id == message.id) {
-                    *old = message;
-                } else {
-                    // Live messages arrive newest-last, so the common case is
-                    // an append; only sort when the row lands out of order.
-                    let order = message_order(&message);
-                    let append = feed.last().is_none_or(|last| message_order(last) <= order);
-                    feed.push(message);
-                    if !append {
-                        feed.sort_by_key(message_order);
-                    }
                 }
                 trim_history(feed, true, self.history_cap);
             }
@@ -866,6 +823,63 @@ fn chat_unread(chat: &Chat) -> u32 {
     chat.unread.max(u32::from(chat.unread_mark))
 }
 
+fn reconcile_history(feed: &mut Vec<Message>, page: &mut [Message], replace: bool) {
+    for row in page.iter_mut().filter(|row| row.outgoing && row.id > 0) {
+        if row.random_id != 0 {
+            feed.retain(|old| old.id > 0 || old.random_id != row.random_id);
+        } else if replace {
+            if let Some(old) = feed.iter().find(|old| old.id == row.id) {
+                row.random_id = old.random_id;
+            }
+        }
+    }
+}
+
+fn upsert(feed: &mut Vec<Message>, mut message: Message) {
+    if message.random_id != 0 {
+        if let Some(index) = feed
+            .iter()
+            .position(|row| row.random_id == message.random_id)
+        {
+            let old = &feed[index];
+            if old.id != message.id {
+                // A late direct response cannot supersede a terminal server id.
+                if old.id > 0 && matches!(old.state, SendState::Sent | SendState::Read) {
+                    return;
+                }
+                feed.remove(index);
+                if let Some(server) = feed.iter_mut().find(|row| row.id == message.id) {
+                    // The ACK carries identity; the server copy owns content and pixels.
+                    server.random_id = message.random_id;
+                    if server.state != SendState::Read {
+                        server.state = message.state;
+                    }
+                    server.date = message.date;
+                    return;
+                }
+            }
+        }
+    }
+    if let Some(old) = feed.iter_mut().find(|row| row.id == message.id) {
+        if message.random_id == 0 {
+            message.random_id = old.random_id;
+        }
+        let moved = message_order(old) != message_order(&message);
+        *old = message;
+        if moved {
+            feed.sort_by_key(message_order);
+        }
+        return;
+    }
+    let append = feed
+        .last()
+        .is_none_or(|last| message_order(last) <= message_order(&message));
+    feed.push(message);
+    if !append {
+        feed.sort_by_key(message_order);
+    }
+}
+
 const fn message_order(message: &Message) -> (bool, i64, MsgId) {
     if message.id < 0 {
         (true, message.date, message.id)
@@ -1033,6 +1047,30 @@ mod tests {
     }
 
     #[test]
+    fn outgoing_echo_from_another_device_survives_an_identical_local_send() {
+        let mut state = State::new();
+        let local = message(-99, 10, 99);
+        let other = Message {
+            id: 50,
+            random_id: 0,
+            state: SendState::Sent,
+            ..local.clone()
+        };
+        state.apply(Delta::MessageUpsert(local.clone()));
+        state.apply(Delta::MessageUpsert(other));
+        state.apply(Delta::MessageUpsert(Message {
+            id: 51,
+            state: SendState::Sent,
+            ..local
+        }));
+        let ids = state.messages[&10]
+            .iter()
+            .map(|row| row.id)
+            .collect::<Vec<_>>();
+        assert_eq!(ids, [50, 51], "same content and time do not prove identity");
+    }
+
+    #[test]
     fn optimistic_server_and_ack_copies_of_one_send_merge_to_one_row() {
         // Order 1: optimistic (-99) -> server NewMessage (id 50, no random
         // id) -> acknowledgement (id 50, carries the random id) -> the
@@ -1072,6 +1110,40 @@ mod tests {
         state.apply(Delta::MessageUpsert(direct));
         let feed = &state.messages[&10];
         assert_eq!(feed.len(), 1, "direct copy merged by random id: {feed:?}");
+        assert_eq!(feed[0].id, 50, "late local response replaced the server id");
+    }
+
+    #[test]
+    fn outgoing_history_with_a_send_token_replaces_the_placeholder() {
+        let mut state = State::new();
+        state.apply(Delta::MessageUpsert(message(-77, 10, 77)));
+        state.apply(Delta::Messages {
+            chat_id: 10,
+            messages: vec![Message {
+                state: SendState::Sent,
+                ..message(55, 10, 77)
+            }],
+            prepend: false,
+        });
+        assert_eq!(state.messages[&10].len(), 1);
+        assert_eq!(state.messages[&10][0].id, 55);
+    }
+
+    #[test]
+    fn outgoing_ack_preserves_an_existing_server_row_and_late_echo_keeps_the_token() {
+        let mut state = State::new();
+        state.apply(Delta::MessageUpsert(message(-77, 10, 77)));
+        let mut server = message(55, 10, 0);
+        server.state = SendState::Sent;
+        server.views = 12;
+        state.apply(Delta::MessageUpsert(server.clone()));
+        state.apply(Delta::MessageUpsert(Message {
+            state: SendState::Sent,
+            ..message(55, 10, 77)
+        }));
+        assert_eq!(state.messages[&10][0].views, 12);
+        state.apply(Delta::MessageUpsert(server));
+        assert_eq!(state.messages[&10][0].random_id, 77);
     }
 
     #[test]

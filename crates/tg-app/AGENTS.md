@@ -23,6 +23,7 @@ Application state, user actions, worker, client boundary, persistence, and mock 
 - `src/td_real.rs`
 - `src/text.rs`
 - `src/worker.rs`
+- `src/worker/outgoing.rs` — reconcile optimistic sends with history and live copies before publishing feed deltas.
 
 ## Where new code goes
 - User intents and protocol boundary: `src/action.rs` and `src/client.rs`.

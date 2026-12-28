@@ -157,6 +157,23 @@ initial list independent of profile loading and uses the same rule for later
 pages and replacements. The drawer and local search use loaded dialogs only.
 The English interface keeps “Saved Messages”; search also accepts “Избранное”.
 
+## Outgoing message identity (2026-12-29)
+
+Use the send token within a chat and the confirmed server id to replace a
+placeholder. Preserve server content and decoded previews. Two identical
+sends can be intentional. Text, timestamps and filenames cannot prove identity.
+
+While a chat has a pending send, the [worker](../../crates/tg-app/src/worker/outgoing.rs)
+holds up to 64 ambiguous outgoing rows across chats for two seconds. A match
+consumes the row. Unmatched rows become visible when the chat's sends settle
+or the wait expires. This can delay another device's outgoing post. Late
+confirmation or a full queue can still expose a temporary duplicate until
+confirmation. The worker also remembers the last 500 registered temporary
+ids and send tokens by chat to filter stale pending or failed copies.
+The bridge keeps full mapped success messages in its existing early-ACK
+queue. A separate window of 64 deleted ids for ten seconds handles a
+deletion before registration without displacing early acknowledgements.
+
 ## OWNER DECISION settled 2026-12-16
 
 | Question | Decision | Rationale |

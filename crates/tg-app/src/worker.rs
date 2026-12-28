@@ -7,6 +7,8 @@
 //! Kept above the 150-line soft limit deliberately: splitting the action
 //! match across modules would hide the priority guarantee this file proves.
 
+mod outgoing;
+
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -58,6 +60,7 @@ pub struct Worker<C: TgClient> {
     storage_task: Option<tokio::task::JoinHandle<()>>,
     storage_limit_tx: tokio::sync::watch::Sender<crate::persist::StorageLimit>,
     retry_media: HashMap<i64, RetryMedia>,
+    outgoing: outgoing::Outgoing,
     /// Local-only sticker previews, grouped by file in the selected chat.
     cached_stickers: VecDeque<(PathBuf, Vec<i64>)>,
     sticker_decode: tokio::task::JoinSet<anyhow::Result<tg_core::tg::pixels::Pixels>>,
@@ -161,6 +164,7 @@ impl<C: TgClient> Worker<C> {
             storage_task: None,
             storage_limit_tx,
             retry_media: HashMap::new(),
+            outgoing: outgoing::Outgoing::default(),
             cached_stickers: VecDeque::new(),
             sticker_decode: tokio::task::JoinSet::new(),
             search_task: tokio::task::JoinSet::new(),
@@ -183,12 +187,18 @@ impl<C: TgClient> Worker<C> {
                         .spawn(tg_core::tg::pixels::load(path.clone(), 720));
                 }
             }
+            let deadline = self.outgoing.deadline();
             tokio::select! {
                 biased;
                 action = self.actions.recv() => match action {
                     Some(action) => self.handle(action).await,
                     None => break,
                 },
+                () = async {
+                    if let Some(at) = deadline {
+                        tokio::time::sleep_until(at).await;
+                    }
+                }, if deadline.is_some() => self.flush_outgoing(),
                 event = self.live.recv() => match event {
                     Ok(event) => self.live_event(event).await,
                     Err(broadcast::error::RecvError::Lagged(skipped)) => {
@@ -235,7 +245,17 @@ impl<C: TgClient> Worker<C> {
     }
 
     /// Apply a change locally and publish it to the UI.
-    fn apply(&mut self, delta: Delta) {
+    fn apply(&mut self, mut delta: Delta) {
+        if !self.outgoing.prepare(&self.state, &mut delta) {
+            return;
+        }
+        self.publish(delta);
+        if self.outgoing.deadline().is_some() {
+            self.flush_outgoing();
+        }
+    }
+
+    fn publish(&mut self, delta: Delta) {
         if matches!(
             delta,
             Delta::Selected(_) | Delta::SignedOut | Delta::CacheCleared
@@ -517,6 +537,7 @@ impl<C: TgClient> Worker<C> {
             }
             UserAction::ClearHistory { chat } => {
                 if self.client.clear_history(chat).await.is_ok() {
+                    self.outgoing.clear_chat(chat);
                     self.apply(Delta::Messages {
                         chat_id: chat,
                         messages: Vec::new(),
@@ -1409,18 +1430,10 @@ impl<C: TgClient> Worker<C> {
                 if id == outcome.message.id {
                     return;
                 }
-                self.retry_media.remove(&random_id);
                 let mut accepted = outcome.message;
                 accepted.id = id;
-                accepted.state = SendState::Sent;
                 accepted.date = date;
-                if accepted.media == Some(MediaKind::Sticker)
-                    && accepted.media_pending()
-                    && self.state.selected == Some(accepted.chat_id)
-                {
-                    self.spawn_media_requests(accepted.chat_id, vec![id]);
-                }
-                self.apply(Delta::MessageUpsert(accepted));
+                self.accept_send(accepted);
             }
             Err(error) => {
                 let mut failed = outcome.message;
@@ -1428,6 +1441,25 @@ impl<C: TgClient> Worker<C> {
                 self.apply(Delta::MessageUpsert(failed));
                 self.report_error("Send failed", &error);
             }
+        }
+    }
+
+    /// Request a preview only if the merged server row still needs one.
+    fn accept_send(&mut self, mut message: Message) {
+        let chat = message.chat_id;
+        let id = message.id;
+        let sent_media = self.retry_media.remove(&message.random_id).is_some();
+        message.state = SendState::Sent;
+        self.apply(Delta::MessageUpsert(message));
+        if sent_media
+            && self.state.selected == Some(chat)
+            && self
+                .state
+                .open_messages()
+                .iter()
+                .any(|row| row.id == id && row.media_pending())
+        {
+            self.spawn_media_requests(chat, vec![id]);
         }
     }
 
@@ -1498,17 +1530,9 @@ impl<C: TgClient> Worker<C> {
                 if message.state == SendState::Sending {
                     return;
                 }
-                self.retry_media.remove(&outcome.random_id);
                 message.random_id = outcome.random_id;
-                message.state = SendState::Sent;
-                let chat = message.chat_id;
-                let id = message.id;
-                let needs_preview = message.media.is_some() && message.media_pending();
-                self.apply(Delta::MessageUpsert(message));
+                self.accept_send(message);
                 self.apply(Delta::Toast("Attachment sent".into()));
-                if needs_preview && self.state.selected == Some(chat) {
-                    self.spawn_media_requests(chat, vec![id]);
-                }
             }
             Err(error) => {
                 let failed = self.state.messages.get(&outcome.chat).and_then(|feed| {
@@ -1765,6 +1789,7 @@ impl<C: TgClient> Worker<C> {
                     .get(&chat_id)
                     .and_then(|feed| feed.iter().find(|row| row.id == message_id))
                     .cloned()
+                    .or_else(|| self.outgoing.get_mut(chat_id, message_id).cloned())
                 {
                     message.media_path = Some(path.clone());
                     message.media_image = image;
@@ -1808,12 +1833,35 @@ impl<C: TgClient> Worker<C> {
                 self.apply(Delta::AvatarReady { target, image });
             }
             LiveEvent::Deleted { scope, ids } => self.apply(Delta::MessagesRemoved { scope, ids }),
+            LiveEvent::SendRegistered {
+                chat_id,
+                local_id,
+                random_id,
+            } => {
+                self.register_local(chat_id, local_id, random_id);
+            }
+            LiveEvent::SendSucceeded(mut message) => {
+                resolve_reply(&self.state, &mut message);
+                self.accept_send(message);
+            }
+            LiveEvent::SendRemoved { chat_id, random_id } => {
+                if let Some(id) = self.state.messages.get(&chat_id).and_then(|rows| {
+                    rows.iter()
+                        .find(|m| m.id < 0 && m.random_id == random_id)
+                        .map(|m| m.id)
+                }) {
+                    self.retry_media.remove(&random_id);
+                    self.apply(Delta::MessagesRemoved {
+                        scope: DeleteScope::Chat(chat_id),
+                        ids: vec![id],
+                    });
+                }
+            }
             LiveEvent::Acknowledged {
                 random_id,
                 id,
                 date,
             } => {
-                let sent_media = self.retry_media.remove(&random_id).is_some();
                 let found = self
                     .state
                     .messages
@@ -1823,15 +1871,10 @@ impl<C: TgClient> Worker<C> {
                     .cloned();
                 if let Some(mut message) = found {
                     message.id = id;
-                    message.state = SendState::Sent;
                     message.date = date;
-                    if sent_media
-                        && message.media_pending()
-                        && self.state.selected == Some(message.chat_id)
-                    {
-                        self.spawn_media_requests(message.chat_id, vec![id]);
-                    }
-                    self.apply(Delta::MessageUpsert(message));
+                    self.accept_send(message);
+                } else {
+                    self.retry_media.remove(&random_id);
                 }
             }
             LiveEvent::ChatUpsert(chat) | LiveEvent::NewChat(chat) => {
@@ -1906,6 +1949,7 @@ impl<C: TgClient> Worker<C> {
                 }
             }
             LiveEvent::Read { chat_id, id } => {
+                self.outgoing.mark_read(chat_id, id);
                 let changed_messages = {
                     let Some(feed) = self.state.messages.get_mut(&chat_id) else {
                         return;
@@ -2879,6 +2923,7 @@ mod tests {
         let mut visible = State::new();
         visible.apply(pending);
         visible.apply(during_upload);
+        let mut duplicate = None;
         loop {
             let delta = tokio::time::timeout(std::time::Duration::from_secs(2), delta_rx.recv())
                 .await
@@ -2889,7 +2934,18 @@ mod tests {
                 Delta::MessageUpsert(message)
                     if message.id > 0 && message.random_id == random_id
             );
+            let source = match &delta {
+                Delta::MessageUpsert(row) if row.id > 0 && row.random_id == 0 => {
+                    "MessageUpsert: server row without a send token"
+                }
+                Delta::MessageUpsert(_) => "MessageUpsert: local or correlated row",
+                Delta::Messages { .. } => "Messages: history",
+                _ => "other delta",
+            };
             visible.apply(delta);
+            if visible.messages[&10].len() > 1 {
+                duplicate.get_or_insert(source);
+            }
             if completed {
                 break;
             }
@@ -2903,6 +2959,8 @@ mod tests {
         worker_task
             .await
             .expect("worker exits after its action channel closes");
+        assert!(started.try_recv().is_err(), "one upload RPC was started");
+        assert_eq!(duplicate, None, "first delta showing a second photo");
     }
 
     #[tokio::test]
@@ -3455,6 +3513,208 @@ mod tests {
         worker.finish_read(outcome);
 
         assert_eq!(unread_of(&worker, 11), Some(0));
+    }
+
+    #[tokio::test]
+    async fn outgoing_order_permutations_keep_one_row_after_each_delta() {
+        for order in ["ead", "eda", "aed", "ade", "dea", "dae"] {
+            let mock = MockTg::new();
+            let (_actions, rx) = mpsc::unbounded_channel();
+            let (out, mut deltas) = mpsc::unbounded_channel();
+            let mut worker = Worker::new(mock.clone(), mock.subscribe(), rx, out);
+            worker.send_to(13, "same".into(), None);
+            let mut direct = Some(worker.sends.recv().await.expect("send completed"));
+            let mut ack = Some(worker.live.try_recv().expect("ack"));
+            let LiveEvent::NewMessage(mut server) = worker.live.try_recv().expect("echo") else {
+                panic!("expected server row")
+            };
+            let token = server.random_id;
+            server.random_id = 0;
+            server.views = 5;
+            let mut ui = State::new();
+            for event in order.chars() {
+                match event {
+                    'e' => {
+                        worker
+                            .live_event(LiveEvent::FeedMessage(server.clone()))
+                            .await
+                    }
+                    'a' => worker.live_event(ack.take().expect("one ack")).await,
+                    'd' => worker.finish_send(direct.take().expect("one direct response")),
+                    _ => unreachable!(),
+                }
+                while let Ok(delta) = deltas.try_recv() {
+                    ui.apply(delta);
+                    assert_eq!(ui.messages[&13].len(), 1, "{order}: after {event}");
+                }
+            }
+            let row = &ui.messages[&13][0];
+            assert_eq!(
+                (row.id, row.random_id, row.views, row.state),
+                (server.id, token, 5, SendState::Sent),
+                "{order}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn outgoing_history_before_ack_keeps_another_devices_copy_and_server_details() {
+        let mock = MockTg::new();
+        let (_actions, rx) = mpsc::unbounded_channel();
+        let (out, mut deltas) = mpsc::unbounded_channel();
+        let mut worker = Worker::new(mock.clone(), mock.subscribe(), rx, out);
+        worker.select_chat(13).await;
+        worker.send_to(13, "same".into(), None);
+        let outcome = worker.sends.recv().await.expect("sent");
+        let token = outcome.message.random_id;
+        let mut server = mock
+            .history(13, i64::MAX, 1)
+            .await
+            .expect("history")
+            .remove(0);
+        let id = server.id;
+        server.random_id = 0;
+        server.views = 7;
+        let mut other = server.clone();
+        other.id += 1;
+        mock.replace_history(13, vec![server, other]);
+        worker.live_event(LiveEvent::Resync).await;
+        worker.finish_send(outcome);
+        let mut ui = State::new();
+        while let Ok(delta) = deltas.try_recv() {
+            ui.apply(delta);
+            assert!(
+                ui.open_messages().len() <= 2,
+                "placeholder and both copies were visible"
+            );
+        }
+        let rows = ui.open_messages();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(
+            (rows[0].id, rows[0].random_id, rows[0].views),
+            (id, token, 7)
+        );
+        assert_eq!((rows[1].id, rows[1].random_id), (id + 1, 0));
+    }
+
+    #[tokio::test]
+    async fn outgoing_sticker_keeps_the_server_preview_when_ack_arrives_last() {
+        let mock = MockTg::new();
+        let (_actions, rx) = mpsc::unbounded_channel();
+        let (out, mut deltas) = mpsc::unbounded_channel();
+        let mut worker = Worker::new(mock.clone(), mock.subscribe(), rx, out);
+        worker.state.apply(Delta::Selected(Some(13)));
+        let mut sticker = mock.stickers().await.expect("stickers").remove(0);
+        sticker.has_preview = true;
+        worker.send_sticker_to(13, sticker);
+        let outcome = worker.sends.recv().await.expect("sticker response");
+        let ack = worker.live.try_recv().expect("sticker ack");
+        let LiveEvent::NewMessage(mut server) = worker.live.try_recv().expect("server row") else {
+            panic!("expected a sticker row");
+        };
+        assert_eq!(
+            mock.history(13, i64::MAX, 10).await.expect("history").len(),
+            1
+        );
+
+        // TDLib feed copies have no worker token. Deliver one before its ACK.
+        server.random_id = 0;
+        let id = server.id;
+        worker.live_event(LiveEvent::FeedMessage(server)).await;
+        let image = Arc::new(RasterImage {
+            width: 1,
+            height: 1,
+            rgba: Arc::from([1, 2, 3, 128]),
+        });
+        worker
+            .live_event(LiveEvent::MediaReady {
+                chat_id: 13,
+                message_id: id,
+                path: "preview.webp".into(),
+                image: Some(Arc::clone(&image)),
+            })
+            .await;
+        worker.live_event(ack).await;
+        worker.finish_send(outcome);
+
+        let mut ui = State::new();
+        let mut peak = 0;
+        while let Ok(delta) = deltas.try_recv() {
+            ui.apply(delta);
+            peak = peak.max(ui.messages[&13].len());
+        }
+        let rows = &ui.messages[&13];
+        assert_eq!(rows.len(), 1);
+        assert_eq!((rows[0].id, rows[0].state), (id, SendState::Sent));
+        assert_eq!(
+            rows[0].media_image.as_ref(),
+            Some(&image),
+            "ACK dropped the raster"
+        );
+        assert_eq!(peak, 1, "the sticker was visible twice before ACK");
+        tokio::task::yield_now().await;
+        assert_eq!(
+            mock.media_requests(),
+            [(13, vec![id])],
+            "ACK requested a second decode"
+        );
+    }
+
+    #[tokio::test]
+    async fn outgoing_retry_and_identical_send_stay_distinct_across_a_chat_switch() {
+        let mock = MockTg::new();
+        let (gate, started) = mock.hold_sends();
+        let (_actions, rx) = mpsc::unbounded_channel();
+        let (out, mut deltas) = mpsc::unbounded_channel();
+        let mut worker = Worker::new(mock.clone(), mock.subscribe(), rx, out);
+        worker.select_chat(13).await;
+        mock.set_flood(true);
+        gate.add_permits(1);
+        worker.send_to(13, "same".into(), None);
+        let failure = worker.sends.recv().await.expect("failed response");
+        worker.finish_send(failure);
+        let failed = &worker.state.open_messages()[0];
+        assert_eq!(failed.state, SendState::Failed);
+        let id = failed.id;
+        let token = failed.random_id;
+
+        mock.set_flood(false);
+        worker.handle(UserAction::Retry { chat: 13, id }).await;
+        worker.send_to(13, "same".into(), None);
+        worker.select_chat(14).await;
+        gate.add_permits(2);
+        let first = worker.sends.recv().await.expect("first response");
+        let second = worker.sends.recv().await.expect("second response");
+        while let Ok(event) = worker.live.try_recv() {
+            worker.live_event(event).await;
+        }
+        worker.finish_send(second);
+        worker.finish_send(first);
+        assert_eq!(started.len(), 3, "failure, one retry and one new send");
+        let server = mock.history(13, i64::MAX, 10).await.expect("history");
+        assert_eq!(server.len(), 2);
+        assert_ne!(server[0].id, server[1].id);
+
+        let mut ui = State::new();
+        let mut tokens = HashSet::new();
+        while let Ok(delta) = deltas.try_recv() {
+            if let Delta::MessageUpsert(row) = &delta {
+                if row.state == SendState::Sending {
+                    tokens.insert(row.random_id);
+                }
+            }
+            ui.apply(delta);
+            assert_eq!(ui.messages.get(&13).map_or(0, Vec::len), tokens.len());
+        }
+        assert_eq!(tokens.len(), 2);
+        assert!(tokens.contains(&token));
+        assert_eq!(ui.selected, Some(14));
+        assert!(ui.open_messages().is_empty());
+        for sent in server {
+            assert!(ui.messages[&13].iter().any(|row| row.id == sent.id
+                && row.random_id == sent.random_id
+                && row.state == SendState::Sent));
+        }
     }
 
     #[tokio::test]

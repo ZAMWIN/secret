@@ -16,7 +16,7 @@ use tdlib_rs::enums::{ConnectionState, Update};
 use tokio::sync::{broadcast, Mutex};
 
 use crate::client::LiveEvent;
-use crate::model::{AvatarTarget, ChatId, MsgId, RasterImage};
+use crate::model::{AvatarTarget, ChatId, Message, MsgId, RasterImage};
 use crate::td_real::{map_message, map_reactions};
 
 /// Live-event broadcast capacity. Must absorb a full startup sync
@@ -80,18 +80,17 @@ struct EarlyAck {
 
 #[derive(Debug, PartialEq, Eq)]
 enum SendResult {
-    Sent(MsgId, i64),
+    Sent(Box<Message>),
     Failed(i32, String),
 }
 
 impl SendResult {
     fn event(self, random_id: i64) -> LiveEvent {
         match self {
-            Self::Sent(id, date) => LiveEvent::Acknowledged {
-                random_id,
-                id,
-                date,
-            },
+            Self::Sent(mut message) => {
+                message.random_id = random_id;
+                LiveEvent::SendSucceeded(*message)
+            }
             Self::Failed(code, error) => LiveEvent::SendFailed {
                 random_id,
                 code,
@@ -115,6 +114,8 @@ pub struct Pending {
     /// `updateMessageSendSucceeded/Failed` can acknowledge the right row.
     acks: HashMap<(ChatId, MsgId), i64>,
     early_acks: VecDeque<EarlyAck>,
+    // Keep bulk deletions from evicting buffered success/failure updates.
+    early_deletes: VecDeque<((ChatId, MsgId), Instant)>,
 }
 
 impl Pending {
@@ -226,6 +227,16 @@ impl Pending {
             let early = self.early_acks.remove(position)?;
             return Some(early.result.event(random_id));
         }
+        if self
+            .early_deletes
+            .iter()
+            .any(|(deleted, at)| *deleted == key && now.duration_since(*at) < EARLY_ACK_TTL)
+        {
+            return Some(LiveEvent::SendRemoved {
+                chat_id: key.0,
+                random_id,
+            });
+        }
         self.acks.insert(key, random_id);
         None
     }
@@ -306,6 +317,12 @@ impl LiveBridge {
     /// Map a `TDLib` local message id to the worker's optimistic random id,
     /// registered when the `sendMessage` response comes back.
     pub async fn register_ack(&self, chat_id: ChatId, local_id: i64, random_id: i64) {
+        // Publish the alias before either a buffered or concurrent ACK can escape.
+        self.emit(LiveEvent::SendRegistered {
+            chat_id,
+            local_id,
+            random_id,
+        });
         let early =
             self.pending
                 .lock()
@@ -324,6 +341,32 @@ impl LiveBridge {
             .complete((chat_id, local_id), result, Instant::now());
         if let Some(event) = event {
             self.emit(event);
+        }
+    }
+
+    async fn deleted(&self, chat_id: ChatId, ids: Vec<MsgId>) {
+        // TDLib may report an irrecoverable send failure only as a deletion.
+        let mut removed = Vec::new();
+        let mut pending = self.pending.lock().await;
+        let now = Instant::now();
+        for &id in &ids {
+            let key = (chat_id, id);
+            if let Some(random_id) = pending.acks.remove(&key) {
+                removed.push(random_id);
+            } else {
+                if pending.early_deletes.len() == EARLY_ACK_CAP {
+                    pending.early_deletes.pop_front();
+                }
+                pending.early_deletes.push_back((key, now));
+            }
+        }
+        drop(pending);
+        self.emit(LiveEvent::Deleted {
+            scope: crate::model::DeleteScope::Chat(chat_id),
+            ids,
+        });
+        for random_id in removed {
+            self.emit(LiveEvent::SendRemoved { chat_id, random_id });
         }
     }
 
@@ -419,10 +462,7 @@ impl LiveBridge {
                 if update.from_cache {
                     return;
                 }
-                self.emit(LiveEvent::Deleted {
-                    scope: crate::model::DeleteScope::Chat(update.chat_id),
-                    ids: update.message_ids,
-                });
+                self.deleted(update.chat_id, update.message_ids).await;
             }
             Update::ChatReadOutbox(update) => {
                 self.emit(LiveEvent::Read {
@@ -501,7 +541,7 @@ impl LiveBridge {
                 self.complete_send(
                     update.message.chat_id,
                     update.old_message_id,
-                    SendResult::Sent(update.message.id, i64::from(update.message.date)),
+                    SendResult::Sent(Box::new(map_message(&update.message))),
                 )
                 .await;
             }
@@ -815,6 +855,15 @@ async fn named(
 mod tests {
     use super::{Download, LiveEvent, Pending, SendResult};
 
+    fn sent(id: i64, date: i32) -> SendResult {
+        let mut raw = crate::td_real::wire_message();
+        raw.chat_id = 1;
+        raw.id = id;
+        raw.date = date;
+        raw.is_outgoing = true;
+        SendResult::Sent(Box::new(super::map_message(&raw)))
+    }
+
     #[test]
     fn only_ready_confirms_a_connection() {
         use super::ConnectionState;
@@ -896,18 +945,11 @@ mod tests {
         let now = std::time::Instant::now();
         pending.register_ack((1, 4242), 77, now);
         pending.register_ack((2, 4242), 78, now);
-        assert_eq!(
-            pending.complete((1, 4242), SendResult::Sent(1, 2), now),
-            Some(LiveEvent::Acknowledged {
-                random_id: 77,
-                id: 1,
-                date: 2
-            })
-        );
-        assert_eq!(
-            pending.complete((1, 4242), SendResult::Sent(1, 2), now),
-            None
-        );
+        assert!(matches!(
+            pending.complete((1, 4242), sent(1, 2), now),
+            Some(LiveEvent::SendSucceeded(row)) if (row.random_id, row.id, row.date) == (77, 1, 2)
+        ));
+        assert_eq!(pending.complete((1, 4242), sent(1, 2), now), None);
         assert_eq!(
             pending.complete((2, 4242), SendResult::Failed(400, "failed".into()), now),
             Some(LiveEvent::SendFailed {
@@ -916,6 +958,151 @@ mod tests {
                 error: "failed".into()
             })
         );
+    }
+
+    #[tokio::test]
+    async fn outgoing_local_deletion_instead_of_failure_retires_the_pending_send() {
+        use crate::{mock::MockTg, State, UserAction, Worker};
+        use tokio::sync::mpsc;
+
+        for early in [true, false] {
+            let bridge = super::LiveBridge::new();
+            let mock = MockTg::new();
+            let (gate, mut started) = mock.hold_sends();
+            let (actions, rx) = mpsc::unbounded_channel();
+            let (out, mut deltas) = mpsc::unbounded_channel();
+            let mut worker = Worker::new(mock, bridge.subscribe(), rx, out);
+            actions
+                .send(UserAction::Send {
+                    chat: 13,
+                    text: "fixture".into(),
+                    reply_to: None,
+                })
+                .expect("send");
+            let task = tokio::spawn(async move { worker.run().await });
+            let mut ui = State::new();
+            tokio::time::timeout(super::Duration::from_secs(2), async {
+                started.recv().await.expect("send started");
+                while !ui.messages.contains_key(&13) {
+                    ui.apply(deltas.recv().await.expect("optimistic row"));
+                }
+                let token = ui.messages[&13][0].random_id;
+                if early {
+                    bridge.deleted(13, vec![42]).await;
+                }
+                bridge.register_ack(13, 42, token).await;
+                if !early {
+                    bridge.deleted(13, vec![42]).await;
+                }
+                bridge.emit(LiveEvent::Connected);
+                loop {
+                    let delta = deltas.recv().await.expect("delete and barrier");
+                    let done = matches!(delta, crate::Delta::Status(crate::delta::Status::Online));
+                    ui.apply(delta);
+                    if done {
+                        break;
+                    }
+                }
+            })
+            .await
+            .expect("worker made progress");
+            drop(actions);
+            task.await.expect("worker stopped");
+            gate.close();
+            assert!(ui.messages[&13].is_empty(), "stuck sending; early={early}");
+            assert!(bridge.pending.lock().await.acks.is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn outgoing_pending_history_during_resync_leaves_one_row_after_early_ack() {
+        use crate::{
+            delta::Status, mock::MockTg, model::SendState, Delta, State, UserAction, Worker,
+        };
+        use tokio::sync::mpsc;
+
+        let mut raw = crate::td_real::wire_message();
+        raw.is_channel_post = false;
+        raw.author_signature.clear();
+        raw.is_outgoing = true;
+        raw.id = (1 << 20) + 1; // TDLib YetUnsent, distinct from the negative UI id.
+        raw.sending_state = Some(tdlib_rs::enums::MessageSendingState::Pending(
+            tdlib_rs::types::MessageSendingStatePending { sending_id: 0 },
+        ));
+        let pending = super::map_message(&raw);
+        let chat = pending.chat_id;
+        let server_id = 2 << 20;
+        let local_id = raw.id;
+        raw.id = server_id;
+        raw.date = 2;
+        raw.sending_state = None;
+        let tdlib_rs::enums::MessageContent::MessageText(text) = &mut raw.content else {
+            panic!("expected text fixture");
+        };
+        text.text.text = "confirmed by server".into();
+        let mock = MockTg::new();
+        let (gate, mut started) = mock.hold_sends();
+        let bridge = super::LiveBridge::new();
+        let (actions, rx) = mpsc::unbounded_channel();
+        let (out, mut deltas) = mpsc::unbounded_channel();
+        let mut worker = Worker::new(mock.clone(), bridge.subscribe(), rx, out);
+        actions.send(UserAction::SelectChat(chat)).expect("select");
+        actions
+            .send(UserAction::Send {
+                chat,
+                text: pending.text.clone(),
+                reply_to: None,
+            })
+            .expect("send");
+        let task = tokio::spawn(async move { worker.run().await });
+
+        let mut ui = State::new();
+        let mut counts = Vec::new();
+        tokio::time::timeout(super::Duration::from_secs(2), async {
+            started.recv().await.expect("one send started");
+            while ui.open_messages().is_empty() {
+                ui.apply(deltas.recv().await.expect("optimistic row"));
+            }
+            let token = ui.open_messages()[0].random_id;
+            assert_ne!(token, 0);
+            mock.replace_history(chat, vec![pending]);
+            bridge.emit(LiveEvent::Resync);
+            // Success beats the sendMessage response. Registering its local id
+            // releases the buffered ACK behind the history refresh.
+            bridge
+                .complete_send(
+                    chat,
+                    local_id,
+                    SendResult::Sent(Box::new(super::map_message(&raw))),
+                )
+                .await;
+            bridge.register_ack(chat, local_id, token).await;
+            bridge.emit(LiveEvent::Connected);
+            loop {
+                let delta = deltas.recv().await.expect("resync and ack");
+                let done = matches!(delta, Delta::Status(Status::Online));
+                let history = matches!(delta, Delta::Messages { .. });
+                ui.apply(delta);
+                if history || done {
+                    counts.push(ui.open_messages().len());
+                }
+                if done {
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("bridge and worker made progress");
+        drop(actions);
+        task.await.expect("worker stopped");
+        gate.close();
+        assert!(started.try_recv().is_err(), "resync must not resend");
+        assert!(ui
+            .open_messages()
+            .iter()
+            .any(|row| row.id == server_id && row.state == SendState::Sent));
+        assert_eq!(counts, [1, 1], "visible counts at Messages and after ACK");
+        assert_eq!(ui.open_messages()[0].text, "confirmed by server");
     }
 
     #[test]
@@ -1112,19 +1299,11 @@ mod tests {
         // response registered the local id: the buffered ack must be
         // handed to that registration instead of being dropped.
         let mut pending = Pending::default();
-        pending.complete(
-            (1, 10),
-            SendResult::Sent(50, 123),
-            std::time::Instant::now(),
-        );
-        assert_eq!(
+        pending.complete((1, 10), sent(50, 123), std::time::Instant::now());
+        assert!(matches!(
             pending.register_ack((1, 10), 99, std::time::Instant::now()),
-            Some(LiveEvent::Acknowledged {
-                random_id: 99,
-                id: 50,
-                date: 123
-            })
-        );
+            Some(LiveEvent::SendSucceeded(row)) if (row.random_id, row.id, row.date) == (99, 50, 123)
+        ));
         assert_eq!(
             pending.acks.get(&(1, 10)),
             None,
@@ -1152,7 +1331,7 @@ mod tests {
         let now = std::time::Instant::now();
         pending.complete(
             (1, 1),
-            SendResult::Sent(100, 1),
+            sent(100, 1),
             now - std::time::Duration::from_secs(11),
         );
         assert_eq!(
@@ -1162,7 +1341,7 @@ mod tests {
         );
 
         for id in 0..80 {
-            pending.complete((1, 1000 + id), SendResult::Sent(2000 + id, 5), now);
+            pending.complete((1, 1000 + id), sent(2000 + id, 5), now);
         }
         assert_eq!(
             pending.register_ack((1, 1000), 77, now),

@@ -159,6 +159,17 @@ deletions, read receipts, reactions, typing (chat title via
 download completion via the pending-download map. Entity offsets in
 `FormattedText` are UTF-16 code units — `td_markup` converts both ways.
 
+For pending `send_message` results, `TdTg::accepted` keeps the negative UI
+id. History may already contain the positive temporary `message.id`.
+`LiveBridge::register_ack` publishes that alias with the chat and send token
+before releasing any early ACK. Match `updateMessageSendSucceeded` and
+`updateMessageSendFailed` by chat and `old_message_id`. The pending state's
+`sending_id` may be zero. Map the entire success message: its content can
+change and a separate server echo may never arrive. A non-cache
+`updateDeleteMessages` for the temporary id can replace a failure update;
+retire the placeholder and the pending registration in that case.
+See [outgoing message identity](decisions/DECISIONS.md#outgoing-message-identity-2026-12-29).
+
 Folder announcements arrive only as `updateChatFolders` pushes (there
 is no `getChatFolders` pull function in the pinned 1.8.61 schema).
 `LiveBridge::spawn` therefore subscribes to the td-core broadcast

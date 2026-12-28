@@ -287,3 +287,119 @@ plumbing through tg-app) or accept its absence from perf snapshots?
 **Settled 2026-12-12 (owner, on agent recommendation):** numeric budget =
 Private Working Set ≤200 MB, release GUI, after-scroll scenario (§0/§4).
 The after-scroll GUI sample itself remains Manual-pending (owner).
+
+## Arch Linux and Hyprland report
+
+External report, 2026-12-28: Heaptrack highlighted the startup allocation
+in [`td_core::updates`](../crates/td-core/src/lib.rs). Source inspection
+confirms the Tokio broadcast reserves 8,192 slots for `(Update, i32)` at
+creation. Once all receivers have read an event, its value is dropped;
+the slot storage stays allocated. The screenshot establishes an allocation
+site. Leak investigation needs repeated samples of retained heap under the
+same workload. Heaptrack figures are separate from resident memory and the
+Windows budget in §0. Keep the capacity and lag recovery described in
+[Architecture](ARCHITECTURE.md#invariants-verified-in-code-2026-12-13).
+
+The tester also reported delays opening and scrolling chats. The
+[`feed`](../crates/tg-ui/src/feed.rs) draws visible rows and rebuilds widgets
+for the loaded history when its cache key changes. Chat selection and
+[avatar updates](../crates/tg-ui/src/shell.rs) can trigger this work. These
+are CPU profiling leads; the report does not link the delays to the buffer.
+
+Follow-up, 2026-12-28: the tester estimated 10–20 s to launch the `tg-rs`
+debug GUI with wgpu and TDLib on Arch/Hyprland. Under Heaptrack the supplied
+summary reports about 12.7 s from the first log to `renderer active`, about
+1 s for TDLib initialization, a 4.4 s gap before Vulkan instance creation and
+about 4 s around GL/EGL probing. No errors or panics were reported. The raw
+log was unavailable. These approximate intervals do not establish exclusive
+costs or typical startup time. Compare unprofiled launches with wgpu API Auto,
+explicit Vulkan and explicit OpenGL; record the actual renderer and API.
+
+Opening a chat still stalls with wgpu. The tester suggests building only
+visible rows and preparing the rest in the background. Measure history fetch,
+widget construction, layout and first paint separately before deciding.
+If construction dominates, evaluate a visible range with a small margin and
+background preparation of data only. Keep Iced widgets on the UI thread and
+check scroll position as variable-height rows, previews and older pages arrive.
+
+Manual-pending: compare tiny-skia and wgpu on the same build and chat.
+Profile chat opening separately from scrolling already-loaded history;
+record pagination separately. For heap samples, record the build, backend,
+renderer, scenario and sample time. Share anonymized summaries only.
+
+### Linux memory retention report
+
+Reported 2026-12-28: the tester says `tg-rs` held about `1.6G` without
+returning memory to the system. The cropped process-monitor capture shows
+that value for a binary under `profiling`. The column header, build settings,
+renderer, backend, workload, elapsed time and idle interval are unknown.
+The single sample cannot establish RSS, growth over time or a leak. There is
+no confirmed link to the earlier Heaptrack allocation.
+
+**Heaptrack text report, 2026-12-28.** `tg-rs` profiling GUI, Linux/Wayland,
+wgpu/Vulkan per tester, TDLib confirmed by the stack, scrolling for a run of
+1,081.43 s (18:01). Build flags, exact scroll sequence, idle time and shutdown
+method are unknown. Only anonymized aggregates are recorded here.
+
+- Peak heap **1.10 GB**; peak RSS **1.68 GB including Heaptrack overhead**.
+  Heaptrack reports 1.08 GB `Leaked` at trace end. This includes allocations
+  for which no free was recorded and can include reachable caches. The report
+  does not establish reachability or memory returned after an idle interval.
+- 34,689,176 allocation calls, including 3,325,612 temporary allocations.
+  Sidebar label truncation and message text parsing appear in the temporary
+  stacks. Allocation counts alone cannot explain the reported UI stalls.
+
+| Text report: contribution at heap peak | MB | Calls |
+| --- | ---: | ---: |
+| Inline media preview decode → `td_live::raster` | 418.71 | 479 |
+| `build_rows` → `bubble` → `handle_plain` → `to_vec` (five listed stacks) | 408.55 | 417 |
+| `td_core::updates` → Tokio `broadcast::channel` | 129.04 | 1 |
+
+The listed preview and UI pixel allocations total **827.26 MB**, about 75%
+of peak heap. The text report groups by allocator and prints only leading
+callers. The five UI stacks are a subtotal of the 416.77 MB allocator group.
+The separate avatar decode branch contributed 487.62 KB over 145 calls.
+The 129.04 MB channel allocation belongs to the 130.39 MB allocator group.
+It occurs once during initialization and cannot explain repeated growth while
+scrolling. Parent groups and child stacks must not be added together.
+
+**Earlier Heaptrack GUI captures.** `Consumed` rose in steps from 257.3 MB
+at 02:41 to about 1.1 GB (selected delta +824.1 MB). The selection ends at
+18:06, slightly beyond the text report's duration. The summary showed a heap
+peak at 16:39 while parsing was still in progress. Keep the GUI's grouped
+figures separate; the text export has no per-stack `Leaked` section.
+
+| Bottom-Up allocation path | Peak | Leaked | Allocations |
+| --- | ---: | ---: | ---: |
+| `td_live::raster` (all callers) | 419.2 MB | 438.5 MB | 627 |
+| ↳ `finish` async branch (included above) | 418.7 MB | 438.0 MB | 479 |
+| `build_rows` → `bubble` → `handle_plain` → `to_vec` | 411.1 MB | 430.3 MB | 419 |
+
+The two distinct allocation paths account for **868.8 MB** in the GUI's
+`Leaked` column. Allocation counts do not identify unique photos.
+
+Source checks:
+
+- [TDLib delivery](../crates/tg-app/src/td_live.rs) shares decoded RGBA
+  across preview recipients. [State](../crates/tg-app/src/state.rs) limits
+  history by row and chat counts (500 and 32, with eviction protections).
+  Large previews can consume substantial memory within these limits.
+- [Feed bubbles](../crates/tg-ui/src/feed.rs) use the unmasked path in
+  [the shared image cache](../crates/tg-ui/src/avatar.rs). On a miss it
+  copies the RGBA bytes into an Iced handle and keeps a strong reference to
+  the source raster. The cache evicts in insertion order above 512 entries,
+  with no byte budget. This explains how two pixel buffers can coexist.
+  The 430.3 MB stack is for message images. Circular avatars take a separate
+  masked path and already decode at a 40 px edge.
+
+Manual-pending — compare repeated scrolling over the same media with new
+media, then leave the chat and check which raster and handle references
+survive eviction. Evaluate sharing unmasked pixels and a byte-based LRU
+budget if approved. The tester's 30–50 MB suggestion is experimental.
+Preserve the update buffer and lag recovery during image tests.
+
+Manual-pending — when profiling resumes, record the build, renderer/API,
+backend and profiler status. Compare Linux RSS, PSS and private dirty pages
+at startup, after a repeatable chat and media workload, and after 1 and 5
+minutes idle. Repeat in the same process to check whether usage plateaus
+or keeps growing. Keep only aggregate values and elapsed times.

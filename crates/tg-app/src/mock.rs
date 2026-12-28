@@ -201,6 +201,11 @@ impl MockTg {
     }
 
     #[cfg(test)]
+    pub(crate) fn replace_history(&self, chat: ChatId, rows: Vec<Message>) {
+        self.lock().messages.insert(chat, rows);
+    }
+
+    #[cfg(test)]
     pub(crate) fn hold_sends(&self) -> (Arc<Semaphore>, mpsc::UnboundedReceiver<()>) {
         let gate = Arc::new(Semaphore::new(0));
         let (started_tx, started_rx) = mpsc::unbounded_channel();
