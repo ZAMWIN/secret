@@ -83,7 +83,7 @@ changes to the update stream, stop after the failing tests for owner review.
    attachment path for the confirmed send. Test image-only and text-only
    clipboard contents, cancel, chat switch during clipboard read, and one
    send after confirmation. A late read must never attach to a different chat.
-6. **Folder badges count chats.** The rail currently sums message counts.
+6. **Folder badges count chats.** The original rail summed message counts.
    Count each unread or manually marked unread chat once per matching folder
    across All Chats, Archived and custom folders. Preserve folder membership
    and mute filters. A chat with 100 unread messages contributes one; marking

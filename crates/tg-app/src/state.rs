@@ -511,8 +511,6 @@ impl State {
         }
     }
 
-    /// Sum unread counters per folder in one pass over the chat list.
-    ///
     /// Drop request state for rows evicted by history paging.
     fn prune_photo_previews(&mut self, chat: ChatId) {
         if self.selected == Some(chat) && !self.photo_previews.is_empty() {
@@ -528,7 +526,7 @@ impl State {
         }
     }
 
-    /// A manually marked chat contributes at least one unread message.
+    /// Count loaded unread chats once per folder, including manual marks.
     fn refresh_unread(&mut self) {
         let index: HashMap<i64, usize> = self
             .folders
@@ -538,8 +536,7 @@ impl State {
             .collect();
         let mut totals = vec![0u32; self.folders.len()];
         for chat in &self.chats {
-            let unread = chat_unread(chat);
-            if unread == 0 {
+            if chat.unread == 0 && !chat.unread_mark {
                 continue;
             }
             let base = i64::from(chat.archived);
@@ -547,7 +544,7 @@ impl State {
                 std::iter::once(base).chain(chat.folders.iter().copied().filter(|id| *id > 1));
             for id in folders {
                 if let Some(&position) = index.get(&id) {
-                    totals[position] = totals[position].saturating_add(unread);
+                    totals[position] += 1;
                 }
             }
         }
@@ -873,14 +870,6 @@ fn matches_folder(chat: &Chat, folder: &Folder) -> bool {
         || (folder.bots && chat.is_bot)
         || (folder.groups && chat.kind == crate::model::ChatKind::Group)
         || (folder.broadcasts && chat.kind == crate::model::ChatKind::Channel)
-}
-
-/// Unread weight of one chat for folder and window counters.
-///
-/// A chat marked unread by hand has no message counter but still deserves a
-/// badge, so it counts as one.
-fn chat_unread(chat: &Chat) -> u32 {
-    chat.unread.max(u32::from(chat.unread_mark))
 }
 
 fn reconcile_history(feed: &mut Vec<Message>, page: &mut [Message], replace: bool) {
@@ -1635,6 +1624,64 @@ mod tests {
     }
 
     #[test]
+    fn folder_badges_count_loaded_chats_once_across_pages_filters_and_moves() {
+        let mut state = State::new();
+        state.apply(Delta::Folders(vec![
+            Folder::default(),
+            Folder {
+                id: 1,
+                archived: true,
+                ..Folder::default()
+            },
+            Folder {
+                id: 2,
+                exclude_muted: true,
+                exclude_archived: true,
+                ..Folder::default()
+            },
+            Folder {
+                id: 3,
+                include_peers: vec![1, 3],
+                ..Folder::default()
+            },
+        ]));
+        let counts = |s: &State| s.folders.iter().map(|f| f.unread).collect::<Vec<_>>();
+        let mut busy = chat(1, 1, false);
+        busy.unread = 100;
+        busy.unread_mark = true;
+        busy.server_folders = vec![0, 3, 3];
+        state.apply(Delta::Chats(vec![busy.clone()]));
+        assert_eq!(counts(&state), [1, 0, 1, 1]);
+        assert_eq!(state.chats[0].unread, 100);
+
+        let mut marked = chat(2, 2, false);
+        marked.unread_mark = true;
+        let mut archived = chat(3, 3, false);
+        archived.archived = true;
+        archived.unread = 17;
+        let mut muted = chat(4, 4, false);
+        muted.muted = true;
+        muted.unread = 2;
+        state.apply(Delta::ChatsAppend(vec![
+            busy.clone(),
+            marked,
+            archived,
+            muted,
+            chat(5, 5, false),
+        ]));
+        assert_eq!(counts(&state), [3, 1, 2, 2]);
+        busy.archived = true;
+        state.apply(Delta::ChatUpsert(busy));
+        assert_eq!(counts(&state), [2, 2, 1, 2]);
+        state.apply(Delta::ChatRead(1));
+        assert_eq!(counts(&state), [2, 1, 1, 1]);
+        state.apply(Delta::ChatRead(2));
+        assert_eq!(counts(&state), [1, 1, 0, 1]);
+        state.apply(Delta::ChatRemoved(3));
+        assert_eq!(counts(&state), [1, 0, 0, 0]);
+    }
+
+    #[test]
     fn a_read_chat_leaves_an_unread_only_folder() {
         let mut state = State::new();
         let mut row = chat(1, 1, false);
@@ -1646,7 +1693,7 @@ mod tests {
             ..Folder::default()
         }]));
         assert_eq!(state.chats[0].folders, vec![0, 2]);
-        assert_eq!(state.folders[0].unread, 3);
+        assert_eq!(state.folders[0].unread, 1);
 
         state.apply(Delta::ChatRead(1));
         assert_eq!(state.chats[0].folders, vec![0]);
@@ -1672,7 +1719,7 @@ mod tests {
         let mut row = chat(1, 10, false);
         row.unread = 4;
         state.apply(Delta::Chats(vec![row]));
-        assert_eq!(state.folders[0].unread, 4);
+        assert_eq!(state.folders[0].unread, 1);
         state.apply(Delta::ChatRead(1));
         assert_eq!(state.chats[0].unread, 0);
         assert!(!state.chats[0].unread_mark);
@@ -1853,8 +1900,8 @@ mod tests {
                 .iter()
                 .find(|folder| folder.id == 2)
                 .map(|folder| folder.unread),
-            // The manually marked chat counts as one unread message.
-            Some(4)
+            // Contact, bot and manually marked chat.
+            Some(3)
         );
         state.apply(Delta::ActiveFolder(3));
         assert_eq!(

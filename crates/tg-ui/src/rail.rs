@@ -153,8 +153,7 @@ pub fn view<'a>(state: &'a State, config: &'a LayoutConfig) -> Element<'a, Messa
         .into()
 }
 
-/// Rail badge text: the exact unread count (tdesktop shows e.g. 12/17/99;
-/// only the Windows taskbar overlay keeps its `9+` cap).
+/// Show the loaded unread chat count without the taskbar's `9+` cap.
 fn folder_badge_text(unread: u32) -> String {
     unread.to_string()
 }

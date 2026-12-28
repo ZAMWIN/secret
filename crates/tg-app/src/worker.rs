@@ -4563,6 +4563,50 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn folder_badges_follow_membership_and_keep_window_message_totals() {
+        use crate::model::{ChatListKind, Folder};
+        let mock = MockTg::new();
+        let (_tx, rx) = mpsc::unbounded_channel();
+        let (out, mut deltas) = mpsc::unbounded_channel();
+        let mut worker = Worker::new(mock.clone(), mock.subscribe(), rx, out);
+        let mut ui = State::new();
+        worker.apply(Delta::Folders(vec![
+            Folder::default(),
+            Folder {
+                id: 2,
+                groups: true,
+                ..Folder::default()
+            },
+        ]));
+        let mut row = stale_chat_10();
+        row.unread = 100;
+        worker.apply(Delta::Chats(vec![row]));
+        for (messages, member, expected) in
+            [(100, true, [1, 1]), (7, false, [1, 0]), (0, true, [0, 0])]
+        {
+            worker
+                .live_event(LiveEvent::ChatListMembership {
+                    chat_id: 10,
+                    list: ChatListKind::Folder(2),
+                    added: member,
+                })
+                .await;
+            worker
+                .live_event(LiveEvent::ChatReadInbox {
+                    chat_id: 10,
+                    unread_count: messages,
+                })
+                .await;
+            while let Ok(delta) = deltas.try_recv() {
+                ui.apply(delta);
+            }
+            assert_eq!(ui.unread_total, messages);
+            assert_eq!(ui.chats[0].unread, messages);
+            assert_eq!([ui.folders[0].unread, ui.folders[1].unread], expected);
+        }
+    }
+
+    #[tokio::test]
     async fn a_read_inbox_event_sets_the_unread_count_authoritatively() {
         let mock = MockTg::new();
         let live = mock.subscribe();

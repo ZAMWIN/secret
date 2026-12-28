@@ -620,6 +620,7 @@ pub struct Folder {
     pub id: i64,
     pub title: String,
     pub icon: String,
+    /// Loaded chats with unread messages or a manual unread mark.
     pub unread: u32,
     pub archived: bool,
     pub include_peers: Vec<ChatId>,
