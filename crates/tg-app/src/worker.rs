@@ -1975,7 +1975,6 @@ impl<C: TgClient> Worker<C> {
         tokio::spawn(async move {
             if let Err(error) = client.request_media(chat, message_ids).await {
                 tracing::warn!(
-                    chat_id = chat,
                     class = crate::td_live::error_class(&error),
                     "could not queue visible media"
                 );
@@ -2090,8 +2089,7 @@ fn resolve_reply(state: &State, message: &mut Message) {
 
 /// Keep only targets the client can resolve: `Sender` must be a real user id.
 /// Channel/chat senders carry a negative chat id, which `get_user` rejects
-/// with 400 and aborts the whole batch in the `TDLib` client. `Chat` targets
-/// legitimately hold negative chat ids, so they pass unchanged.
+/// with 400. `Chat` targets legitimately hold negative chat ids.
 fn valid_avatar_targets(targets: Vec<AvatarTarget>) -> Vec<AvatarTarget> {
     targets
         .into_iter()

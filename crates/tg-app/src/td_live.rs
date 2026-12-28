@@ -101,10 +101,16 @@ impl SendResult {
     }
 }
 
+/// One delivery per target, even when several starts race during scrolling.
+struct Waiting {
+    target: Download,
+    starts: usize,
+}
+
 /// Requests registered by the adapter and consumed by the update loop.
 #[derive(Default)]
 pub struct Pending {
-    files: HashMap<i32, VecDeque<Download>>,
+    files: HashMap<i32, VecDeque<Waiting>>,
     /// `TDLib` local message id -> the worker's optimistic random id, so
     /// `updateMessageSendSucceeded/Failed` can acknowledge the right row.
     acks: HashMap<(ChatId, MsgId), i64>,
@@ -115,12 +121,13 @@ impl Pending {
     /// Keep distinct preview rows and the latest lightbox and avatar requests.
     pub fn insert(&mut self, file_id: i32, download: Download) {
         let targets = self.files.entry(file_id).or_default();
+        if let Some(waiting) = targets.iter_mut().find(|item| item.target == download) {
+            waiting.starts = waiting.starts.saturating_add(1);
+            return;
+        }
         match download {
             Download::Media { .. } => {
-                if targets.contains(&download) {
-                    return;
-                }
-                let is_preview = |t: &Download| matches!(t, Download::Media { .. });
+                let is_preview = |item: &Waiting| matches!(item.target, Download::Media { .. });
                 if targets.len() >= crate::state::HISTORY_CAP
                     && targets.iter().filter(|t| is_preview(t)).count() >= crate::state::HISTORY_CAP
                 {
@@ -129,18 +136,39 @@ impl Pending {
                     }
                 }
             }
-            Download::Avatar(_) => targets.retain(|t| !matches!(t, Download::Avatar(_))),
+            Download::Avatar(_) => {
+                targets.retain(|item| !matches!(item.target, Download::Avatar(_)))
+            }
             Download::FullPhoto { .. } => {
-                targets.retain(|t| !matches!(t, Download::FullPhoto { .. }))
+                targets.retain(|item| !matches!(item.target, Download::FullPhoto { .. }))
             }
         }
-        targets.push_back(download);
+        targets.push_back(Waiting {
+            target: download,
+            starts: 1,
+        });
+    }
+
+    /// Roll back a failed start without dropping other rows waiting for this file.
+    pub(crate) fn remove(&mut self, file_id: i32, target: Download) {
+        let Some(targets) = self.files.get_mut(&file_id) else {
+            return;
+        };
+        targets.retain_mut(|item| {
+            if item.target == target {
+                item.starts -= 1;
+            }
+            item.starts > 0
+        });
+        if targets.is_empty() {
+            self.files.remove(&file_id);
+        }
     }
 
     /// Consume one pending target for this file.
     pub fn take(&mut self, file_id: i32) -> Option<Download> {
         let targets = self.files.get_mut(&file_id)?;
-        let target = targets.pop_front();
+        let target = targets.pop_front().map(|item| item.target);
         if targets.is_empty() {
             self.files.remove(&file_id);
         }
@@ -148,7 +176,12 @@ impl Pending {
     }
 
     fn take_all(&mut self, file_id: i32) -> VecDeque<Download> {
-        self.files.remove(&file_id).unwrap_or_default()
+        self.files
+            .remove(&file_id)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|item| item.target)
+            .collect()
     }
 
     fn prune_early_acks(&mut self, now: Instant) {
@@ -883,6 +916,42 @@ mod tests {
                 error: "failed".into()
             })
         );
+    }
+
+    #[test]
+    fn a_failed_repeat_keeps_the_first_request_for_the_same_row() {
+        let mut pending = Pending::default();
+        let row = Download::Media {
+            chat_id: 10,
+            message_id: 20,
+        };
+        pending.insert(7, row);
+        pending.insert(7, row);
+        pending.remove(7, row);
+        assert_eq!(pending.take(7), Some(row));
+        assert!(pending.files.is_empty());
+    }
+
+    #[test]
+    fn a_failed_start_removes_only_its_own_pending_target() {
+        let mut pending = Pending::default();
+        let failed = Download::Media {
+            chat_id: 10,
+            message_id: 20,
+        };
+        let other = Download::Media {
+            chat_id: 10,
+            message_id: 21,
+        };
+        pending.insert(7, failed);
+        pending.insert(7, other);
+        pending.insert(8, failed);
+        pending.remove(7, failed);
+        pending.remove(7, failed);
+        assert_eq!(pending.take(7), Some(other));
+        assert_eq!(pending.take(7), None);
+        pending.remove(8, failed);
+        assert!(pending.files.is_empty());
     }
 
     #[test]

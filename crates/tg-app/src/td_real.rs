@@ -141,11 +141,18 @@ impl TdTg {
     /// Ask `TDLib` for one file and route its completion to `target`.
     async fn start_download(&self, file_id: i32, target: Download) -> Result<()> {
         // Register before the request so a fast completion update is not lost.
-        self.bridge.pending().lock().await.insert(file_id, target);
-        let tdlib_rs::enums::File::File(file) =
-            tdlib_rs::functions::download_file(file_id, 1, 0, 0, false, self.client.id())
+        let pending = self.bridge.pending();
+        pending.lock().await.insert(file_id, target);
+        let file =
+            match tdlib_rs::functions::download_file(file_id, 1, 0, 0, false, self.client.id())
                 .await
-                .map_err(td_error)?;
+            {
+                Ok(tdlib_rs::enums::File::File(file)) => file,
+                Err(error) => {
+                    pending.lock().await.remove(file_id, target);
+                    return Err(td_error(error));
+                }
+            };
         self.bridge.complete_download(&file).await;
         Ok(())
     }
@@ -160,6 +167,27 @@ impl TdTg {
             step => Ok(Some(login_step(step))),
         }
     }
+}
+
+/// A silent 406 must not mask a later reportable error in the same batch.
+async fn request_batch<T, F: std::future::Future<Output = Result<()>>>(
+    targets: impl IntoIterator<Item = T>,
+    mut request: impl FnMut(T) -> F,
+) -> Result<()> {
+    let mut failure = None;
+    for target in targets {
+        let Err(error) = request(target).await else {
+            continue;
+        };
+        if failure.as_ref().is_none_or(td_core::is_ignored) {
+            failure = Some(error);
+        }
+    }
+    failure.map_or(Ok(()), Err)
+}
+
+fn preview_targets(message_ids: Vec<MsgId>) -> impl Iterator<Item = MsgId> {
+    message_ids.into_iter().take(32)
 }
 
 /// Wait for one sign-in step, giving `TDLib` time to answer.
@@ -1353,7 +1381,7 @@ impl TgClient for TdTg {
     }
 
     async fn request_media(&self, chat_id: ChatId, message_ids: Vec<MsgId>) -> Result<()> {
-        for id in message_ids.into_iter().take(32) {
+        request_batch(preview_targets(message_ids), |id| async move {
             // One unparsable message (schema drift) skips its preview only.
             let tdlib_rs::enums::Message::Message(message) = match td_core::call(
                 tdlib_rs::functions::get_message(chat_id, id, self.client.id()),
@@ -1362,20 +1390,15 @@ impl TgClient for TdTg {
             {
                 Ok(message) => message,
                 Err(error) => {
-                    tracing::warn!(
-                        chat_id,
-                        message_id = id,
-                        class = error_class(&error),
-                        "skipping media request"
-                    );
-                    continue;
+                    tracing::warn!(class = error_class(&error), "skipping media request");
+                    return Ok(());
                 }
             };
             let Some(file) = preview_file(&message.content) else {
-                continue;
+                return Ok(());
             };
             if file.id == 0 {
-                continue;
+                return Ok(());
             }
             let target = Download::Media {
                 chat_id,
@@ -1385,11 +1408,12 @@ impl TgClient for TdTg {
                 && cached_path(file).is_some()
             {
                 self.bridge.expect(file, target).await;
+                Ok(())
             } else {
-                self.start_download(file.id, target).await?;
+                self.start_download(file.id, target).await
             }
-        }
-        Ok(())
+        })
+        .await
     }
 
     async fn request_full_photo(&self, chat_id: ChatId, message_id: MsgId) -> Result<()> {
@@ -1414,7 +1438,7 @@ impl TgClient for TdTg {
     }
 
     async fn request_avatars(&self, targets: Vec<AvatarTarget>) -> Result<()> {
-        for target in targets {
+        request_batch(targets, |target| async move {
             let file_id = match target {
                 AvatarTarget::Chat(chat_id) => {
                     match td_core::call(tdlib_rs::functions::get_chat(chat_id, self.client.id()))
@@ -1437,8 +1461,9 @@ impl TgClient for TdTg {
                 self.start_download(file_id, Download::Avatar(target))
                     .await?;
             }
-        }
-        Ok(())
+            Ok(())
+        })
+        .await
     }
 
     async fn send_file(&self, chat_id: ChatId, path: PathBuf, random_id: i64) -> Result<Message> {
@@ -2686,6 +2711,75 @@ mod tests {
     use super::{
         chat_kind, content_text, extend_unique, folder_icon_name, map_me_fields, preview_of,
     };
+
+    #[tokio::test]
+    async fn avatar_batch_keeps_later_targets_after_a_lookup_failure() {
+        use crate::model::AvatarTarget::{Chat, Sender};
+
+        let targets = [Chat(-10), Sender(2), Chat(7)];
+        let mut attempted = Vec::new();
+        let result = super::request_batch(targets, |target| {
+            attempted.push(target);
+            async move {
+                anyhow::ensure!(target != Sender(2), "lookup failed");
+                Ok(())
+            }
+        })
+        .await;
+        assert!(result.is_err());
+        assert_eq!(attempted, targets);
+    }
+
+    #[tokio::test]
+    async fn preview_batch_continues_after_errors_and_limits_attempts_to_32() {
+        let mut attempted = Vec::new();
+        let result = super::request_batch(super::preview_targets((1..=35).collect()), |id| {
+            attempted.push(id);
+            async move {
+                let code = match id {
+                    12 => 406,
+                    16 => 400,
+                    20 => 500,
+                    _ => return Ok(()),
+                };
+                Err(td_core::TdError {
+                    code,
+                    message: "download failed".into(),
+                }
+                .into())
+            }
+        })
+        .await;
+
+        assert_eq!(attempted, (1..=32).collect::<Vec<_>>());
+        let error = result.expect_err("the first reportable error must reach the worker");
+        assert_eq!(
+            error.downcast_ref::<td_core::TdError>().map(|e| e.code),
+            Some(400)
+        );
+    }
+
+    #[tokio::test]
+    async fn preview_batch_preserves_a_lone_406_for_the_worker_silence_filter() {
+        let mut attempted = Vec::new();
+        let result = super::request_batch([1, 2, 3], |id| {
+            attempted.push(id);
+            async move {
+                if id == 2 {
+                    return Err(td_core::TdError {
+                        code: 406,
+                        message: "silent".into(),
+                    }
+                    .into());
+                }
+                Ok(())
+            }
+        })
+        .await;
+
+        assert_eq!(attempted, [1, 2, 3]);
+        assert!(result.as_ref().is_err_and(crate::worker::is_ignored_error));
+    }
 
     #[test]
     fn history_page_limit_clamps_to_the_tdlib_maximum() {

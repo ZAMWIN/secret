@@ -133,6 +133,12 @@ One `updateFile` can satisfy several messages. Register each distinct
 on the response would duplicate a preview if the update arrived first.
 Only a cached sticker that bypasses `download_file` uses `LiveBridge::expect`.
 
+On a failed `download_file` start, remove only the matching target. Keep
+processing the remaining preview or avatar requests. The preview budget
+is 32 message IDs per batch, including failures. Return the first reportable
+error after the batch; if all errors are 406, preserve the typed error so
+the worker can suppress it.
+
 ### Sticker previews
 
 `stickerFormatWebp` uses `sticker.sticker`. For `stickerFormatTgs` and

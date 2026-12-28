@@ -133,6 +133,10 @@ file, dropping the oldest request on overflow. A full photo and an avatar
 use separate sizes and each keeps its latest target. This bounds the queue
 per file without a persistent raster cache.
 
+Preview and avatar requests are independent within a batch. Continue after
+a failed start, keep the existing request limits and report at most one
+error per batch. This avoids both missing later images and repeated toasts.
+
 ## OWNER DECISION settled 2026-12-16
 
 | Question | Decision | Rationale |

@@ -268,3 +268,6 @@
 
 - 2026-12-28 15:59 +04:00 — Fixed lost preview recipients when several messages wait for one TDLib file. Auto: the failing fixture delivered only the last row. It now delivers a single shared raster to distinct rows across chats, including a duplicate scroll request and a second completion signal. Covered queue overflow, full-photo failure and avatar replacement. Formatting, strict Clippy, workspace tests, links, debug build and `--mock --smoke` on tiny-skia and wgpu passed. Rustdoc completed with the existing td-core `REQUEST_TIMEOUT` private-link warning. `just` unavailable; ran the link checker directly.
   Manual-pending — verify repeated stickers during a download, scroll between chats and open a full photo while its preview is loading. The original screenshots alone cannot establish the cause of each fallback.
+
+- 2026-12-28 16:19 +04:00 — Continued TDLib preview and avatar batches after individual failures. Auto: fixtures exercise the preview limit, a failed avatar lookup, mixed errors and a silent 406. A repeat-start fixture caught the original row being lost when a second start failed. The registry now tracks starts separately from deliveries.
+  Manual-pending — scroll through a chat with unavailable media and confirm later previews and avatars still load.
