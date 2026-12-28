@@ -17,10 +17,12 @@ DECISION** items there, not ADRs, until the owner decides.
 ## Earlier ADRs (historical)
 
 [0001](0001-relicense-gplv3.md) GPLv3 ·
-[0002](0002-ui-app-rewrite.md) UI/app rewrite ·
-[0003](0003-local-search.md) local search ·
 [0004](0004-iced-0-14.md) Iced 0.14 ·
 [0005](0005-tokio-subscription-bridge.md) tokio subscription bridge ·
 [0006](0006-layout-as-data.md) layout as data ·
 [0007](0007-workspace-crates.md) workspace crates ·
 [0008](0008-no-tantivy-in-new-core.md) no Tantivy in new core.
+
+Archived migration decisions: [0002](../history/adr/0002-ui-app-rewrite.md)
+Slint rewrite (see 0004 and 0007) · [0003](../history/adr/0003-local-search.md)
+Tantivy during migration (see 0008).

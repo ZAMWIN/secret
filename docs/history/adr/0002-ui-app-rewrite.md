@@ -2,7 +2,7 @@
 
 > Historical record from the `slint-version` branch. Phase A keeps the
 > incremental-strangler decision but supersedes the Slint target with Iced;
-> see [ADR 0007](0007-workspace-crates.md).
+> see [ADR 0007](../../adr/0007-workspace-crates.md).
 
 - Status: accepted, 2026-11-28.
 

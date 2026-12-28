@@ -241,16 +241,16 @@ Results (fill in per run; empty = not yet measured):
 
 *Negative WS−Private values mean shared pages are counted in Private
 but trimmed from WS by the OS at sample time; the budget metric going
-forward is Private alone (see STATUS.md §6) — record WS−Private only
+forward is Private alone (see the [December 11 report](history/STATUS-2026-12-11.md) §6) — record WS−Private only
 as a secondary column until the methodology is settled.
 
 ### Currently known numbers
 
 - Headless release `--mem-report` workload (no renderer): **14.53 MiB**
-  loaded working set (STATUS.md §6). This excludes wgpu/iced rendering
+  loaded working set ([December 11 report](history/STATUS-2026-12-11.md) §6). This excludes wgpu/iced rendering
   entirely, so the gap to the GUI figure is renderer + TDLib + live data.
 - Release GUI, idle cold start, session auto-load, samples at 20/45/75 s,
-  **no scrolling** (2026-12-11, STATUS.md §6): Private Working Set
+  **no scrolling** ([December 11 report](history/STATUS-2026-12-11.md) §6): Private Working Set
   **309–310 MB**, Working Set **280 MB**, single process. WS−Private was
   not recorded for that run; re-measure with the protocol above.
 - Step decomposition (same day, same release binary, `PrivateMemorySize64`):

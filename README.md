@@ -5,7 +5,8 @@
   <a href="#русская-версия"><b>Русская версия</b></a> &nbsp;·&nbsp;
   <a href="docs/FEATURE_PARITY.md">Feature comparison</a> &nbsp;·&nbsp;
   <a href="docs/ROADMAP.md#product-direction">Roadmap</a> &nbsp;·&nbsp;
-  <a href="docs/INDEX.md">Docs</a>
+  <a href="#documentation">Docs</a> &nbsp;·&nbsp;
+  <a href="docs/history/README.md">Archive</a>
 </p>
 
 **tg-rs** is an independent, unofficial Telegram client for **Windows x64**. It pairs a native Rust and Iced interface with TDLib. You can explore the client without signing in, using the same interface with built-in sample chats.
@@ -91,9 +92,18 @@ cargo run --locked -j 2 -- --mock --smoke
 
 The smoke test opens the demo and exits automatically. Keep real-account checks manual. To report a problem, include the build commit, renderer, steps to reproduce and whether it happens in `--mock`. Remove personal data from screenshots and logs.
 
-[Architecture](docs/ARCHITECTURE.md) · [Contributor guide](AGENTS.md) · [Technical decisions](docs/adr/README.md) · [Verification journal](docs/PROGRESS.md)
-
 </details>
+
+## Documentation
+
+| What are you looking for? | Start here |
+| --- | --- |
+| Features and gaps | [Telegram Desktop comparison](docs/FEATURE_PARITY.md) · [Test coverage](docs/FEATURES.md) |
+| Upcoming releases | [Roadmap](docs/ROADMAP.md#product-direction) · [Work queue](docs/BACKLOG.md) · [Release criteria](docs/MVP.md) |
+| How the client works | [Architecture](docs/ARCHITECTURE.md) · [TDLib calls](docs/tdlib-cookbook.md) · [Memory](docs/MEMORY.md) · [Cache](docs/STORAGE.md) |
+| Development | [Contributor guide](AGENTS.md) · [Decisions](docs/adr/README.md) · [Test runs and owner reports](docs/PROGRESS.md) |
+
+Browse the [full documentation index](docs/INDEX.md) or visit the [project archive](docs/history/README.md) for earlier designs, investigations and retired checklists.
 
 ## Русская версия
 
@@ -136,7 +146,16 @@ cargo run --locked -j 2 -- --mock
 
 </details>
 
-[Сравнение с Telegram Desktop](docs/FEATURE_PARITY.md) · [Проверенные функции](docs/FEATURES.md) · [Документация](docs/INDEX.md)
+### Документация
+
+| Что вас интересует? | С чего начать |
+| --- | --- |
+| Возможности и ограничения | [Сравнение с Telegram Desktop](docs/FEATURE_PARITY.md) · [Проверенные функции](docs/FEATURES.md) |
+| Планы по версиям | [План развития](docs/ROADMAP.md#product-direction) · [Очередь задач](docs/BACKLOG.md) · [Критерии выпуска](docs/MVP.md) |
+| Как устроен клиент | [Архитектура](docs/ARCHITECTURE.md) · [Вызовы TDLib](docs/tdlib-cookbook.md) · [Память](docs/MEMORY.md) · [Кэш](docs/STORAGE.md) |
+| Разработка | [Правила работы](AGENTS.md) · [Технические решения](docs/adr/README.md) · [Журнал проверок](docs/PROGRESS.md) |
+
+В [полном оглавлении](docs/INDEX.md) собрана актуальная документация. В [архиве проекта](docs/history/README.md) — ранние решения, отчёты и старые списки проверок.
 
 ## License · Лицензия
 

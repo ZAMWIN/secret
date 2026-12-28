@@ -75,7 +75,7 @@ rows) is part of the goal, not decoration.
    media renders only from decoded rasters (tiny-skia panics on bad image
    handles), avatars get a software circular mask.
 1. STOR-2 — **done** (recorded in PROGRESS): cap the TDLib files directory
-   (default 1 GiB, TTL 14 days, periodic `optimizeStorage`; see
+   (default 1 GiB target, periodic `optimizeStorage`; see
    [STORAGE.md](STORAGE.md)).
 2. PACK-1 — **done**: release packaging script (`tools/package-release.ps1`,
    exe + DLLs beside it, FIRST_RUN, SHA256SUMS, clean-dir smoke verified:
@@ -184,7 +184,7 @@ night captures in `reference/`:
 ## Profile photo and proxy settings (2026-12-15)
 
 Phase A follow-up to design slices 2.5 and 2.4. Auto coverage uses MockTg
-and typed fixtures. [Manual-pending checks](MANUAL_TESTS.md) cover the
+and typed fixtures. [Manual-pending checks](history/MANUAL_TESTS.md) cover the
 owner screenshots and test-DC behaviour (T18, T23, T24).
 
 1. **Profile photo.** The dock now follows the selected chat's circular

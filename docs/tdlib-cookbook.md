@@ -125,7 +125,7 @@ then applied through the normal edited-message path.
 | Call | Purpose |
 | --- | --- |
 | `download_file` | Media preview, full photo, avatar. Register the pending download in the live bridge *before* requesting, so a fast completion update is not lost; priority 1, synchronous flag off here. The worker `auto_download_media` gate decides *whether* to request; TDLib is never told about the preference. |
-| `optimize_storage` | Two uses: manual `clear_cache` (clear-to-(almost)-zero, `size=1`) and the periodic `storage_plan` run behind `TgClient::optimize_storage` (cap from `storage_limit`, TTL 14 d, immunity 3600 s, empty filters — TDLib defaults spare thumbnails/profile photos/stickers/wallpapers, so `files/` can exceed the cap; see [STORAGE.md](STORAGE.md)). |
+| `optimize_storage` | Manual `clear_cache` requests `size=1`. Periodic `TgClient::optimize_storage` uses `storage_plan` with the selected size, `ttl=14` and `immunity_delay=3600`. See [cache policy](STORAGE.md) for the open TTL unit question and file-type exemptions. |
 
 ### Sticker previews
 

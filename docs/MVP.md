@@ -105,8 +105,8 @@ never mark a release ready. Mutating checks are run by the owner only.
   stay visible and retryable.
 - Bounds recorded in [ARCHITECTURE.md](ARCHITECTURE.md) still hold: 500 history
   rows per chat, 1,000 loaded dialogs. Disk storage follows the persisted
-  `storage_limit` policy in [STORAGE.md](STORAGE.md) (default 1 GiB cap,
-  TTL 14 days, immunity 3600 s, periodic `optimizeStorage`): empty
+  `storage_limit` policy in [STORAGE.md](STORAGE.md) (default 1 GiB target,
+  intended TTL 14 days, immunity 3600 s, periodic `optimizeStorage`): empty
   file-type filters spare thumbnails/profile photos/stickers/wallpapers
   and the immunity window lets `files/` exceed the cap between runs —
   that is policy working as designed, not a gate failure. (The frozen
