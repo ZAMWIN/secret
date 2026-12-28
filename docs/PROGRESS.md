@@ -320,3 +320,6 @@
 - 2026-12-29 00:28 +04:00 - Auto: reproduced a cached photo missing from the feed while full decoding worked, original-size selection and stale status after paging. Added [inline photo selection and retry](tdlib-cookbook.md#files-and-cache), including explicit loads with auto-download off and independent full viewing.
   Workspace tests, strict Clippy, formatting, links, diff checks and Windows debug mock smoke on tiny-skia and wgpu Vulkan passed.
   Manual-pending - scroll and reopen cached and remote photos, switch chats during download, retry after reconnect and compare inline sharpness with the full viewer.
+
+- 2026-12-29 00:40 +04:00 - Auto: reproduced a portrait sticker occupying a square slot without metadata. Standalone stickers now use decoded proportions on the chat background and a separate time/status badge. Kept the shared reply, reaction and context-menu paths and the compact fallback.
+  Manual-pending - compare incoming, sent and reopened WebP and static TGS/WebM thumbnails in both themes. Check transparency, replies and the context menu.

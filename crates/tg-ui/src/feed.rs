@@ -426,7 +426,9 @@ fn footer_items(
 ) -> Row<'static, UiMessage> {
     // Footer date colours split by direction (tdesktop msgInDateFg /
     // msgOutDateFg; owner night screenshot).
-    let date_color = if message.outgoing {
+    let date_color = if standalone_sticker(message) {
+        tokens.text
+    } else if message.outgoing {
         tokens.msg_out_date
     } else {
         tokens.msg_in_date
@@ -907,6 +909,11 @@ fn media_tile(
         .into()
 }
 
+fn standalone_sticker(message: &Message) -> bool {
+    message.media == Some(MediaKind::Sticker)
+        && (message.text.is_empty() || is_media_placeholder(message.media, &message.text))
+}
+
 fn bubble(
     message: &Message,
     tokens: &ThemeTokens,
@@ -926,6 +933,7 @@ fn bubble(
         footer_inline,
         show_views,
     } = options;
+    let standalone = standalone_sticker(message);
     let background = if message.outgoing {
         tokens.out_bubble
     } else {
@@ -1098,7 +1106,11 @@ fn bubble(
                 .style(ThemeTokens::panel(tokens.header_bg))
                 .into()
         };
-        body = body.push(media);
+        body = if standalone && message.outgoing {
+            body.push(container(media).align_right(Fill))
+        } else {
+            body.push(media)
+        };
     }
     // Audio and file tiles already carry the text as their title.
     let caption_in_tile = matches!(message.media, Some(MediaKind::Audio | MediaKind::File));
@@ -1177,23 +1189,33 @@ fn bubble(
     if !inline {
         // tdesktop lays the footer out right-to-left as [edited ][time][check];
         // when it did not fit on the last text line it gets its own row.
-        let footer = row![
-            Space::new().width(Fill),
-            footer_items(message, &clock, tokens, show_views)
-        ]
-        .spacing(4);
+        let items = footer_items(message, &clock, tokens, show_views);
+        let footer: Element<'static, UiMessage> = if standalone {
+            container(items)
+                .padding([2, 7])
+                .style(ThemeTokens::badge(tokens.date_pill_bg))
+                .into()
+        } else {
+            items.into()
+        };
+        let footer = row![Space::new().width(Fill), footer].spacing(4);
         body = body.push(footer);
     }
-    let bubble_box = container(body).padding([8, 11]).style(ThemeTokens::bubble(
-        background,
-        message.outgoing,
-        group_last,
-    ));
+    let bubble_box = container(body).padding([8, 11]);
+    let bubble_box = if standalone {
+        bubble_box
+    } else {
+        bubble_box.style(ThemeTokens::bubble(
+            background,
+            message.outgoing,
+            group_last,
+        ))
+    };
     // Real tinted bubble tail (port 0.4): tdesktop draws the
     // palette-tinted `bubble_tail` asset at the group's last corner;
     // the 4px radius corner underneath keeps the silhouette pointed
     // where the tail wedge overlaps the cut.
-    let content: Element<'static, UiMessage> = if group_last {
+    let content: Element<'static, UiMessage> = if group_last && !standalone {
         let tail_name = if message.outgoing {
             "bubble_tail__msgout"
         } else {
@@ -1286,8 +1308,11 @@ fn sticker_fallback(message: &Message) -> (&str, u32) {
 }
 
 fn preview_size(message: &Message, kind: MediaKind, available_width: u32) -> (u32, u32) {
-    if kind == MediaKind::Sticker && message.media_image.is_none() {
-        return (64, 52);
+    if kind == MediaKind::Sticker {
+        let Some(image) = &message.media_image else {
+            return (64, 52);
+        };
+        return media_size(kind, Some((image.width, image.height)), available_width);
     }
     media_size(kind, message.media_dimensions, available_width)
 }
@@ -1305,8 +1330,13 @@ fn media_size(kind: MediaKind, dimensions: Option<(u32, u32)>, available_width: 
             MediaKind::Sticker => (220, 220),
             _ => (320, 200),
         });
+    let height_limit = if kind == MediaKind::Sticker {
+        220
+    } else {
+        MAX_MEDIA_HEIGHT
+    };
     let scale = (f64::from(max_width) / f64::from(source_width))
-        .min(f64::from(MAX_MEDIA_HEIGHT) / f64::from(source_height));
+        .min(f64::from(height_limit) / f64::from(source_height));
     (
         (f64::from(source_width) * scale).round().max(1.0) as u32,
         (f64::from(source_height) * scale).round().max(1.0) as u32,
@@ -1541,6 +1571,29 @@ mod tests {
                 preview: tg_app::model::StickerPreview::Missing,
             }));
             assert_eq!(sticker_fallback(&row).0, expected);
+        }
+    }
+
+    #[test]
+    fn sticker_without_metadata_uses_the_decoded_aspect_ratio_in_both_directions() {
+        let mut row = sample_message();
+        row.text = "🐱".into();
+        assert!(!standalone_sticker(&row));
+        row.media = Some(MediaKind::Sticker);
+        assert!(!standalone_sticker(&row));
+        row.media_dimensions = None;
+        row.text.clear();
+        assert!(standalone_sticker(&row));
+        for outgoing in [false, true] {
+            row.outgoing = outgoing;
+            for (width, height, expected) in [(1, 2, (110, 220)), (2, 1, (220, 110))] {
+                row.media_image = Some(Arc::new(RasterImage {
+                    width,
+                    height,
+                    rgba: Arc::from([0, 0, 0, 0, 1, 2, 3, 255]),
+                }));
+                assert_eq!(preview_size(&row, MediaKind::Sticker, 400), expected);
+            }
         }
     }
 
