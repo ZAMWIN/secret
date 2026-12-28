@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="204" viewBox="0 0 1120 204" role="img" aria-labelledby="title desc">
+  <title id="title">tg-rs</title>
+  <desc id="desc">Native Telegram client for Windows. A folded blue paper plane flies above a dotted grid.</desc>
+  <defs>
+    <linearGradient id="sky" x2="1" y2="0.2">
+      <stop stop-color="#101c2a"/>
+      <stop offset=".58" stop-color="#132c44"/>
+      <stop offset="1" stop-color="#0c2136"/>
+    </linearGradient>
+    <radialGradient id="glow">
+      <stop stop-color="#178ad7" stop-opacity=".52"/>
+      <stop offset="1" stop-color="#1379bd" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="fold" x1="0" y1="1" x2=".85" y2="0">
+      <stop stop-color="#2285eb"/>
+      <stop offset="1" stop-color="#75e0ff"/>
+    </linearGradient>
+    <pattern id="grid" width="22" height="22" patternUnits="userSpaceOnUse">
+      <circle cx="11" cy="11" r="1.2" fill="#85cfff" opacity=".23"/>
+    </pattern>
+    <clipPath id="frame"><rect width="1120" height="204" rx="22"/></clipPath>
+    <path id="star" d="M0-10 Q1-1 10 0 Q1 1 0 10 Q-1 1-10 0 Q-1-1 0-10" fill="#a2efff"/>
+  </defs>
+  <g clip-path="url(#frame)">
+    <rect width="1120" height="204" fill="url(#sky)"/>
+    <ellipse cx="924" cy="107" rx="324" ry="235" fill="url(#glow)"/>
+    <path fill="url(#grid)" d="M555 0H1120V204H492Z"/>
+    <g font-family="Segoe UI, Helvetica, Arial, sans-serif">
+      <text x="52" y="110" font-weight="700" letter-spacing="-4" font-size="92" fill="#f5fbff">tg<tspan fill="#62d3ff">-rs</tspan></text>
+      <text x="56" y="160" font-size="22" fill="#c3dcee">Native Telegram client for Windows</text>
+    </g>
+    <g fill="none" stroke="#b2eaff" stroke-width="2.5" stroke-linecap="round" stroke-dasharray="5 10">
+      <path opacity=".75" d="M515 224C570 89 739 63 733 128C729 178 662 154 694 102C727 46 802 151 878 119"/>
+    </g>
+    <g stroke-linejoin="round">
+      <path fill="#daf9ff" d="M819 89 1024 26 905 108Z"/>
+      <path fill="#266bbd" d="M905 108 1024 26 893 173Z"/>
+      <path fill="#a0dfff" d="m893 173 38-54 23 17Z"/>
+      <path fill="url(#fold)" d="M918 116 1024 26 974 167Z"/>
+      <path fill="#ffffff" opacity=".6" d="m918 116 106-90-101 91 51 50Z"/>
+    </g>
+    <g xmlns:xlink="http://www.w3.org/1999/xlink">
+      <use xlink:href="#star" x="778" y="52"/>
+      <use xlink:href="#star" transform="translate(1062 126) scale(.7)"/>
+      <use xlink:href="#star" transform="translate(620 79) scale(.55)"/>
+      <use xlink:href="#star" transform="translate(823 158) scale(.58)"/>
+    </g>
+  </g>
+</svg>

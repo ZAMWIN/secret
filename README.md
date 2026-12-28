@@ -1,208 +1,143 @@
-# tg-rs
+![tg-rs — Native Telegram client for Windows](docs/images/tg-rs.svg)
 
-Independent native Telegram client for Windows: Rust/Iced UI and app state,
-protocol in TDLib (C++) via the vendored `tdlib-rs`. Not a fork of Telegram
-Desktop; the interface converges toward its familiar behavior. Keyboard-first.
+<p align="center">
+  <a href="#quick-start"><b>Quick start</b></a> &nbsp;·&nbsp;
+  <a href="#русская-версия"><b>Русская версия</b></a> &nbsp;·&nbsp;
+  <a href="docs/FEATURE_PARITY.md">Feature comparison</a> &nbsp;·&nbsp;
+  <a href="docs/ROADMAP.md#product-direction">Roadmap</a> &nbsp;·&nbsp;
+  <a href="docs/INDEX.md">Docs</a>
+</p>
 
-## Status
+**tg-rs** is an independent, unofficial Telegram client for **Windows x64**. It pairs a native Rust and Iced interface with TDLib. You can explore the client without signing in, using the same interface with built-in sample chats.
 
-- **Public development:** the repository is open for public development as of
-  2026-12-14. Release gates and their evidence live in
-  [MVP.md](docs/MVP.md) and [PROGRESS.md](docs/PROGRESS.md); live results are
-  recorded there and are not claimed in this README.
-- **TDLib is the default backend** (ADR 0009/0010). grammers is a **frozen
-  escape hatch** (`TG_BACKEND=grammers`, no new features) that retires only
-  after the ADR 0010 live-smoke gate passes.
-- **tiny-skia is the default renderer** (ADR 0011); wgpu is opt-in
-  (`ICED_BACKEND=wgpu` or the Settings preference, pinned to DX12 on Windows
-  when unset).
-- **Design port (2026-12-13):** the interface is ported module-by-module
-  from Telegram Desktop (palette/metrics/assets, see
-  [DESIGN.md](docs/DESIGN.md)) — multi-page Settings with proxy and
-  folder management, pinned-message bar, block/unblock, a light
-  day-blue theme (Settings → Theme), and a Windows tray icon with
-  balloon notifications in real mode.
-- "Fully memory-safe" is not claimed: generated `tdlib-rs` code contains
-  unwraps, contained by `td_core::call` (panics become typed errors).
+![Dark theme in the offline demo: a Design Team chat with a poll, a checklist and a link preview](docs/images/design-team.png)
 
-## Documentation
+<p align="center"><sub>Design Team · Dark theme · Built-in demo data</sub></p>
 
-[Documentation index](docs/INDEX.md) · [Compare with Telegram Desktop](docs/FEATURE_PARITY.md) ·
-[Roadmap](docs/ROADMAP.md) · [Architecture](docs/ARCHITECTURE.md)
+## What you can do
 
-## Setup
+| | Available in the development build |
+| :--- | :--- |
+| **Find a conversation** | Organize chats into folders, archive or pin a chat, search across messages and jump to a result. |
+| **Write and reply** | Keep drafts, edit messages, reply, react, forward to multiple chats and retry a failed send. |
+| **Work with a group** | Jump to a pinned message, vote in a poll and check off tasks in a shared checklist. |
+| **Share media** | Send documents and stickers, zoom into photos and open supported downloads in a system app. |
+| **Make it yours** | Switch between dark and light themes, adjust text size, mute chats and manage proxies. |
 
-1. Get `api_id` / `api_hash` from https://my.telegram.org (API development tools).
-2. Copy `.env.example` to `.env` and fill in `TG_API_ID` and `TG_API_HASH`.
-3. Run `cargo run` with Rust 1.88 or later. The GUI login flow (phone → code →
-   2FA) is used when no session exists.
+**Development status:** one account at a time. Stickers use static previews with an emoji or text fallback. Voice notes and videos open externally. In-app playback, calls and multi-account support are still planned. See the [Desktop comparison](docs/FEATURE_PARITY.md) for gaps and the [verification matrix](docs/FEATURES.md) for test coverage.
 
-## Offline smoke
+## Quick start
 
-`cargo run -- --mock` starts the Iced shell against in-process fixtures: no
-network, no session file and no credentials. The real account is never
-contacted by tests.
+Install [Git](https://git-scm.com/downloads/win) and [Rust 1.88 or newer](https://rustup.rs/) with the Windows x64 MSVC toolchain. If prompted by rustup, install the Visual Studio C++ build tools and Windows SDK.
 
-`cargo run -- --mock --smoke` self-exits after the smoke timer (the
-`just smoke` recipe); it is the automated exit-0 smoke check.
+### Try the demo
 
-`cargo run -- --mem-report` runs the **headless** offline workload and prints
-startup, loaded working-set and scroll timings for that workload only. It
-does **not** reflect GUI memory (no renderer, no tdjson in that path). See
-[memory metrics and scenarios](docs/MEMORY.md).
+Run in PowerShell. The first build downloads dependencies and a [checksum-pinned TDLib binary](docs/TDLIB_RS_VENDOR.md). The demo uses local fixtures and never connects to Telegram.
 
-## Proxy (tg-ws-proxy)
+```powershell
+git clone https://github.com/ZAMWIN/secret.git tg-rs
+cd tg-rs
+cargo run --locked -j 2 -- --mock
+```
 
-`tg-ws-proxy` exposes only an MTProto listener on `127.0.0.1:1443` with a `dd`
-secret. tg-rs starts a local SOCKS5-to-MTProto bridge on `127.0.0.1:1081`.
+Open **Design Team** to try the poll and checklist shown above.
 
-1. Start `tg-ws-proxy` and copy its `dd<hex>` secret.
-2. In `.env` set `TG_PROXY_URL=socks5://127.0.0.1:1081`,
-   `TG_MT_PROXY_SECRET=dd<32 hex chars>` and optionally
-   `TG_MT_PROXY_ADDR=127.0.0.1:1443`.
-3. Run `cargo run -- --login` for an existing session-creation flow, or start
-   the GUI normally.
+### Sign in
 
-With the TDLib backend (the default) there are three routes, switchable
-with the **Proxy** button on the login screen (Direct / MTProto / SOCKS
-bridge); switching reconnects in place. Environment precedence when no
-button was pressed: `TG_PROXY_URL` set → SOCKS bridge route (the
-legacy path, local bridge on `127.0.0.1:1081`); else
-`TG_MT_PROXY_SECRET` set → **native MTProto proxy** via TDLib
-`addProxy`/`ProxyTypeMtproto` directly to `TG_MT_PROXY_ADDR`
-(default `127.0.0.1:1443`, e.g. tg-ws-proxy), no bridge; else direct
-connection (for example through a VPN), which calls TDLib `disableProxy`
-so a proxy from a previous session on the shared client does not linger.
-Forcing a route without its env config fails with a named error
-(e.g. “SOCKS route selected but TG_PROXY_URL is not set”) instead of
-silently falling back. Route failures are named in the login error and
-connection states are logged at `td_core::session` under `RUST_LOG=debug`.
+1. Get your own `api_id` and `api_hash` from [Telegram API development tools](https://my.telegram.org/apps).
+2. In the project root, copy `.env.example` to `.env` **only if you do not already have one**. Set `TG_API_ID` and `TG_API_HASH` locally.
+3. Run `cargo run --locked -j 2`. Sign in with a QR code or your phone number, verification code and two-step password if enabled.
 
-Traffic per route:
+> [!WARNING]
+> **Local data is sensitive.** The TDLib database is stored without application-level encryption. Protect your Windows account. Keep `.env`, session files and the TDLib data directory private. Never include them in commits or bug reports.
 
-- Direct: `tdjson -> Telegram DC` (optionally via the user's VPN).
-- Native MTProto: `tdjson addProxy(MTProto, TG_MT_PROXY_ADDR) -> tg-ws-proxy -> WSS -> Telegram DC`.
-- SOCKS bridge (legacy): `tdjson -> SOCKS5:1081 -> obfuscated2 -> 127.0.0.1:1443 -> tg-ws-proxy -> WSS -> Telegram DC`
-  (the frozen grammers path uses the same bridge).
+<details>
+<summary><b>Connection and proxy settings</b></summary>
 
-Live discrimination of the three routes is outstanding (owner smoke). <!-- Manual-pending -->
+Use **Proxy** on the login screen or **Settings → Advanced → Proxy** after sign-in. The settings page supports direct connections, the Windows system proxy and custom MTProto, SOCKS5 or HTTP proxies.
 
-## Build
+In environment mode, an explicit login-screen choice takes precedence. Otherwise the first applicable route wins:
 
-- `cargo build` — no C++ toolchain needed for the pinned Windows build:
-  vendored `tdlib-rs` 1.4.0 downloads tdjson 1.8.61 with a SHA-256 pin
-  into a per-user cache (`%LOCALAPPDATA%\tg-rs\td-cache`). See
-  [vendor/README.md](vendor/README.md), [PORTING.md](PORTING.md) and
-  [current vendor state](docs/TDLIB_RS_VENDOR.md).
-- `cargo test --all` — offline app, layout and protocol-fixture tests.
-  Test counts are not restated here; the current run is recorded in
-  [PROGRESS.md](docs/PROGRESS.md).
-- `just check` — format, strict Clippy and tests.
-- Panel geometry lives in `data_dir/tg-rs/config.toml`; delete it to restore the
-  Telegram Desktop preset.
+| Route | Configuration |
+| --- | --- |
+| SOCKS5 | `TG_PROXY_URL` contains a valid SOCKS5 URL. |
+| Native MTProto | `TG_MT_PROXY_SECRET` is set. `TG_MT_PROXY_ADDR` specifies the listener. |
+| Direct | Neither proxy is configured. TDLib disables any previous proxy. |
 
-## Memory (honest frame, no absolute promises)
+For a local `tg-ws-proxy` listener, set `TG_MT_PROXY_ADDR` to its address and `TG_MT_PROXY_SECRET` to its `dd` secret. Leave `TG_PROXY_URL` unset for native MTProto. To use the local SOCKS5 bridge instead, also set `TG_PROXY_URL` to `socks5://127.0.0.1:1081`. The default MTProto listener is `127.0.0.1:1443`. Keep the actual secret local.
 
-Metric names matter (see [MEMORY.md](docs/MEMORY.md)): headless
-`--mem-report` loaded working-set ≠ Task Manager Working Set ≠ WMI
-`WorkingSetPrivate`. Indicative recorded figures: headless mock
-`--mem-report` ~13–14 MiB loaded; release GUI Working Set depends on the
-renderer (tiny-skia ~110 MB real vs wgpu ~220–280 MB real on the owner's
-machine). The numeric memory budget is **≤200 MB Private Working Set**
-(release GUI, after-scroll scenario; decided 2026-12-12 — see
-[MVP.md](docs/MVP.md) and [MEMORY.md](docs/MEMORY.md) §0); no absolute
-“low memory” promise is made beyond that gate.
+</details>
 
-## Security
+<details>
+<summary><b>Rendering, storage and diagnostics</b></summary>
 
-- `.env` and session files are gitignored; `envsitter-guard` blocks agent access.
-- A pre-commit hook runs `gitleaks protect --staged` and rejects secrets.
-- The TDLib database at rest is **plaintext** (`database_encryption_key = ""`):
-  an accepted decision for this personal client. <!-- OWNER DECISION --> Protection is the
-  Windows user account on `%APPDATA%\tg-rs\tdlib`.
-- Files open in the system player only through an extension allowlist
-  (`links::is_openable_media_path`); executables/scripts are denied outright.
-- User-facing errors redact absolute filesystem paths
-  (`sanitize_error_text`, audit A08 closed in code).
+- **Rendering:** Auto uses tiny-skia. Select wgpu in Settings or set `ICED_BACKEND=wgpu` for the process. On Windows, wgpu defaults to DX12 when no graphics backend is specified.
+- **Startup:** `TG_RS_START_MINIMIZED=1` minimizes the window after login. TDLib is the default backend. The legacy `TG_BACKEND=grammers` fallback is [frozen](docs/adr/0010-tdlib-sole-backend.md).
+- **Storage:** [Cache cleanup](docs/STORAGE.md) has age and file-type exemptions. The configured size is a cleanup target. Panel layout is stored in `config.toml` in the application's data directory.
+- **Memory:** the [release target](docs/MVP.md#3-usability-and-resource-budgets) is ≤200 MB Private Working Set after scrolling in the Windows release GUI with TDLib and tiny-skia. The owner measurement is pending. `cargo run --locked -j 2 -- --mem-report` measures a separate headless workload. See [measurement scenarios](docs/MEMORY.md).
 
-## License
+</details>
 
-GPL-3.0-or-later (owner-confirmed 2026-12-12: keep the declared
-or-later text; tdesktop-derived ported code remains under its own
-GPLv3 + OpenSSL-exception terms as cited in PORTING/NOTICE). See [LICENSE](LICENSE),
-[NOTICE](NOTICE), [PORTING.md](PORTING.md), `assets/icons/NOTICE.md` and
-[vendor/README.md](vendor/README.md).
+<details>
+<summary><b>Build and test</b></summary>
 
----
+```powershell
+cargo build --locked -j 2
+cargo fmt --all -- --check
+cargo clippy --locked -j 2 --all-targets --all-features -- -D warnings
+cargo test --locked --all -j 2
+cargo run --locked -j 2 -- --mock --smoke
+```
 
-# tg-rs — русская версия
+The smoke test opens the demo and exits automatically. Keep real-account checks manual. To report a problem, include the build commit, renderer, steps to reproduce and whether it happens in `--mock`. Remove personal data from screenshots and logs.
 
-Независимый нативный клиент Telegram для Windows: Rust/Iced для интерфейса и состояния приложения, протокол на TDLib (C++) через вендорированный `tdlib-rs`. Это не форк Telegram Desktop; интерфейс сходится к его привычному поведению. Управление с клавиатуры.
+[Architecture](docs/ARCHITECTURE.md) · [Contributor guide](AGENTS.md) · [Technical decisions](docs/adr/README.md) · [Verification journal](docs/PROGRESS.md)
 
-## Статус
+</details>
 
-- **Публичная разработка:** репозиторий открыт для публичной разработки с 2026-12-14. Гейты релиза и их доказательства — в [MVP.md](docs/MVP.md) и [PROGRESS.md](docs/PROGRESS.md); результаты живых проверок записываются там и не утверждаются в этом README.
-- **TDLib — backend по умолчанию** (ADR 0009/0010). grammers — **замороженный запасной путь** (`TG_BACKEND=grammers`, новые функции не добавляются); он упраздняется только после прохождения live-smoke гейта ADR 0010.
-- **tiny-skia — рендерер по умолчанию** (ADR 0011); wgpu включается опционально (`ICED_BACKEND=wgpu` или настройка в Settings; на Windows без явной настройки закреплён DX12).
-- **Порт дизайна (2026-12-13):** интерфейс портируется модуль за модулем из Telegram Desktop (палитра, метрики, ассеты — см. [DESIGN.md](docs/DESIGN.md)): многостраничные Settings с прокси и папками, панель закреплённого сообщения, блокировка/разблокировка, светлая тема day-blue (Settings → Theme) и иконка в системном трее Windows с уведомлениями в реальном режиме.
-- «Полная безопасность памяти» не заявляется: сгенерированный код `tdlib-rs` содержит `unwrap`, изолированные через `td_core::call` (panic превращаются в типизированные ошибки).
+## Русская версия
 
-## Документация
+**tg-rs** — независимый неофициальный клиент Telegram для Windows x64. Интерфейс написан на Rust с помощью Iced, за связь с Telegram отвечает TDLib. Клиент можно попробовать без аккаунта.
 
-[Документация](docs/INDEX.md) · [Сравнение с Telegram Desktop](docs/FEATURE_PARITY.md) ·
-[План развития](docs/ROADMAP.md) · [Архитектура](docs/ARCHITECTURE.md)
+### Запуск демоверсии
 
-## Установка
+Установите [Git](https://git-scm.com/downloads/win) и [Rust 1.88 или новее](https://rustup.rs/) для Windows x64 MSVC. Если установщик предложит поставить инструменты сборки Visual Studio и Windows SDK, выберите их. Затем откройте PowerShell:
 
-1. Получите `api_id` / `api_hash` на https://my.telegram.org (API development tools).
-2. Скопируйте `.env.example` в `.env` и заполните `TG_API_ID` и `TG_API_HASH`.
-3. Запустите `cargo run` с Rust 1.88 или новее. Если сессии нет, откроется GUI-вход (телефон → код → 2FA).
+```powershell
+git clone https://github.com/ZAMWIN/secret.git tg-rs
+cd tg-rs
+cargo run --locked -j 2 -- --mock
+```
 
-## Офлайн-проверка
+При первой сборке загрузятся зависимости и готовая библиотека TDLib. В режиме `--mock` клиент работает на тестовых данных без подключения к Telegram. Откройте **Design Team**, чтобы попробовать опрос и список задач со скриншота.
 
-`cargo run -- --mock` запускает оболочку Iced на встроенных фикстурах: без сети, без файла сессии и без учётных данных. Тесты никогда не обращаются к реальному аккаунту.
+### Вход в Telegram
 
-`cargo run -- --mock --smoke` самостоятельно завершается по таймеру (рецепта `just smoke`); это автоматическая проверка с кодом выхода 0.
+1. Получите `api_id` и `api_hash` в разделе [API development tools](https://my.telegram.org/apps).
+2. Если в корне проекта ещё нет `.env`, создайте его из `.env.example`. Заполните `TG_API_ID` и `TG_API_HASH`.
+3. Запустите `cargo run --locked -j 2`. Войдите по QR-коду или по номеру телефона. При необходимости введите пароль двухэтапной аутентификации.
 
-`cargo run -- --mem-report` измеряет запуск, рабочий набор памяти и прокрутку в офлайн-сценарии без графического интерфейса. Измерения памяти GUI описаны в [MEMORY.md](docs/MEMORY.md).
+> [!WARNING]
+> Приложение хранит базу TDLib без дополнительного шифрования. Защитите свою учётную запись Windows. Не публикуйте `.env`, файлы сессий и каталог данных TDLib.
 
-## Прокси (tg-ws-proxy)
+### Возможности и ограничения
 
-`tg-ws-proxy` поднимает только MTProto-слушатель на `127.0.0.1:1443` с секретом `dd`. tg-rs запускает локальный мост SOCKS5→MTProto на `127.0.0.1:1081`.
+Сейчас можно переписываться, искать сообщения, управлять папками, отправлять документы и стикеры, голосовать в опросах и отмечать задачи. Есть светлая и тёмная темы, настройки прокси и уведомления в трее.
 
-1. Запустите `tg-ws-proxy` и скопируйте его секрет `dd<hex>`.
-2. В `.env` укажите `TG_PROXY_URL=socks5://127.0.0.1:1081`, `TG_MT_PROXY_SECRET=dd<32 hex-символа>` и при необходимости `TG_MT_PROXY_ADDR=127.0.0.1:1443`.
-3. Выполните `cargo run -- --login` для существующего сценария создания сессии или запустите GUI обычным образом.
+Поддерживается один аккаунт. Стикеры отображаются статично, а при отсутствии картинки виден эмодзи или подпись. Голосовые и видео открываются во внешнем приложении. Встроенное воспроизведение, звонки и несколько аккаунтов входят в [план развития](docs/ROADMAP.md#product-direction).
 
-С TDLib (по умолчанию) доступны три маршрута, переключаемые кнопкой **Proxy** на экране входа (Direct / MTProto / SOCKS-мост); переключение переподключает клиент на месте. Приоритет переменных окружения, если кнопка не нажата: задан `TG_PROXY_URL` → SOCKS-мост (устаревший путь, локальный мост на `127.0.0.1:1081`); иначе задан `TG_MT_PROXY_SECRET` → **нативный MTProto-прокси** через TDLib `addProxy`/`ProxyTypeMtproto` напрямую на `TG_MT_PROXY_ADDR` (по умолчанию `127.0.0.1:1443`, например tg-ws-proxy), без моста; иначе прямое соединение (например, через VPN), при котором вызывается `disableProxy`, чтобы прокси из прошлой сессии общего клиента не остался. Принудительный выбор маршрута без соответствующей конфигурации завершается именованной ошибкой (например, «выбран SOCKS-маршрут, но TG_PROXY_URL не задан») вместо тихого отката. Ошибки маршрута видны в ошибке входа, состояния соединения логируются в `td_core::session` при `RUST_LOG=debug`.
+<details>
+<summary><b>Прокси, отрисовка и диагностика</b></summary>
 
-Маршруты трафика:
+- **Прокси:** на экране входа нажмите **Proxy**, после входа откройте **Settings → Advanced → Proxy**. Доступны прямое соединение, системный прокси Windows и собственные серверы MTProto, SOCKS5 и HTTP.
+- **Локальный tg-ws-proxy:** укажите адрес в `TG_MT_PROXY_ADDR` и секрет в `TG_MT_PROXY_SECRET`. Для прямого подключения через MTProto оставьте `TG_PROXY_URL` пустым. Для локального моста SOCKS5 задайте `TG_PROXY_URL=socks5://127.0.0.1:1081`.
+- **Отрисовка:** режим Auto выбирает tiny-skia. В настройках можно включить wgpu. На Windows по умолчанию он использует DX12.
+- **Память:** цель — до 200 МБ Private Working Set после прокрутки в окне release-сборки с TDLib и tiny-skia. Замер ещё предстоит. `--mem-report` запускает отдельный тест без графического интерфейса. [Методика замеров](docs/MEMORY.md).
 
-- Direct: `tdjson -> Telegram DC` (по желанию через VPN пользователя).
-- Нативный MTProto: `tdjson addProxy(MTProto, TG_MT_PROXY_ADDR) -> tg-ws-proxy -> WSS -> Telegram DC`.
-- SOCKS-мост (устаревший): `tdjson -> SOCKS5:1081 -> obfuscated2 -> 127.0.0.1:1443 -> tg-ws-proxy -> WSS -> Telegram DC` (замороженный путь grammers использует тот же мост).
+</details>
 
-Различение трёх маршрутов вживую остаётся за владельцем (smoke).
+[Сравнение с Telegram Desktop](docs/FEATURE_PARITY.md) · [Проверенные функции](docs/FEATURES.md) · [Документация](docs/INDEX.md)
 
-## Сборка
+## License · Лицензия
 
-- `cargo build` — для закреплённой сборки под Windows не нужен C++-инструментарий: вендорированный `tdlib-rs` 1.4.0 скачивает tdjson 1.8.61 с SHA-256-пином в кэш пользователя (`%LOCALAPPDATA%\tg-rs\td-cache`). См. [vendor/README.md](vendor/README.md), [PORTING.md](PORTING.md) и [текущее состояние библиотеки](docs/TDLIB_RS_VENDOR.md).
-- `cargo test --all` — офлайн-тесты приложения, вёрстки и протокольных фикстур. Количество тестов здесь не повторяется; текущий прогон записан в [PROGRESS.md](docs/PROGRESS.md).
-- `just check` — форматирование, строгий Clippy и тесты.
-- Геометрия панелей хранится в `data_dir/tg-rs/config.toml`; удалите файл, чтобы вернуть пресэт Telegram Desktop.
-
-## Память (честная рамка, без абсолютных обещаний)
-
-Важны названия метрик (см. [MEMORY.md](docs/MEMORY.md)): загруженный working set безголового `--mem-report` ≠ Working Set в диспетчере задач ≠ WMI `WorkingSetPrivate`. Ориентировочные записанные значения: безголовый mock `--mem-report` ~13–14 MiB; Working Set release GUI зависит от рендерера (tiny-skia ~110 MB против wgpu ~220–280 MB на машине владельца). Численный бюджет памяти — **≤200 MB Private Working Set** (release GUI, сценарий после прокрутки; решение от 2026-12-12 — см. [MVP.md](docs/MVP.md) и [MEMORY.md](docs/MEMORY.md) §0); абсолютного обещания «малой памяти» сверх этого гейта нет.
-
-## Безопасность
-
-- `.env` и файлы сессии игнорируются git; `envsitter-guard` блокирует доступ агента к ним.
-- Pre-commit-hook запускает `gitleaks protect --staged` и отклоняет секреты.
-- База TDLib на диске хранится **в открытом виде** (`database_encryption_key = ""`): принятое решение для личного клиента. Защита — учётная запись Windows пользователя на `%APPDATA%\tg-rs\tdlib`.
-- Файлы открываются системным плеером только через список разрешённых расширений (`links::is_openable_media_path`); исполняемые файлы и скрипты запрещены полностью.
-- Пользовательские ошибки скрывают абсолютные пути (`sanitize_error_text`, аудит A08 закрыт в коде).
-
-## Лицензия
-
-GPL-3.0-or-later (подтверждено владельцем 2026-12-12: сохранить формулировку or-later; портированный код из tdesktop остаётся под своими условиями GPLv3 + исключение OpenSSL, как указано в PORTING/NOTICE). См. [LICENSE](LICENSE), [NOTICE](NOTICE), [PORTING.md](PORTING.md), `assets/icons/NOTICE.md` и [vendor/README.md](vendor/README.md).
+[GPL-3.0-or-later](LICENSE). Code derived from Telegram Desktop retains its original GPLv3 and OpenSSL exception terms. See [NOTICE](NOTICE), [porting credits](PORTING.md), [icon credits](assets/icons/NOTICE.md), [Desktop icons](assets/icons-td/NOTICE.md) and [vendored libraries](vendor/README.md).

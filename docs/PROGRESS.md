@@ -218,7 +218,7 @@
 
 - 2026-12-15 12:53 +04:00 - Proxy recovery. Fixtures covered Windows manual settings, separate DC preferences, readiness, failure, switching and missing registrations on restart. Formatting, strict Clippy, workspace tests and direct doc-link checks passed. `just` was unavailable. Rustdoc reported the existing private timeout link. Manual-pending — review the live bridge diff, then check IPv6, Windows proxy selection, restart and a network drop on the test DC.
 
-- 2026-12-15 13:05 +04:00 - Owner requested delivery of the profile and proxy changes. Debug `--mock --smoke` exited successfully with wgpu. The [extended Clippy report](../tg-rs-clippy.png) counts diagnostics across all targets, including repeats. The optional [release experiment](ROADMAP.md#release-startup-experiment-2026-12-15) has its own Cargo configuration. Manual-pending — T18, T23 and T24.
+- 2026-12-15 13:05 +04:00 - Owner requested delivery of the profile and proxy changes. Debug `--mock --smoke` exited successfully with wgpu. The [extended Clippy report](images/tg-rs-clippy.png) counts diagnostics across all targets, including repeats. The optional [release experiment](ROADMAP.md#release-startup-experiment-2026-12-15) has its own Cargo configuration. Manual-pending — T18, T23 and T24.
 
 - 2026-12-16 05:36 +04:00 — Owner report (2026-12-15): the manual live checks passed overall; the owner reviewed the results and accepted them. Repository HEAD at the time was `7a2ad80`; the tested build and per-item outcomes were not recorded. Memory sampling is postponed by the owner for now ("skip for now"). Manual-pending — the after-scroll Private Working Set sample (T7 in [MANUAL_TESTS.md](MANUAL_TESTS.md), budget in [MVP.md](MVP.md) §3: release GUI, TDLib, tiny-skia) stays open until the owner resumes memory work.
 
@@ -250,3 +250,6 @@
 
 - 2026-12-28 14:04 +04:00 — Added the [Desktop comparison](FEATURE_PARITY.md) and [product milestones](ROADMAP.md#product-direction). The owner’s side-by-side captures show sticker fallbacks and the self chat displayed as a private profile. The TDLib adapter maps every private chat to `Private`; the UI already handles `Saved`. LP-4 remains on hold and the LP-5 experiment stays separate. Auto: checked Desktop source paths, named client files and functions, TDLib symbols against the pinned schema and upstream reference, Markdown links and section targets. Formatting, strict Clippy and debug workspace tests passed.
   Manual-pending — verify sticker files with auto-download on and off, Saved Messages identity, bot buttons and Telegram links on the owner’s account as each gap is addressed.
+
+- 2026-12-28 14:16 +04:00 — Updated the [project page](../README.md) in English and Russian. Captured the Design Team fixture in the Windows debug client with tiny-skia and `--mock`. Checked the SVG in a browser and updated the Clippy image link after its move. Auto: README links and anchors, formatting, strict Clippy, workspace tests and debug `--mock --smoke` passed.
+  Manual-pending — real-account sign-in and transfer checks remain with the owner.
