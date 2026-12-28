@@ -6,6 +6,7 @@
 
 | Question | Start here |
 | --- | --- |
+| How does tg-rs compare with Telegram Desktop? | [Feature parity and gaps](FEATURE_PARITY.md) |
 | What works and how was it tested? | [Implemented features](FEATURES.md) · [Test runs and owner reports](PROGRESS.md) |
 | What comes next? | [Roadmap](ROADMAP.md) · [Owner priorities](BACKLOG.md) · [Ideas](IDEAS.md) |
 | What blocks a release? | [Release criteria](MVP.md) · [Audit findings](AUDIT.md) · [Resolutions and ignored tests](STATUS.md) |

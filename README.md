@@ -27,7 +27,7 @@ Desktop; the interface converges toward its familiar behavior. Keyboard-first.
 
 ## Documentation
 
-[Documentation index](docs/INDEX.md) · [Features](docs/FEATURES.md) ·
+[Documentation index](docs/INDEX.md) · [Compare with Telegram Desktop](docs/FEATURE_PARITY.md) ·
 [Roadmap](docs/ROADMAP.md) · [Architecture](docs/ARCHITECTURE.md)
 
 ## Setup
@@ -149,7 +149,7 @@ GPLv3 + OpenSSL-exception terms as cited in PORTING/NOTICE). See [LICENSE](LICEN
 
 ## Документация
 
-[Документация](docs/INDEX.md) · [Возможности](docs/FEATURES.md) ·
+[Документация](docs/INDEX.md) · [Сравнение с Telegram Desktop](docs/FEATURE_PARITY.md) ·
 [План развития](docs/ROADMAP.md) · [Архитектура](docs/ARCHITECTURE.md)
 
 ## Установка

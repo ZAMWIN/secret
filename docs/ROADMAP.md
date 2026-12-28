@@ -5,6 +5,29 @@ v0.1 (daily driver), v0.2 (media) and v0.3 and later, with their gates. This
 file records slice history and item sources. Work is ordered by
 [BACKLOG.md](BACKLOG.md), not by this file.
 
+## Product direction
+
+Aim for everyday Telegram Desktop coverage on Windows. Track individual
+workflows and gaps in the [feature comparison](FEATURE_PARITY.md). Keep
+media and other expensive components lazy. Recheck the [memory budget](MVP.md#3-usability-and-resource-budgets)
+with the relevant feature in use.
+
+| Planning milestone | Scope |
+| --- | --- |
+| v0.1 | Daily use: messaging, navigation, recovery and live verification |
+| v0.2 | In-app media: stickers, voice, round video, audio, video and GIFs |
+| v0.3 | Compose and message tools: formatting, quotes, polls, albums and scheduling |
+| v0.4 | Groups, channels, discussions, topics and moderation |
+| v0.5 | Accounts, contacts, privacy, active sessions and security |
+| v0.6 | Bots, Mini Apps, custom emoji, Premium, gifts and stories |
+| v0.7 | Calls, group video and screen sharing |
+| v0.8 | Languages, themes, shortcuts and preferences |
+| v0.9 | Repeat the comparison against a named Desktop revision and review remaining gaps |
+| v1.0 | Reliability, resource use, installer, updates and release verification |
+
+These are planning targets. Release requirements stay in [MVP.md](MVP.md);
+the older phases below record implementation history.
+
 ## Protocol decision (ADR 0009 → 0010/0011)
 
 The owner chose TDLib as the protocol layer (ADR 0009, 2026-12-08), reached

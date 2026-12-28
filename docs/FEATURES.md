@@ -1,9 +1,9 @@
-# Feature matrix — phase A + fix-pass (Iced)
+# Implemented features and verification
 
-
+See the [Telegram Desktop comparison](FEATURE_PARITY.md) for missing workflows.
 **Auto** means the named behavior has offline coverage (`cargo test --all`).
-The owner verifies account behaviour against Telegram and the original client.\r\n<!-- **Manual-pending** --> Visual beauty is never auto-graded; the fix-pass closed
-the concrete defects V1–V12 reported from screenshots.
+Account and visual checks are **Manual-pending** until the owner records the
+result in the [journal](PROGRESS.md).
 
 | Feature | Current behavior | Verification |
 | --- | --- | --- |
@@ -24,7 +24,7 @@ Owner live checks are reported in [PROGRESS.md](PROGRESS.md); the
 former checklist (fix-pass cases 41–57, T1–T24) is archived in
 [history/MANUAL_TESTS.md](history/MANUAL_TESTS.md).
 
-## Landed since the table above (2026-12-10/11) — nothing live is verified
+## Additional workflows
 
 | Feature | Current behavior | Verification |
 | --- | --- | --- |

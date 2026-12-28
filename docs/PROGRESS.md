@@ -247,3 +247,6 @@
 
 - 2026-12-28 13:56 +04:00 — [Documentation index](INDEX.md) reorganized. Moved past reports and plans to the [archive](history/README.md) and upstream comparisons to research. Kept the existing evidence journal and work order. Auto: relative Markdown links, formatting, strict Clippy and debug workspace tests passed.
   Manual-pending — no new live checks; existing account and sticker checks remain open.
+
+- 2026-12-28 14:04 +04:00 — Added the [Desktop comparison](FEATURE_PARITY.md) and [product milestones](ROADMAP.md#product-direction). The owner’s side-by-side captures show sticker fallbacks and the self chat displayed as a private profile. The TDLib adapter maps every private chat to `Private`; the UI already handles `Saved`. LP-4 remains on hold and the LP-5 experiment stays separate. Auto: checked Desktop source paths, named client files and functions, TDLib symbols against the pinned schema and upstream reference, Markdown links and section targets. Formatting, strict Clippy and debug workspace tests passed.
+  Manual-pending — verify sticker files with auto-download on and off, Saved Messages identity, bot buttons and Telegram links on the owner’s account as each gap is addressed.
