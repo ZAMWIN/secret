@@ -8,6 +8,7 @@ pub mod composer;
 mod console;
 pub mod controls;
 pub mod feed;
+mod graphics;
 pub mod icons;
 mod links;
 pub mod mem;

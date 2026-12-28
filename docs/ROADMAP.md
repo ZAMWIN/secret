@@ -31,21 +31,17 @@ the older phases below record implementation history.
 
 ## Graphics API selection
 
-**Planned for Windows and required for Linux.** Let users switch graphics
-APIs in Settings when a driver causes rendering problems. Keep one Iced UI
-and the existing tiny-skia and wgpu renderers. Linux has no release date yet.
+**Implemented in Settings → Performance; required for Linux.** One Iced UI
+supports both renderers. Linux runtime checks are Manual-pending.
 
-1. **Renderer:** keep Auto (tiny-skia), tiny-skia and wgpu. Preserve existing
-   preferences. Show the graphics API setting only when wgpu is selected.
-2. **Graphics API:** offer the options below on supported builds. API Auto
-   keeps the Windows DX12 policy and lets wgpu select on Linux. Save the
-   choice separately and apply it on restart. Respect environment overrides.
-3. **Diagnostics and recovery:** show the active renderer, API and adapter
-   separately from the saved choice. If GPU initialization fails, recover
-   with tiny-skia, explain the fallback and allow a new choice without a
-   restart loop.
+1. **Renderer:** Auto (tiny-skia), tiny-skia or wgpu. Only wgpu shows the API picker.
+2. **Graphics API:** API Auto keeps Windows DX12 and lets wgpu select on Linux.
+   The client saves both choices separately and applies them on restart.
+3. **Diagnostics and recovery:** Performance and About show the active renderer,
+   API and adapter. If wgpu initialization returns an error, Iced tries tiny-skia
+   in the same process. Performance explains the fallback. The saved choice stays editable.
 
-| Platform | Planned wgpu choices |
+| Platform | wgpu choices |
 | --- | --- |
 | Windows | Auto, Vulkan, DirectX 12, OpenGL (`gl`) |
 | Linux | Auto, Vulkan, OpenGL (`gl`) |

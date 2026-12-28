@@ -24,6 +24,7 @@ pub enum SettingsPage {
     Root,
     Chat,
     Notifications,
+    Performance,
     Advanced,
     Proxy,
     Folders,
@@ -130,8 +131,14 @@ pub enum Message {
     ToggleShowViews,
     /// Flip per-sender avatars in group feeds.
     ToggleSenderAvatars,
-    /// Cycle the renderer preference (takes effect on restart).
-    CycleRenderer,
+    /// Save graphics preferences for the next launch.
+    SetRenderer(tg_app::persist::RendererPref),
+    SetGraphicsApi(tg_app::persist::GraphicsApi),
+    /// Actual compositor information from Iced after window creation.
+    GraphicsInfo {
+        backend: String,
+        adapter: String,
+    },
     /// Cycle the `TDLib` files-cache cap preference.
     CycleStorageLimit,
     /// Measured size of the `TDLib` files directory (bytes).
@@ -285,7 +292,7 @@ pub enum Message {
     Resized(iced::Size),
     /// Periodic tick used to expire typing indicators.
     Tick,
-    /// Smoke timer fired (`--mock --smoke`); exit the application.
+    /// Smoke timer fired (`--mock --smoke`); exit once diagnostics are ready.
     SmokeElapsed,
 }
 

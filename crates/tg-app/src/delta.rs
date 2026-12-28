@@ -70,6 +70,8 @@ pub struct Settings {
     pub show_sender_avatars: bool,
     /// Renderer backend preference (applied at startup).
     pub renderer: crate::persist::RendererPref,
+    /// Selected wgpu API, applied with the renderer at startup.
+    pub graphics_api: crate::persist::GraphicsApi,
     /// `TDLib` files-directory cap enforced periodically.
     pub storage_limit: crate::persist::StorageLimit,
     /// Interface theme (dark night vs day-blue), applied at startup.
@@ -88,6 +90,7 @@ impl Default for Settings {
             show_views: true,
             show_sender_avatars: true,
             renderer: crate::persist::RendererPref::default(),
+            graphics_api: crate::persist::GraphicsApi::default(),
             storage_limit: crate::persist::StorageLimit::default(),
             theme: crate::persist::ThemePref::default(),
             show_tray_icon: true,

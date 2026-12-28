@@ -155,8 +155,8 @@ Playback dependencies still need an **OWNER DECISION** in the [decision registry
 
 ## Desktop
 
-The current renderer setting selects Auto, tiny-skia or wgpu. Choosing a
-specific wgpu API in Settings is a [platform requirement for Linux](ROADMAP.md#graphics-api-selection).
+Settings → Performance selects the [renderer and wgpu API](ROADMAP.md#graphics-api-selection).
+The Linux runtime check remains Manual-pending.
 
 | Workflow | Desktop | TDLib / local | tg-rs evidence or remaining work |
 | --- | --- | --- | --- |

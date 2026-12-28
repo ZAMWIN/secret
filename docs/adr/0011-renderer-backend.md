@@ -2,7 +2,7 @@
 
 Status: accepted by owner direction, 2026-12-11 (measurements below).
 
-Related plan (2026-12-28): [selectable wgpu API on Windows and Linux](../ROADMAP.md#graphics-api-selection).
+Addendum (2026-12-28): [selectable wgpu API on Windows and Linux](../ROADMAP.md#graphics-api-selection).
 The defaults below still apply.
 
 ## Context
@@ -34,10 +34,12 @@ exceeds the ≤150 MB rule for keeping wgpu as default.
 - Default renderer is **tiny-skia** (`RendererPref::Auto` resolves to
   it). wgpu remains available via the preference or `ICED_BACKEND=wgpu`.
 - Precedence: explicit `ICED_BACKEND` env > persisted preference >
-  default. When wgpu is selected on Windows and `WGPU_BACKEND` is
-  unset, it is pinned to `dx12` (measured cheaper than Vulkan here).
-- The resolved choice is applied before iced starts (env vars only
-  set when unset) and logged once at startup by name.
+  default. An explicit renderer list bypasses saved graphics preferences.
+  For saved wgpu, `WGPU_BACKEND` takes precedence over the saved API.
+  API Auto uses `dx12` on Windows and wgpu selection on Linux.
+- Iced tries the saved wgpu choice followed by tiny-skia on initialization
+  error. A saved DX12 choice on Linux goes directly to tiny-skia unless an
+  environment override applies. The active compositor is reported after window creation.
 
 ## Consequences
 

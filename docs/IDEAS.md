@@ -56,9 +56,9 @@ it can land. Numbers below are measured, not estimates.
 
 | Experiment | Touch point | Measurement | Status |
 |---|---|---|---|
-| Windows wgpu backend `gl` instead of the pinned `dx12` | `resolve_renderer` in [crates/tg-ui/src/shell.rs](../crates/tg-ui/src/shell.rs) (renderer start-up) | release `--mock`, process start → visible window, warm: tiny-skia 433–449 ms, wgpu `gl` 663–678 ms, wgpu `vulkan` 1141–1221 ms, wgpu `dx12` 1671–1735 ms (one 2241 ms cold-ish). Evidence in [PROGRESS.md](PROGRESS.md) 2026-12-16 08:36 | deferred (owner), own branch |
+| Windows wgpu backend `gl` instead of the pinned `dx12` | `resolve` in [graphics.rs](../crates/tg-ui/src/graphics.rs) (renderer start-up) | release `--mock`, process start → visible window, warm: tiny-skia 433–449 ms, wgpu `gl` 663–678 ms, wgpu `vulkan` 1141–1221 ms, wgpu `dx12` 1671–1735 ms (one 2241 ms cold-ish). Evidence in [PROGRESS.md](PROGRESS.md) 2026-12-16 08:36 | deferred (owner), own branch |
 
-The [planned API picker](ROADMAP.md#graphics-api-selection) lets users select
+The [API picker](ROADMAP.md#graphics-api-selection) lets users select
 OpenGL explicitly. The experiment above concerns changing the Windows default.
 Possible follow-ups: manual GPU selection on hybrid systems, frame-time and
 FPS diagnostics, and an independent hardware video decoding switch.

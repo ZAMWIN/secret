@@ -11,6 +11,7 @@ Iced shell and rendering of app snapshots; converts UI input into `UserAction`.
 - `src/controls.rs`
 - `src/feed.rs`
 - `src/feed/cards.rs` — structured message rows and poll selections.
+- `src/graphics.rs` — renderer and wgpu API selection, startup fallback and active compositor diagnostics.
 - `src/icons.rs`
 - `src/links.rs`
 - `src/mem.rs`

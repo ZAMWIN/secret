@@ -74,8 +74,8 @@ reviews the diff after the tests).
 - **Graphics API selection** (owner direction 2026-12-28) — add the
   [two settings](ROADMAP.md#graphics-api-selection) on Windows and Linux,
   report the active adapter and recover from an unavailable API. Required
-  [before Linux release](MVP.md#linux-graphics). Order relative to multimedia
-  remains open.
+  [before Linux release](MVP.md#linux-graphics). Owner requested this slice
+  ahead of further multimedia work.
 
 ## Audit findings — owner-ordered High group
 

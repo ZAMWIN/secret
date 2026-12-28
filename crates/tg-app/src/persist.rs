@@ -73,6 +73,17 @@ pub enum RendererPref {
     TinySkia,
 }
 
+/// Preferred wgpu API. Keep this choice when using the software renderer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum GraphicsApi {
+    #[default]
+    Auto,
+    Vulkan,
+    Dx12,
+    Gl,
+}
+
 /// Cap for `TDLib`'s managed files directory, enforced periodically by
 /// `optimizeStorage` (docs/STORAGE.md). The 200 MiB figure in older
 /// docs only ever bounded the frozen grammers cache.
@@ -138,6 +149,9 @@ pub struct Preferences {
     /// Older files predate this and load as `Auto`.
     #[serde(default)]
     pub renderer: RendererPref,
+    /// Older files use the platform's wgpu default.
+    #[serde(default)]
+    pub graphics_api: GraphicsApi,
     /// Older files predate this and load as `Gib1`.
     #[serde(default)]
     pub storage_limit: StorageLimit,
@@ -165,6 +179,7 @@ impl Default for Preferences {
             show_views: true,
             show_sender_avatars: true,
             renderer: RendererPref::default(),
+            graphics_api: GraphicsApi::default(),
             storage_limit: StorageLimit::default(),
             proxy: Default::default(),
             test_proxy: Default::default(),
@@ -319,6 +334,33 @@ mod tests {
     }
 
     #[test]
+    fn graphics_api_survives_preference_rewrites() {
+        let dir = temp_dir("graphics");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("preferences.json");
+        std::fs::write(&path, r#"{"renderer":"wgpu","font_percent":120}"#).unwrap();
+        let legacy = load_preferences_from(&dir);
+        assert_eq!(legacy.renderer, RendererPref::Wgpu);
+        assert_eq!(legacy.graphics_api, GraphicsApi::Auto);
+        assert_eq!(legacy.font_percent, 120);
+        for api in ["auto", "vulkan", "dx12", "gl"] {
+            std::fs::write(
+                &path,
+                format!(r#"{{"renderer":"wgpu","graphics_api":"{api}"}}"#),
+            )
+            .unwrap();
+            let preferences = load_preferences_from(&dir);
+            assert_eq!(preferences.renderer, RendererPref::Wgpu);
+            save_preferences_from(&dir, &preferences).unwrap();
+            assert_eq!(load_preferences_from(&dir), preferences);
+            let saved: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            assert_eq!(saved["graphics_api"], api);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn preferences_round_trip_and_sanitize() {
         let dir = temp_dir("prefs");
         let preferences = Preferences {
@@ -362,6 +404,7 @@ mod tests {
         assert!(loaded.show_views);
         assert!(loaded.show_sender_avatars);
         assert_eq!(loaded.renderer, RendererPref::Auto);
+        assert_eq!(loaded.graphics_api, GraphicsApi::Auto);
         assert_eq!(loaded.storage_limit, StorageLimit::Gib1);
         let _ = std::fs::remove_dir_all(dir);
     }

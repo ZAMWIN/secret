@@ -15,12 +15,11 @@ plan — no code changes until the owner says «погнали».
 > corrected port plan). The 2026-12-12 deferral above is historical;
 > live verification is Manual-pending (T14–T19, plus T20).
 
-## Planned graphics settings
+## Graphics settings
 
-In Settings → Performance → Graphics, place **Renderer** above **Graphics API**.
-Show the second control only for wgpu and list [platform options](ROADMAP.md#graphics-api-selection).
-Label changes that require a restart. Show what is running now separately,
-including the reason if the application fell back to software rendering.
+Settings → Performance shows the active renderer and adapter first, followed
+by **Renderer** and, for wgpu, **Graphics API**. The page explains a fallback
+and labels [choices that require a restart](ROADMAP.md#graphics-api-selection).
 
 ## Owner screenshots — the exact target (2026-12-12, test/prod account)
 

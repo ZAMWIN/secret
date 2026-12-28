@@ -31,6 +31,7 @@ use tokio::sync::mpsc;
 
 use crate::composer;
 use crate::feed;
+use crate::graphics;
 use crate::message::{ContextTarget, Message, SettingsPage};
 use crate::message_menu;
 use crate::rail;
@@ -158,8 +159,9 @@ pub struct App {
     backend: Backend,
     /// Test-DC opt-in captured at startup (About display + db sizing).
     use_test_dc: bool,
-    /// Renderer name resolved at startup (About display).
-    renderer_active: String,
+    /// Startup choices and the resulting compositor stay fixed while editing preferences.
+    launch: graphics::Launch,
+    graphics: graphics::Active,
     /// Minimize once after login when `TG_RS_START_MINIMIZED=1` (ADR 0012).
     start_minimized: bool,
     start_minimized_sent: bool,
@@ -169,7 +171,7 @@ pub struct App {
     newer_request: Option<(i64, i64)>,
     /// Whether the in-chat search panel is open.
     pub search_open: bool,
-    /// `--mock --smoke`: exit by itself after the smoke timer fires.
+    /// `--mock --smoke`: exit on a timer tick after Iced reports its compositor.
     smoke: bool,
     /// Message waiting for destination chats, collected until confirmed.
     forwarding: Option<Forwarding>,
@@ -226,8 +228,13 @@ fn git_hash() -> &'static str {
 
 impl Default for App {
     fn default() -> Self {
+        Self::from_preferences(persist::load_preferences(), graphics::Launch::default())
+    }
+}
+
+impl App {
+    fn from_preferences(preferences: Preferences, launch: graphics::Launch) -> Self {
         let config_path = persist::data_dir().join("config.toml");
-        let preferences = persist::load_preferences();
         let mut state = State::new();
         state.settings.font_percent = preferences.font_percent;
         state.settings.send_by_enter = preferences.send_by_enter;
@@ -236,6 +243,7 @@ impl Default for App {
         state.settings.show_views = preferences.show_views;
         state.settings.show_sender_avatars = preferences.show_sender_avatars;
         state.settings.renderer = preferences.renderer;
+        state.settings.graphics_api = preferences.graphics_api;
         state.settings.storage_limit = preferences.storage_limit;
         state.settings.theme = preferences.theme;
         state.settings.show_tray_icon = preferences.show_tray_icon;
@@ -309,12 +317,8 @@ impl Default for App {
             },
             use_test_dc: mode != Mode::Mock
                 && startup::test_dc_from(std::env::var("TG_TD_USE_TEST_DC").ok().as_deref()),
-            renderer_active: resolve_renderer(
-                std::env::var("ICED_BACKEND").ok().as_deref(),
-                preferences.renderer,
-                cfg!(windows),
-            )
-            .active,
+            launch,
+            graphics: graphics::Active::default(),
             start_minimized: start_minimized_from(
                 std::env::var("TG_RS_START_MINIMIZED").ok().as_deref(),
             ),
@@ -1101,6 +1105,21 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
         }
         Message::WindowOpened => {
             tg_app::perf::mark_once("window_opened");
+            iced::system::information().map(|info| Message::GraphicsInfo {
+                backend: info.graphics_backend,
+                adapter: info.graphics_adapter,
+            })
+        }
+        Message::GraphicsInfo { backend, adapter } => {
+            app.graphics = graphics::Active { backend, adapter };
+            eprintln!("renderer active: {}", app.graphics.renderer());
+            if let Some(reason) = app.launch.fallback(&app.graphics.backend) {
+                eprintln!("{reason}");
+                if app.notice.is_empty() {
+                    app.notice = reason.into();
+                    app.notice_since = Some(Instant::now());
+                }
+            }
             Task::none()
         }
         Message::TrayClicked => iced::window::oldest().then(|id| match id {
@@ -1602,14 +1621,20 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             app.dirty_preferences = true;
             write_preferences(app)
         }
-        Message::CycleRenderer => {
-            let next = match app.preferences.renderer {
-                tg_app::persist::RendererPref::Auto => tg_app::persist::RendererPref::Wgpu,
-                tg_app::persist::RendererPref::Wgpu => tg_app::persist::RendererPref::TinySkia,
-                tg_app::persist::RendererPref::TinySkia => tg_app::persist::RendererPref::Auto,
-            };
+        Message::SetRenderer(next) => {
             app.preferences.renderer = next;
             app.state.settings.renderer = next;
+            app.dirty_preferences = true;
+            write_preferences(app)
+        }
+        Message::SetGraphicsApi(api) => {
+            if app.preferences.renderer != persist::RendererPref::Wgpu
+                || !graphics::apis(cfg!(windows)).contains(&api)
+            {
+                return Task::none();
+            }
+            app.preferences.graphics_api = api;
+            app.state.settings.graphics_api = api;
             app.dirty_preferences = true;
             write_preferences(app)
         }
@@ -1699,7 +1724,8 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             write_preferences(app)
         }
         Message::SmokeElapsed => {
-            if app.smoke {
+            // A slow GPU can still be opening the window at the first tick.
+            if app.smoke && !app.graphics.backend.is_empty() {
                 iced::exit()
             } else {
                 Task::none()
@@ -2547,7 +2573,8 @@ fn about_panel<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message> {
         line("Backend", backend.to_owned(), tokens),
         line("Data center", dc.to_owned(), tokens),
         line("Proxy route", route_short(app).to_owned(), tokens,),
-        line("Renderer", app.renderer_active.clone(), tokens),
+        line("Renderer", app.graphics.renderer(), tokens),
+        line("Adapter", app.graphics.adapter.clone(), tokens),
         line("tdlib db size", size(app.about_db_bytes), tokens),
         line("tdlib files size", size(app.about_files_bytes), tokens),
     ]
@@ -2574,6 +2601,9 @@ fn settings_panel<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message
             true,
             settings_notifications_page(app, tokens),
         ),
+        SettingsPage::Performance => {
+            settings_card(tokens, "Performance", true, settings_graphics(app, tokens))
+        }
         SettingsPage::Advanced => settings_card(
             tokens,
             "Advanced",
@@ -2740,6 +2770,14 @@ fn settings_root<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message>
             tokens,
         ))
         .push(nav_row(
+            "settings_battery__light",
+            "settings",
+            "Performance",
+            Some(app.graphics.renderer()),
+            Message::OpenSettingsPage(SettingsPage::Performance),
+            tokens,
+        ))
+        .push(nav_row(
             "settings_advanced__light",
             "settings",
             "Advanced",
@@ -2854,12 +2892,74 @@ fn settings_notifications_page<'a>(app: &'a App, tokens: &ThemeTokens) -> Elemen
     .into()
 }
 
-fn settings_advanced_page<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message> {
-    let renderer_label = match app.preferences.renderer {
-        tg_app::persist::RendererPref::Auto => "Renderer: Auto (restart)",
-        tg_app::persist::RendererPref::Wgpu => "Renderer: wgpu (restart)",
-        tg_app::persist::RendererPref::TinySkia => "Renderer: tiny-skia (restart)",
+fn settings_graphics<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message> {
+    use iced::widget::radio;
+    use persist::{GraphicsApi, RendererPref};
+
+    let prefs = &app.preferences;
+    let mut body = column![
+        section_label("Graphics · Running now", tokens),
+        text(app.graphics.renderer()).size(15).color(tokens.text),
+        text(&app.graphics.adapter).size(13).color(tokens.muted),
+    ]
+    .spacing(9)
+    .width(Fill);
+    if let Some(reason) = app.launch.fallback(&app.graphics.backend) {
+        body = body.push(text(reason).size(13).color(tokens.danger));
+    }
+    if let Some(note) = app.launch.override_note {
+        body = body.push(text(note).size(13).color(tokens.muted));
+    }
+    body = body.push(section_label("Renderer", tokens));
+    for (value, label) in [
+        (RendererPref::Auto, "Auto (tiny-skia)"),
+        (RendererPref::TinySkia, "tiny-skia · Software"),
+        (RendererPref::Wgpu, "wgpu · Hardware acceleration"),
+    ] {
+        body = body.push(
+            radio(label, value, Some(prefs.renderer), Message::SetRenderer)
+                .size(18)
+                .text_size(14)
+                .width(Fill),
+        );
+    }
+    if prefs.renderer == RendererPref::Wgpu {
+        body = body.push(section_label("Graphics API", tokens));
+        for &api in graphics::apis(cfg!(windows)) {
+            let label = match api {
+                GraphicsApi::Auto if cfg!(windows) => "Auto (DirectX 12)",
+                GraphicsApi::Auto => "Auto (system default)",
+                GraphicsApi::Vulkan => "Vulkan",
+                GraphicsApi::Dx12 => "DirectX 12",
+                GraphicsApi::Gl => "OpenGL",
+            };
+            body = body.push(
+                radio(
+                    label,
+                    api,
+                    Some(prefs.graphics_api),
+                    Message::SetGraphicsApi,
+                )
+                .size(18)
+                .text_size(14)
+                .width(Fill),
+            );
+        }
+    }
+    let hint = if app.mode == Mode::Mock {
+        "Demo mode: choices are temporary. In the client, restart to apply changes."
+    } else {
+        "Restart tg-rs to apply changes. Saved wgpu settings allow fallback to tiny-skia."
     };
+    scrollable(
+        body.push(text(hint).size(13).color(tokens.muted))
+            .padding([4, 10]),
+    )
+    .height(iced::Length::Shrink)
+    .into()
+}
+
+fn settings_advanced_page<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message> {
     let storage_label = match app.preferences.storage_limit {
         tg_app::persist::StorageLimit::MiB500 => "Files cache: 500 MiB",
         tg_app::persist::StorageLimit::Gib1 => "Files cache: 1 GiB",
@@ -2897,7 +2997,6 @@ fn settings_advanced_page<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a,
         section_label("Data and storage", tokens),
         setting_button(storage_label, Message::CycleStorageLimit, tokens),
         storage_size,
-        setting_button(renderer_label, Message::CycleRenderer, tokens),
         setting_button(
             "Clear cache",
             Message::Action(UserAction::ClearCache),
@@ -4620,7 +4719,11 @@ async fn run_worker<C: tg_app::client::TgClient>(
 
 /// Window settings honour the configured geometry and 940×600 minimum.
 pub fn window_settings(app: &App) -> iced::window::Settings {
-    let geometry = app.preferences.window.clone().sanitized();
+    window_from_geometry(app.preferences.window.clone())
+}
+
+fn window_from_geometry(geometry: persist::WindowGeometry) -> iced::window::Settings {
+    let geometry = geometry.sanitized();
     iced::window::Settings {
         size: iced::Size::new(geometry.width as f32, geometry.height as f32),
         position: iced::window::Position::Specific(iced::Point::new(
@@ -4637,64 +4740,6 @@ pub fn window_settings(app: &App) -> iced::window::Settings {
 /// Iced theme selector.
 pub fn theme(_app: &App) -> iced::Theme {
     Tokens::theme()
-}
-
-/// Run the Iced application with the configured window and subscriptions.
-/// Resolved renderer env overrides for startup. An explicit
-/// `ICED_BACKEND` in the environment always wins and nothing is
-/// overridden; otherwise the preference decides, with `Auto` resolving
-/// to tiny-skia (measured default, ADR 0011) and wgpu pinned to DX12
-/// on Windows (measured far cheaper than Vulkan on old Intel drivers).
-struct RendererChoice {
-    iced_backend: Option<&'static str>,
-    wgpu_backend: Option<&'static str>,
-    active: String,
-}
-
-fn resolve_renderer(
-    env_iced: Option<&str>,
-    preference: tg_app::persist::RendererPref,
-    is_windows: bool,
-) -> RendererChoice {
-    if let Some(active) = env_iced {
-        return RendererChoice {
-            iced_backend: None,
-            wgpu_backend: None,
-            active: format!("env ({active})"),
-        };
-    }
-    match preference {
-        tg_app::persist::RendererPref::Wgpu => RendererChoice {
-            iced_backend: Some("wgpu"),
-            wgpu_backend: is_windows.then_some("dx12"),
-            active: "wgpu".to_owned(),
-        },
-        tg_app::persist::RendererPref::TinySkia => RendererChoice {
-            iced_backend: Some("tiny-skia"),
-            wgpu_backend: None,
-            active: "tiny-skia".to_owned(),
-        },
-        tg_app::persist::RendererPref::Auto => RendererChoice {
-            iced_backend: Some("tiny-skia"),
-            wgpu_backend: None,
-            active: "tiny-skia (auto)".to_owned(),
-        },
-    }
-}
-
-/// Apply the resolved renderer choices to the process environment
-/// before iced starts (only for variables the user did not set).
-fn apply_renderer_choice(choice: &RendererChoice) {
-    if let Some(backend) = choice.iced_backend {
-        if std::env::var_os("ICED_BACKEND").is_none() {
-            std::env::set_var("ICED_BACKEND", backend);
-        }
-    }
-    if let Some(backend) = choice.wgpu_backend {
-        if std::env::var_os("WGPU_BACKEND").is_none() {
-            std::env::set_var("WGPU_BACKEND", backend);
-        }
-    }
 }
 
 /// Total size of a directory tree in bytes (0 when missing).
@@ -4733,6 +4778,7 @@ fn format_bytes(bytes: u64) -> String {
     }
 }
 
+/// Run the Iced application with the configured window and subscriptions.
 ///
 /// # Errors
 /// Returns a window, renderer or event loop initialization error.
@@ -4756,32 +4802,32 @@ pub fn run() -> iced::Result {
         tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn".into())
     };
     let _ = tracing_subscriber::fmt().with_env_filter(filter).try_init();
-    let renderer_choice = resolve_renderer(
-        std::env::var("ICED_BACKEND").ok().as_deref(),
-        persist::load_preferences().renderer,
-        cfg!(windows),
-    );
-    apply_renderer_choice(&renderer_choice);
-    eprintln!("renderer selected: {}", renderer_choice.active);
+    let preferences = persist::load_preferences();
+    let launch = graphics::Launch::configure(&preferences);
+    let window = window_from_geometry(preferences.window.clone());
     println!("{}", startup::banner(&info));
     let mode = info.mode;
-    iced::application(new, update, view)
-        .subscription(subscription)
-        .theme(theme)
-        .window(window_settings(&new()))
-        .title(move |app: &App| {
-            let unread = app.state.unread_total;
-            let base = if unread == 0 {
-                "tg-rs".to_owned()
-            } else {
-                format!("({unread}) tg-rs")
-            };
-            match mode {
-                Mode::Mock => format!("{base} (Mock)"),
-                Mode::Real => base,
-            }
-        })
-        .run()
+    iced::application(
+        move || App::from_preferences(preferences.clone(), launch),
+        update,
+        view,
+    )
+    .subscription(subscription)
+    .theme(theme)
+    .window(window)
+    .title(move |app: &App| {
+        let unread = app.state.unread_total;
+        let base = if unread == 0 {
+            "tg-rs".to_owned()
+        } else {
+            format!("({unread}) tg-rs")
+        };
+        match mode {
+            Mode::Mock => format!("{base} (Mock)"),
+            Mode::Real => base,
+        }
+    })
+    .run()
 }
 
 #[cfg(test)]
@@ -4871,6 +4917,24 @@ mod tests {
         assert!(!typing_expired(Some(start), start + Duration::from_secs(5)));
         assert!(typing_expired(Some(start), start + Duration::from_secs(6)));
         assert!(!typing_expired(None, start));
+    }
+
+    #[test]
+    fn smoke_waits_for_the_actual_renderer_before_exiting() {
+        let mut app = App {
+            mode: Mode::Mock,
+            smoke: true,
+            ..App::default()
+        };
+        assert_eq!(update(&mut app, Message::SmokeElapsed).units(), 0);
+        let _ = update(
+            &mut app,
+            Message::GraphicsInfo {
+                backend: "Dx12".into(),
+                adapter: "Test adapter".into(),
+            },
+        );
+        assert!(update(&mut app, Message::SmokeElapsed).units() > 0);
     }
 
     #[test]
@@ -5283,6 +5347,70 @@ mod tests {
     }
 
     #[test]
+    fn graphics_fallback_keeps_startup_preferences_editable() {
+        use persist::{GraphicsApi, RendererPref};
+        let prefs = Preferences {
+            renderer: RendererPref::Wgpu,
+            graphics_api: GraphicsApi::Vulkan,
+            ..Preferences::default()
+        };
+        let launch = graphics::resolve(prefs.renderer, prefs.graphics_api, None, false, true);
+        let mut app = App::from_preferences(prefs.clone(), launch);
+        app.mode = Mode::Mock;
+        let _ = update(
+            &mut app,
+            Message::GraphicsInfo {
+                backend: "tiny-skia".into(),
+                adapter: "CPU".into(),
+            },
+        );
+        assert_eq!(app.preferences, prefs);
+        assert_eq!(app.state.settings.graphics_api, GraphicsApi::Vulkan);
+        assert!(app.notice.contains("tiny-skia"));
+        assert!(!app.dirty_preferences);
+        let _ = update(
+            &mut app,
+            Message::OpenSettingsPage(SettingsPage::Performance),
+        );
+        let _ = settings_panel(&app, &ThemeTokens::default());
+        let _ = update(&mut app, Message::SetGraphicsApi(GraphicsApi::Gl));
+        assert_eq!(app.preferences.graphics_api, GraphicsApi::Gl);
+        assert_eq!(app.graphics.renderer(), "tiny-skia");
+    }
+
+    #[test]
+    fn graphics_selections_keep_the_active_adapter_until_restart() {
+        use persist::{GraphicsApi, RendererPref};
+        let mut app = App {
+            mode: Mode::Mock,
+            ..App::default()
+        };
+        let _ = update(
+            &mut app,
+            Message::OpenSettingsPage(SettingsPage::Performance),
+        );
+        let _ = update(
+            &mut app,
+            Message::GraphicsInfo {
+                backend: "Vulkan".into(),
+                adapter: "Test adapter".into(),
+            },
+        );
+        let _ = update(&mut app, Message::SetRenderer(RendererPref::Wgpu));
+        let _ = update(&mut app, Message::SetGraphicsApi(GraphicsApi::Gl));
+        assert_eq!(app.preferences.graphics_api, GraphicsApi::Gl);
+        assert_eq!(app.state.settings.graphics_api, GraphicsApi::Gl);
+        let _ = settings_panel(&app, &ThemeTokens::default());
+        let _ = update(&mut app, Message::SetRenderer(RendererPref::TinySkia));
+        let _ = update(&mut app, Message::SetGraphicsApi(GraphicsApi::Auto));
+        assert_eq!(app.preferences.graphics_api, GraphicsApi::Gl);
+        assert_eq!(app.graphics.renderer(), "wgpu · Vulkan");
+        assert_eq!(app.graphics.adapter, "Test adapter");
+        let _ = update(&mut app, Message::SettingsBack);
+        assert_eq!(app.settings_page, SettingsPage::Root);
+    }
+
+    #[test]
     fn settings_pages_navigate_and_build() {
         let tokens = ThemeTokens::default();
         let mut app = App::default();
@@ -5440,9 +5568,8 @@ mod tests {
         assert_eq!(app.preferences.storage_limit, storage.next());
         assert_eq!(app.state.settings.storage_limit, storage.next());
 
-        let renderer = app.preferences.renderer;
-        let _ = update(&mut app, Message::CycleRenderer);
-        assert_ne!(app.preferences.renderer, renderer);
+        let _ = update(&mut app, Message::SetRenderer(persist::RendererPref::Wgpu));
+        assert_eq!(app.preferences.renderer, persist::RendererPref::Wgpu);
         assert_eq!(app.state.settings.renderer, app.preferences.renderer);
     }
 
@@ -5944,29 +6071,6 @@ mod tests {
         app.menu = Some(target);
         let _ = update(&mut app, Message::Copy("message".into()));
         assert_eq!(app.menu, None);
-    }
-
-    #[test]
-    fn renderer_resolution_env_wins_and_auto_is_tiny_skia() {
-        use tg_app::persist::RendererPref;
-
-        let env = resolve_renderer(Some("wgpu"), RendererPref::TinySkia, true);
-        assert_eq!(env.iced_backend, None, "env set: never override");
-        assert_eq!(env.wgpu_backend, None);
-
-        let auto = resolve_renderer(None, RendererPref::Auto, true);
-        assert_eq!(auto.iced_backend, Some("tiny-skia"));
-        assert_eq!(auto.wgpu_backend, None);
-
-        let wgpu_win = resolve_renderer(None, RendererPref::Wgpu, true);
-        assert_eq!(wgpu_win.iced_backend, Some("wgpu"));
-        assert_eq!(wgpu_win.wgpu_backend, Some("dx12"));
-
-        let wgpu_other = resolve_renderer(None, RendererPref::Wgpu, false);
-        assert_eq!(wgpu_other.wgpu_backend, None);
-
-        let tiny = resolve_renderer(None, RendererPref::TinySkia, true);
-        assert_eq!(tiny.iced_backend, Some("tiny-skia"));
     }
 
     #[test]

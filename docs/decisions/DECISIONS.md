@@ -144,6 +144,11 @@ on Windows and require it for Linux. Driver compatibility varies by machine.
 Keep a software recovery path and one Iced interface. [ADR 0011](../adr/0011-renderer-backend.md)
 still governs defaults. Hardware video decoding is a separate decision.
 
+Use Iced's ordered compositor list for recovery in one process. This covers
+initialization errors; it cannot recover a driver crash. Query the running
+compositor through Iced's `sysinfo` feature after the window opens. Keep
+only backend and adapter in the UI. Enable Iced X11 and Wayland on Linux.
+
 ## Saved Messages identity (2026-12-28)
 
 Resolve the [private peer](../tdlib-cookbook.md#chats-history-folders-tg-appsrctd_realrs)

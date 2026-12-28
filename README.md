@@ -29,7 +29,7 @@
 
 **Development status:** one account at a time. Stickers use static previews with an emoji or text fallback. Voice notes and videos open externally. In-app playback, calls and multi-account support are still planned. See the [Desktop comparison](docs/FEATURE_PARITY.md) for gaps and the [verification matrix](docs/FEATURES.md) for test coverage.
 
-**Graphics roadmap:** [Choosing the wgpu API in Settings](docs/ROADMAP.md#graphics-api-selection) is planned for Windows and required before a Linux release. Windows options will include Vulkan, DirectX 12 and OpenGL; Linux options will include Vulkan and OpenGL.
+**Graphics:** Open **Settings → Performance** to see the active renderer and adapter. Select **wgpu** to choose Auto, Vulkan, DirectX 12 or OpenGL. On Windows, API Auto uses DirectX 12. Restart the client to apply changes. Demo changes are temporary. [Linux verification](docs/MVP.md#linux-graphics) is pending.
 
 ## Quick start
 
@@ -76,7 +76,7 @@ For a local `tg-ws-proxy` listener, set `TG_MT_PROXY_ADDR` to its address and `T
 <details>
 <summary><b>Rendering, storage and diagnostics</b></summary>
 
-- **Rendering:** Auto uses tiny-skia. Select wgpu in Settings or set `ICED_BACKEND=wgpu` for the process. On Windows, wgpu defaults to DX12 when no graphics backend is specified.
+- **Rendering:** Renderer Auto uses tiny-skia. If the saved wgpu choice fails to initialize, the client tries tiny-skia and explains why in Performance. `ICED_BACKEND` bypasses saved graphics settings. Use `wgpu,tiny-skia` to keep software fallback. `WGPU_BACKEND` overrides the [API choice](docs/ROADMAP.md#graphics-api-selection).
 - **Startup:** `TG_RS_START_MINIMIZED=1` minimizes the window after login. TDLib is the default backend. The legacy `TG_BACKEND=grammers` fallback is [frozen](docs/adr/0010-tdlib-sole-backend.md).
 - **Storage:** [Cache cleanup](docs/STORAGE.md) has age and file-type exemptions. The configured size is a cleanup target. Panel layout is stored in `config.toml` in the application's data directory.
 - **Memory:** the [release target](docs/MVP.md#3-usability-and-resource-budgets) is ≤200 MB Private Working Set after scrolling in the Windows release GUI with TDLib and tiny-skia. The owner measurement is pending. `cargo run --locked -j 2 -- --mem-report` measures a separate headless workload. See [measurement scenarios](docs/MEMORY.md).
@@ -140,14 +140,14 @@ cargo run --locked -j 2 -- --mock
 
 Поддерживается один аккаунт. Стикеры отображаются статично, а при отсутствии картинки виден эмодзи или подпись. Голосовые и видео открываются во внешнем приложении. Встроенное воспроизведение, звонки и несколько аккаунтов входят в [план развития](docs/ROADMAP.md#product-direction).
 
-**Планы по графике:** для Windows запланирован [выбор API для wgpu в настройках](docs/ROADMAP.md#graphics-api-selection). Для выпуска под Linux эта функция обязательна. На Windows можно будет выбрать Vulkan, DirectX 12 или OpenGL, на Linux — Vulkan или OpenGL.
+**Графика:** в **Settings → Performance** видны активный рендерер и адаптер. Выберите **wgpu**, чтобы указать API: Auto, Vulkan, DirectX 12 или OpenGL. На Windows режим Auto для API выбирает DirectX 12. Изменения применятся после перезапуска. В демоверсии они не сохраняются. [Проверка на Linux](docs/MVP.md#linux-graphics) ещё предстоит.
 
 <details>
 <summary><b>Прокси, отрисовка и диагностика</b></summary>
 
 - **Прокси:** на экране входа нажмите **Proxy**, после входа откройте **Settings → Advanced → Proxy**. Доступны прямое соединение, системный прокси Windows и собственные серверы MTProto, SOCKS5 и HTTP.
 - **Локальный tg-ws-proxy:** укажите адрес в `TG_MT_PROXY_ADDR` и секрет в `TG_MT_PROXY_SECRET`. Для прямого подключения через MTProto оставьте `TG_PROXY_URL` пустым. Для локального моста SOCKS5 задайте `TG_PROXY_URL=socks5://127.0.0.1:1081`.
-- **Отрисовка:** режим Auto выбирает tiny-skia. В настройках можно включить wgpu. На Windows по умолчанию он использует DX12.
+- **Отрисовка:** режим Auto для рендерера выбирает tiny-skia. Если wgpu с сохранёнными настройками не запустится, клиент попробует tiny-skia и укажет причину в Performance. `ICED_BACKEND` имеет приоритет над сохранёнными настройками графики. Значение `wgpu,tiny-skia` сохраняет возможность перейти на программную отрисовку при ошибке. `WGPU_BACKEND` задаёт [графический API](docs/ROADMAP.md#graphics-api-selection).
 - **Память:** цель — до 200 МБ Private Working Set после прокрутки в окне release-сборки с TDLib и tiny-skia. Замер ещё предстоит. `--mem-report` запускает отдельный тест без графического интерфейса. [Методика замеров](docs/MEMORY.md).
 
 </details>
