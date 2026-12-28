@@ -9,6 +9,8 @@
   <a href="docs/history/README.md">Archive</a>
 </p>
 
+> 🦀🦀🚀ВЕСЬ ВАШ КОД ГОВНО🤬🦀СТАРЫЙ ГОВНОКОД🌋🚀🦞НУЖНО ПЕРЕПИСАТЬ 🦞НА РАСТ🦀❤️😍НА РАСТ ПЕРЕПИШИ🦀🦀НА РАСТ ПЕРЕПИШИ СУКА😡🦀🚀МНЕ НУЖЕН 🦀🦀БЛЕЙЗИНГЛИ ФАСТ🚀🦀БЕЗОПАСНЫЙ РАСТ КОД😍❤️🚀🦀ВСЕ ВАШИ ЯЗЫКИ СТАРОЕ🤬💩ГОВНО🦀 🦀ПЕРЕПИШИТЕ НА РАСТ
+
 **tg-rs** is an independent, unofficial Telegram client for **Windows x64**. It pairs a native Rust and Iced interface with TDLib. You can explore the client without signing in, using the same interface with built-in sample chats.
 
 ![Dark theme in the offline demo: a Design Team chat with a poll, a checklist and a link preview](docs/images/design-team.png)

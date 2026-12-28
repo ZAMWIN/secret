@@ -262,3 +262,6 @@
 
 - 2026-12-28 15:32 +04:00 — Restored the 14-day idle threshold for scheduled cleanup. Auto: `storage_plan_matches_the_limit_enum` failed with 14 seconds and passed with 1,209,600. [Pinned TDLib sources](STORAGE.md) confirm the unit. Manual cleanup, filters and one-hour protection are unchanged. Formatting, strict Clippy and debug workspace tests passed. Rustdoc completed with the existing `REQUEST_TIMEOUT` private-link warning in td-core. `just` unavailable; ran the link checker directly.
   Manual-pending — compare aggregate cache size and count before and after scheduled cleanup on Windows, allowing for exemptions and size pressure.
+
+- 2026-12-28 15:56 +04:00 — Added the owner's Rust quote below the [README](../README.md) navigation. Auto: ordinal comparison confirmed a single verbatim copy. Relative links and navigation anchors passed.
+  Manual-pending — check line wrapping on the GitHub project page.
