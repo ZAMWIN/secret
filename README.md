@@ -27,17 +27,8 @@ Desktop; the interface converges toward its familiar behavior. Keyboard-first.
 
 ## Documentation
 
-Start with the [documentation map](docs/INDEX.md). Key documents:
-
-| Area | Documents |
-| --- | --- |
-| Product and release | [MVP.md](docs/MVP.md), [ROADMAP.md](docs/ROADMAP.md), [BACKLOG.md](docs/BACKLOG.md), [FEATURES.md](docs/FEATURES.md) |
-| Architecture and decisions | [ARCHITECTURE.md](docs/ARCHITECTURE.md), [ADR index](docs/adr/README.md), [decision ledger](docs/decisions/DECISIONS.md) |
-| Evidence and verification | [PROGRESS.md](docs/PROGRESS.md), [STATUS.md](docs/STATUS.md), [MANUAL_TESTS.md](docs/MANUAL_TESTS.md), [AUDIT.md](docs/AUDIT.md), [verification](docs/verification.md) |
-| Design and provenance | [DESIGN.md](docs/DESIGN.md), [PORTING.md](PORTING.md), [porting details](docs/PORTING-details.md), [icon notice](assets/icons/NOTICE.md) |
-| Memory and storage | [MEMORY.md](docs/MEMORY.md), [STORAGE.md](docs/STORAGE.md) |
-| tdlib-rs vendor | [vendor README](vendor/README.md), [current state](docs/TDLIB_RS_VENDOR.md), [cookbook](docs/tdlib-cookbook.md), [library pass](docs/lib/README.md) |
-| Reports | [FINAL_REPORT.md](docs/FINAL_REPORT.md), [HANDOFF.md](docs/HANDOFF.md) |
+[Documentation index](docs/INDEX.md) · [Features](docs/FEATURES.md) ·
+[Roadmap](docs/ROADMAP.md) · [Architecture](docs/ARCHITECTURE.md)
 
 ## Setup
 
@@ -58,8 +49,7 @@ contacted by tests.
 `cargo run -- --mem-report` runs the **headless** offline workload and prints
 startup, loaded working-set and scroll timings for that workload only. It
 does **not** reflect GUI memory (no renderer, no tdjson in that path). See
-[FINAL_REPORT.md](docs/FINAL_REPORT.md) and the metric vocabulary in
-[MEMORY.md](docs/MEMORY.md).
+[memory metrics and scenarios](docs/MEMORY.md).
 
 ## Proxy (tg-ws-proxy)
 
@@ -103,7 +93,7 @@ Live discrimination of the three routes is outstanding (owner smoke). <!-- Manua
   vendored `tdlib-rs` 1.4.0 downloads tdjson 1.8.61 with a SHA-256 pin
   into a per-user cache (`%LOCALAPPDATA%\tg-rs\td-cache`). See
   [vendor/README.md](vendor/README.md), [PORTING.md](PORTING.md) and
-  [TDLIB_RS_REVIEW.md](docs/TDLIB_RS_REVIEW.md).
+  [current vendor state](docs/TDLIB_RS_VENDOR.md).
 - `cargo test --all` — offline app, layout and protocol-fixture tests.
   Test counts are not restated here; the current run is recorded in
   [PROGRESS.md](docs/PROGRESS.md).
@@ -159,17 +149,8 @@ GPLv3 + OpenSSL-exception terms as cited in PORTING/NOTICE). See [LICENSE](LICEN
 
 ## Документация
 
-Начните с [карты документации](docs/INDEX.md). Ключевые документы:
-
-| Область | Документы |
-| --- | --- |
-| Продукт и релиз | [MVP.md](docs/MVP.md), [ROADMAP.md](docs/ROADMAP.md), [BACKLOG.md](docs/BACKLOG.md), [FEATURES.md](docs/FEATURES.md) |
-| Архитектура и решения | [ARCHITECTURE.md](docs/ARCHITECTURE.md), [указатель ADR](docs/adr/README.md), [реестр решений](docs/decisions/DECISIONS.md) |
-| Доказательства и проверка | [PROGRESS.md](docs/PROGRESS.md), [STATUS.md](docs/STATUS.md), [MANUAL_TESTS.md](docs/MANUAL_TESTS.md), [AUDIT.md](docs/AUDIT.md), [проверка](docs/verification.md) |
-| Дизайн и происхождение | [DESIGN.md](docs/DESIGN.md), [PORTING.md](PORTING.md), [детали портинга](docs/PORTING-details.md), [уведомление об иконках](assets/icons/NOTICE.md) |
-| Память и хранилище | [MEMORY.md](docs/MEMORY.md), [STORAGE.md](docs/STORAGE.md) |
-| Вендор tdlib-rs | [README вендора](vendor/README.md), [текущее состояние](docs/TDLIB_RS_VENDOR.md), [cookbook](docs/tdlib-cookbook.md), [пакет библиотеки](docs/lib/README.md) |
-| Отчёты | [FINAL_REPORT.md](docs/FINAL_REPORT.md), [HANDOFF.md](docs/HANDOFF.md) |
+[Документация](docs/INDEX.md) · [Возможности](docs/FEATURES.md) ·
+[План развития](docs/ROADMAP.md) · [Архитектура](docs/ARCHITECTURE.md)
 
 ## Установка
 
@@ -183,7 +164,7 @@ GPLv3 + OpenSSL-exception terms as cited in PORTING/NOTICE). See [LICENSE](LICEN
 
 `cargo run -- --mock --smoke` самостоятельно завершается по таймеру (рецепта `just smoke`); это автоматическая проверка с кодом выхода 0.
 
-`cargo run -- --mem-report` выполняет **безголовую** офлайн-нагрузку и печатает время запуска, загруженный working set и замеры прокрутки только для неё. Это **не** память GUI (нет рендерера и tdjson в этом пути). См. [FINAL_REPORT.md](docs/FINAL_REPORT.md) и словарь метрик в [MEMORY.md](docs/MEMORY.md).
+`cargo run -- --mem-report` измеряет запуск, рабочий набор памяти и прокрутку в офлайн-сценарии без графического интерфейса. Измерения памяти GUI описаны в [MEMORY.md](docs/MEMORY.md).
 
 ## Прокси (tg-ws-proxy)
 
@@ -205,7 +186,7 @@ GPLv3 + OpenSSL-exception terms as cited in PORTING/NOTICE). See [LICENSE](LICEN
 
 ## Сборка
 
-- `cargo build` — для закреплённой сборки под Windows не нужен C++-инструментарий: вендорированный `tdlib-rs` 1.4.0 скачивает tdjson 1.8.61 с SHA-256-пином в кэш пользователя (`%LOCALAPPDATA%\tg-rs\td-cache`). См. [vendor/README.md](vendor/README.md), [PORTING.md](PORTING.md) и [TDLIB_RS_REVIEW.md](docs/TDLIB_RS_REVIEW.md).
+- `cargo build` — для закреплённой сборки под Windows не нужен C++-инструментарий: вендорированный `tdlib-rs` 1.4.0 скачивает tdjson 1.8.61 с SHA-256-пином в кэш пользователя (`%LOCALAPPDATA%\tg-rs\td-cache`). См. [vendor/README.md](vendor/README.md), [PORTING.md](PORTING.md) и [текущее состояние библиотеки](docs/TDLIB_RS_VENDOR.md).
 - `cargo test --all` — офлайн-тесты приложения, вёрстки и протокольных фикстур. Количество тестов здесь не повторяется; текущий прогон записан в [PROGRESS.md](docs/PROGRESS.md).
 - `just check` — форматирование, строгий Clippy и тесты.
 - Геометрия панелей хранится в `data_dir/tg-rs/config.toml`; удалите файл, чтобы вернуть пресэт Telegram Desktop.

@@ -5,10 +5,10 @@ and the addendum below; kept as audit history, not as the current
 description of the vendored crate. The addendum's "Unverified" and
 "OWNER DECISION" lines reflect the state at the time they were
 written. Current single source for the vendor's state:
-[TDLIB_RS_VENDOR.md](TDLIB_RS_VENDOR.md); provenance/design:
-[lib/DESIGN.md](lib/DESIGN.md); patch list:
-[../vendor/README.md](../vendor/README.md); per-slice gate evidence:
-[lib/PROGRESS.md](lib/PROGRESS.md). Do not add new current-state
+[TDLIB_RS_VENDOR.md](../TDLIB_RS_VENDOR.md); provenance/design:
+[lib/DESIGN.md](../lib/DESIGN.md); patch list:
+[vendor/README.md](../../vendor/README.md); per-slice gate evidence:
+[lib/PROGRESS.md](../lib/PROGRESS.md). Do not add new current-state
 claims here — append to those documents instead.
 
 # TDLIB_RS_REVIEW — vendored tdlib-rs 1.4.0 / tdjson 1.8.61
@@ -307,7 +307,7 @@ Owner-requested re-check of the vendored pin and upstream state.
   option via `get_option` and compares it against
   `PINNED_TDLIB_VERSION = "1.8.61"`; mismatch hard-fails unless
   `TG_RS_ALLOW_TD_VERSION_MISMATCH=1` (see
-  [tdlib-cookbook.md](tdlib-cookbook.md)).
+  [tdlib-cookbook.md](../tdlib-cookbook.md)).
 - **Generated unwraps are neutralised in our vendor copy.** The
   vendored `build.rs` post-process replaces every generated
   `serde_json::from_value(...).unwrap()` with a typed decode error

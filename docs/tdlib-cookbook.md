@@ -163,7 +163,7 @@ crates.io `tdlib-rs` latest stable is **1.4.0 — the version vendored
 here** (registry checksum matches `vendor/README.md`). There is no
 newer crate release to update to, and tdlib-rs publishes no newer
 tdjson assets than 1.8.61. A tdjson upgrade means self-building
-newer TDLib (option C in [TDLIB_RS_REVIEW.md](TDLIB_RS_REVIEW.md)) —
+newer TDLib (option C in [TDLIB_RS_REVIEW.md](history/TDLIB_RS_REVIEW.md)) —
 an owner decision, not a routine bump. The vendored copy carries the
 local patches listed in [vendor/README.md](../vendor/README.md)
 (SHA-256-pinned tdjson zip, unwrap-free generated getters, TL fix);

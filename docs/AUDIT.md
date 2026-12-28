@@ -1,6 +1,6 @@
 # TIDY-1 code audit
 
-Scope: the `tg-rs` workspace on `chore/tidy` at `a89475c`, against the root and crate [AGENTS.md](../AGENTS.md) rules. The app and UI are internal desktop code; `layout-core` and `tg-core` are library boundaries. Rust 2021, declared MSRV 1.88; this pass used the installed Windows toolchain. See [CLEANUP_REPORT.md](CLEANUP_REPORT.md) for command results. Findings are follow-up cards.
+Scope: the `tg-rs` workspace on `chore/tidy` at `a89475c`, against the root and crate [AGENTS.md](../AGENTS.md) rules. The app and UI are internal desktop code; `layout-core` and `tg-core` are library boundaries. Rust 2021, declared MSRV 1.88; this pass used the installed Windows toolchain. See [CLEANUP_REPORT.md](history/CLEANUP_REPORT.md) for command results. Findings are follow-up cards.
 
 ## Resolutions (owner-confirmed re-audit, 2026-12-10)
 
@@ -85,7 +85,7 @@ carry the current status.
 
 - No direct test in these crate/module files: `crates/tg-app/src/lib.rs`, `crates/tg-core/src/lib.rs`, `crates/tg-core/src/tg/transport/mod.rs`, `crates/tg-core/src/tg/transport/real.rs`, `crates/tg-core/src/utils/mod.rs`, `crates/tg-core/src/utils/text_parser/markdown.rs`, `crates/tg-ui/src/lib.rs`. The barrel modules have tested descendants; `markdown.rs` is exercised by the parent text-parser tests. Native platform behavior is distinct from pure unit tests.
 - Over 300 lines, including inline tests: `bakeoff/iceman.rs` (356); `crates/layout-core/src/wrap.rs` (306); `crates/tg-app/src/mock.rs` (665), `model.rs` (359), `real.rs` (1162), `state.rs` (763), `worker.rs` (1471); `crates/tg-core/src/tg/auth_session.rs` (308), `client.rs` (1072), `downloader.rs` (395); `crates/tg-ui/src/feed.rs` (747), `shell.rs` (2011), `sidebar.rs` (523).
-- Runtime/test source TODO/FIXME markers: none found under `src/`, `crates/`, `tests/` or `bakeoff/` (literal, case-sensitive search). Rustdoc: see the command result in [CLEANUP_REPORT.md](CLEANUP_REPORT.md).
+- Runtime/test source TODO/FIXME markers: none found under `src/`, `crates/`, `tests/` or `bakeoff/` (literal, case-sensitive search). Rustdoc: see the command result in [CLEANUP_REPORT.md](history/CLEANUP_REPORT.md).
 
 ## Invariants checked and remaining evidence
 

@@ -1,7 +1,7 @@
 # Upstream provenance
 
 Telegram Desktop paths are relative to `reference/tdesktop/Telegram/SourceFiles/`.
-That checkout is read-only. See [detailed port notes](docs/PORTING-details.md) for
+That checkout is read-only. See [detailed port notes](docs/research/PORTING-details.md) for
 behavioral comparisons and tests of the original ports.
 
 ## License note (settled 2026-12-12)

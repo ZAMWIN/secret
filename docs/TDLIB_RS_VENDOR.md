@@ -5,7 +5,7 @@ per-slice evidence journal: [lib/PROGRESS.md](lib/PROGRESS.md)).
 This note is the **single source** for the library's current state;
 `vendor/README.md` remains the patch list of record and
 [lib/DESIGN.md](lib/DESIGN.md) the provenance/design record.
-[docs/TDLIB_RS_REVIEW.md](TDLIB_RS_REVIEW.md) is historical/superseded
+[Archived vendor review](history/TDLIB_RS_REVIEW.md) is historical/superseded
 (TDRS-1 audit; kept for history only). The cookbook, PORTING.md,
 NOTICE and ARCHITECTURE.md cross-link here instead of restating state.
 

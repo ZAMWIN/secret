@@ -132,7 +132,7 @@ never mark a release ready. Mutating checks are run by the owner only.
 ### 4. Handoff
 
 - Record all live results and known limitations in [PROGRESS.md](PROGRESS.md)
-  and [FINAL_REPORT.md](FINAL_REPORT.md).
+  and [FINAL_REPORT.md](history/FINAL_REPORT.md).
 - Provide a release build and clear first-run/proxy setup instructions.
 - Keep secrets, real session data and personal test-account content out of the
   repository and screenshots.

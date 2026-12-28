@@ -6,8 +6,8 @@
 > renderer, no tdjson) — explicitly **not** GUI memory. Release-GUI
 > measurements taken later (2026-12-11) are tabled after “Performance”;
 > the numeric memory budget is ≤200 MB Private Working Set after-scroll
-> (settled 2026-12-12; see [MEMORY.md](MEMORY.md) §0). Ignored tests (3, td-core real-tdjson) are
-> listed in [STATUS.md](STATUS.md) appendix. Current backend truth:
+> (settled 2026-12-12; see [MEMORY.md](../MEMORY.md) §0). Ignored tests (3, td-core real-tdjson) are
+> listed in [STATUS.md](../STATUS.md) appendix. Current backend truth:
 > TDLib default, grammers frozen escape hatch (ADR 0010); tiny-skia
 > default renderer (ADR 0011).
 
@@ -18,9 +18,9 @@ preserving the grammers protocol adapter, `SqliteSession`, the live update
 stream and the SOCKS5→obfuscated2→tg-ws-proxy bridge. The frozen Slint tree is
 kept on branch `slint-version` at tag `slint-final`.
 
-Stage evidence and commit hashes live in [PROGRESS.md](PROGRESS.md);
-trade-offs live in [DECISIONS.md](decisions/DECISIONS.md) and
-`adr/`. Automated coverage is recorded in [FEATURES.md](FEATURES.md);
+Stage evidence and commit hashes live in [PROGRESS.md](../PROGRESS.md);
+trade-offs live in [DECISIONS.md](../decisions/DECISIONS.md) and
+`adr/`. Automated coverage is recorded in [FEATURES.md](../FEATURES.md);
 the owner's live verification is in [MANUAL_TESTS.md](MANUAL_TESTS.md).
 
 ## Architecture delivered

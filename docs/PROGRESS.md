@@ -244,3 +244,6 @@
 
 - 2026-12-26 18:43 +04:00 — Static sticker previews. Auto: regressions reproduced animated-original selection, repeated requests after decode failure and stale feed layout on cache clear. Typed fixtures cover [file selection](tdlib-cookbook.md#sticker-previews); MockTg covers missing previews, WebP alpha, corrupt files, both acknowledgement orders and the auto-download gate. Formatting, strict Clippy, workspace tests, rustdoc, generated-code and doc-link checks passed. `just` unavailable; ran the scripts directly. Debug `--mock --smoke` exited 0 with tiny-skia and wgpu/DX12. Owner requested debug checks only; LP-5 stayed separate.
   Manual-pending — owner checks WebP transparency, TGS/WebM thumbnails, fallback and scrolling with auto-download on/off, then sends a sticker in Saved Messages.
+
+- 2026-12-28 13:56 +04:00 — [Documentation index](INDEX.md) reorganized. Moved past reports and plans to the [archive](history/README.md) and upstream comparisons to research. Kept the existing evidence journal and work order. Auto: relative Markdown links, formatting, strict Clippy and debug workspace tests passed.
+  Manual-pending — no new live checks; existing account and sticker checks remain open.

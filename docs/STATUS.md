@@ -10,7 +10,7 @@ listed in section 4.
 > 2026-12-11 snapshot. Superseded in place where marked: §2 vendor gaps
 > (NOTICE/PORTING entries and tdlib-rs hardening have since landed —
 > see [vendor/README.md](../vendor/README.md) and
-> [TDLIB_RS_REVIEW.md](TDLIB_RS_REVIEW.md) option B-lite), §4 working-tree
+> [TDLIB_RS_REVIEW.md](history/TDLIB_RS_REVIEW.md) option B-lite), §4 working-tree
 > items (tombstones, early-ack buffer, `Chat.has_photo` are committed —
 > FIX-A/FIX-B), §6 gate counts (dated evidence of that pass; current
 > counts live only in PROGRESS/run-logs and are not restated here), §7
@@ -81,7 +81,7 @@ so tg-core findings stay live until that retirement.
   vendored copy was hardened (decode-error post-processing, SHA-256-pinned
   tdjson archive in a per-user cache, runtime version gate in td-core,
   observer hardening) — see [vendor/README.md](../vendor/README.md) items
-  3–7 and [TDLIB_RS_REVIEW.md](TDLIB_RS_REVIEW.md). Still open as
+  3–7 and [TDLIB_RS_REVIEW.md](history/TDLIB_RS_REVIEW.md). Still open as
   **<!-- OWNER DECISION --> decision:** offering the schema fix upstream; a version bump
   still relies on the manual rebase procedure above.
 
