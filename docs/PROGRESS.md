@@ -259,3 +259,6 @@
 
 - 2026-12-28 15:23 +04:00 — Cached sticker previews with auto-download disabled. Auto: `cached_sticker_renders_without_auto_download` timed out before the fix. MockTg now delivers one shared transparent raster to two rows with no client media request. Added coverage for stale paths, eviction, corruption, selection changes and cache clearing. Formatting, strict Clippy, workspace tests, rustdoc, debug build and `--mock --smoke` passed. `just` unavailable; ran the link checker directly.
   Manual-pending — reopen a chat with cached WebP and TGS/WebM thumbnails with auto-download off, scroll, then enable downloads and compare uncached stickers. The owner's original fallback cases remain unconfirmed.
+
+- 2026-12-28 15:32 +04:00 — Restored the 14-day idle threshold for scheduled cleanup. Auto: `storage_plan_matches_the_limit_enum` failed with 14 seconds and passed with 1,209,600. [Pinned TDLib sources](STORAGE.md) confirm the unit. Manual cleanup, filters and one-hour protection are unchanged. Formatting, strict Clippy and debug workspace tests passed. Rustdoc completed with the existing `REQUEST_TIMEOUT` private-link warning in td-core. `just` unavailable; ran the link checker directly.
+  Manual-pending — compare aggregate cache size and count before and after scheduled cleanup on Windows, allowing for exemptions and size pressure.

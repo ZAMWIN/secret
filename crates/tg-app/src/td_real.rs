@@ -1640,7 +1640,7 @@ impl TgClient for TdTg {
         let plan = storage_plan(limit);
         let stats = td_core::call_mutating(tdlib_rs::functions::optimize_storage(
             plan.size_bytes,
-            plan.ttl_days,
+            plan.ttl_seconds,
             plan.count,
             plan.immunity_delay,
             Vec::new(),
@@ -1656,8 +1656,7 @@ impl TgClient for TdTg {
     }
 
     async fn clear_cache(&self) -> Result<usize> {
-        // Optimize to (almost) zero bytes: every cached file is deleted and the
-        // returned statistics count what went away.
+        // Request cleanup of eligible files and return the deletion count.
         let stats = td_core::call_mutating(tdlib_rs::functions::optimize_storage(
             1,
             0,
@@ -2425,11 +2424,11 @@ fn muted_settings(
 }
 
 /// Arguments for one periodic `optimizeStorage` run: the selected size
-/// cap, a 14-day idle TTL, no count limit, and a one-hour immunity
-/// delay so freshly downloaded files survive the current session.
+/// target, a 14-day idle TTL, the default count limit and one hour of
+/// protection for newly downloaded files.
 pub(crate) struct StoragePlan {
     pub size_bytes: i64,
-    pub ttl_days: i32,
+    pub ttl_seconds: i32,
     pub count: i32,
     pub immunity_delay: i32,
 }
@@ -2437,7 +2436,7 @@ pub(crate) struct StoragePlan {
 pub(crate) const fn storage_plan(limit: crate::persist::StorageLimit) -> StoragePlan {
     StoragePlan {
         size_bytes: limit.bytes(),
-        ttl_days: 14,
+        ttl_seconds: 14 * 24 * 60 * 60,
         count: -1,
         immunity_delay: 3600,
     }
@@ -3463,8 +3462,11 @@ mod tests {
 
         let plan = super::storage_plan(StorageLimit::MiB500);
         assert_eq!(plan.size_bytes, 500 * 1024 * 1024);
-        assert_eq!(plan.ttl_days, 14);
-        assert_eq!(plan.count, -1, "size-driven, not count-driven");
+        assert_eq!(
+            plan.ttl_seconds, 1_209_600,
+            "TDLib expects 14 days in seconds"
+        );
+        assert_eq!(plan.count, -1, "use TDLib's default count limit");
         assert_eq!(plan.immunity_delay, 3600);
 
         assert_eq!(
