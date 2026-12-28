@@ -2232,6 +2232,7 @@ mod tests {
             id: 10,
             title: "Ada".into(),
             kind: crate::model::ChatKind::Private,
+            private_user_id: None,
             is_contact: false,
             is_bot: false,
             initials: "A".into(),
@@ -2296,6 +2297,7 @@ mod tests {
             id: 10,
             title: "Ada".into(),
             kind: crate::model::ChatKind::Private,
+            private_user_id: None,
             is_contact: false,
             is_bot: false,
             initials: "A".into(),
@@ -3558,6 +3560,7 @@ mod tests {
             id: 10,
             title: "Ada".into(),
             kind: crate::model::ChatKind::Private,
+            private_user_id: None,
             is_contact: false,
             is_bot: false,
             initials: "A".into(),
@@ -3928,6 +3931,7 @@ mod tests {
             id: 10,
             title: "Ada".into(),
             kind: crate::model::ChatKind::Private,
+            private_user_id: None,
             is_contact: false,
             is_bot: false,
             initials: "A".into(),
@@ -4069,6 +4073,47 @@ mod tests {
         assert!(worker.storage_task.is_some());
         worker.handle(UserAction::Logout).await;
         assert!(worker.storage_task.is_none(), "timer cancelled on logout");
+    }
+
+    #[tokio::test]
+    async fn saved_messages_survive_live_refresh_and_are_searchable_by_both_names() {
+        let mock = MockTg::new();
+        let (_tx, rx) = mpsc::unbounded_channel();
+        let (out, _deltas) = mpsc::unbounded_channel();
+        let mut worker = Worker::new(mock.clone(), mock.subscribe(), rx, out);
+        worker.bootstrap().await;
+        let own = mock
+            .chats()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|row| row.id == 14)
+            .unwrap();
+        assert_eq!(own.kind, ChatKind::Private);
+        worker.live_event(LiveEvent::NewChat(own)).await;
+        worker
+            .live_event(LiveEvent::Presence {
+                chat_id: 14,
+                online: true,
+            })
+            .await;
+        let row = worker.state.chats.iter().find(|row| row.id == 14).unwrap();
+        assert_eq!(row.kind, ChatKind::Saved);
+        assert!(!row.online);
+        for (epoch, query) in [(1, "Saved"), (2, "Избранное")] {
+            worker
+                .handle(UserAction::SetQuery {
+                    query: query.into(),
+                    epoch,
+                })
+                .await;
+            let result = worker.search_task.join_next().await.unwrap().unwrap();
+            worker.finish_search(result);
+            assert_eq!(worker.state.visible_chat_rows().next().unwrap().id, 14);
+            let hits = &worker.state.search;
+            assert_eq!((hits[0].chat_id, hits[0].message_id), (14, None));
+            assert_eq!(hits[0].title, "Saved Messages");
+        }
     }
 
     #[tokio::test]

@@ -33,6 +33,8 @@ pub enum LoginStep {
 /// not fetched yet; initials stand in until the avatar slice.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Me {
+    /// Account identity for matching the ordinary private self-chat.
+    pub user_id: i64,
     pub name: String,
     pub username: String,
     pub phone: String,

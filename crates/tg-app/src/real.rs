@@ -413,6 +413,7 @@ fn map_chat(info: DialogInfo) -> Chat {
         avatar,
         title,
         kind: map_kind(info.kind),
+        private_user_id: None,
         is_contact: info.kind == DialogKind::Contact,
         is_bot: info.kind == DialogKind::Bot,
         preview,

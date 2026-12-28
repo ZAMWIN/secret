@@ -137,6 +137,14 @@ Preview and avatar requests are independent within a batch. Continue after
 a failed start, keep the existing request limits and report at most one
 error per batch. This avoids both missing later images and repeated toasts.
 
+## Saved Messages identity (2026-12-28)
+
+Resolve the [private peer](../tdlib-cookbook.md#chats-history-folders-tg-appsrctd_realrs)
+in `State` when either the account or the dialog arrives. This keeps the
+initial list independent of profile loading and uses the same rule for later
+pages and replacements. The drawer and local search use loaded dialogs only.
+The English interface keeps “Saved Messages”; search also accepts “Избранное”.
+
 ## OWNER DECISION settled 2026-12-16
 
 | Question | Decision | Rationale |

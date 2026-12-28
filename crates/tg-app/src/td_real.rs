@@ -771,6 +771,7 @@ impl TgClient for TdTg {
             .cloned()
             .unwrap_or_default();
         Ok(Some(map_me_fields(
+            user.id,
             &user.first_name,
             &user.last_name,
             &username,
@@ -1772,9 +1773,16 @@ fn outgoing_text(markup: String) -> tdlib_rs::types::FormattedText {
 }
 
 /// Pure `getMe` field mapping for the own-profile snapshot.
-fn map_me_fields(first_name: &str, last_name: &str, username: &str, phone: &str) -> Me {
+fn map_me_fields(
+    user_id: i64,
+    first_name: &str,
+    last_name: &str,
+    username: &str,
+    phone: &str,
+) -> Me {
     let name = format!("{first_name} {last_name}").trim().to_owned();
     Me {
+        user_id,
         initials: initials(&name),
         name,
         username: username.to_owned(),
@@ -1899,6 +1907,7 @@ pub fn map_chat(chat: &TdChat) -> Chat {
         avatar: None,
         title,
         kind: chat_kind(&chat.r#type),
+        private_user_id: private_user_id(&chat.r#type),
         is_contact: false,
         is_bot: false,
         preview: chat
@@ -1931,6 +1940,13 @@ pub fn map_chat(chat: &TdChat) -> Chat {
         server_folders: folders.clone(),
         has_photo: chat.photo.is_some(),
         folders,
+    }
+}
+
+const fn private_user_id(chat_type: &ChatType) -> Option<i64> {
+    match chat_type {
+        ChatType::Private(peer) if peer.user_id > 0 => Some(peer.user_id),
+        _ => None,
     }
 }
 
@@ -2894,12 +2910,13 @@ mod tests {
 
     #[test]
     fn me_fields_map_to_own_profile_snapshot() {
-        let me = map_me_fields("Ada", "Lovelace", "ada", "+1000");
+        let me = map_me_fields(42, "Ada", "Lovelace", "ada", "+1000");
+        assert_eq!(me.user_id, 42);
         assert_eq!(me.name, "Ada Lovelace");
         assert_eq!(me.initials, "AL");
         assert_eq!(me.username, "ada");
         assert_eq!(me.phone, "+1000");
-        let blank = map_me_fields("", "", "", "");
+        let blank = map_me_fields(42, "", "", "", "");
         assert_eq!(blank.name.len(), 0);
         assert_eq!(blank.initials.len(), 0);
     }
@@ -3179,6 +3196,21 @@ mod tests {
         // Only the 1280 variant covers the 720px display threshold.
         assert_eq!(super::preview_file(&content).map(|file| file.id), Some(3));
         assert_eq!(super::full_file(&content).map(|file| file.id), Some(3));
+    }
+
+    #[test]
+    fn only_ordinary_private_chats_can_be_saved_messages() {
+        let private = ChatType::Private(ChatTypePrivate { user_id: 42 });
+        let secret = ChatType::Secret(ChatTypeSecret {
+            user_id: 42,
+            secret_chat_id: 12,
+        });
+        assert_eq!(super::private_user_id(&private), Some(42));
+        assert_eq!(super::private_user_id(&secret), None);
+        assert_eq!(
+            super::private_user_id(&ChatType::Private(ChatTypePrivate::default())),
+            None
+        );
     }
 
     #[test]

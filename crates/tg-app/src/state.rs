@@ -8,8 +8,8 @@ use std::sync::Arc;
 
 use crate::delta::{Delta, LoginStep, Me, Profile, Settings, Status};
 use crate::model::{
-    AvatarTarget, Chat, ChatId, DeleteScope, Folder, Message, MsgId, RasterImage, SearchHit,
-    SendState, StickerPreview, StickerRef,
+    AvatarTarget, Chat, ChatId, ChatKind, DeleteScope, Folder, Message, MsgId, RasterImage,
+    SearchHit, SendState, StickerPreview, StickerRef,
 };
 
 /// Keep sender photos bounded while sharing one decoded image across messages.
@@ -169,7 +169,7 @@ impl State {
                 self.chats = chats;
                 Self::sort(&mut self.chats);
                 self.chats.truncate(crate::worker::DIALOG_CAP);
-                self.rebuild_title_keys();
+                self.index_dialogs();
                 self.refresh_folders();
             }
             Delta::ChatsAppend(chats) => {
@@ -181,11 +181,12 @@ impl State {
                 }
                 Self::sort(&mut self.chats);
                 self.chats.truncate(crate::worker::DIALOG_CAP);
-                self.rebuild_title_keys();
+                self.index_dialogs();
                 self.refresh_folders();
             }
-            Delta::ChatUpsert(chat) => {
-                self.title_keys.insert(chat.id, chat.title.to_lowercase());
+            Delta::ChatUpsert(mut chat) => {
+                self.title_keys
+                    .insert(chat.id, index_dialog(&mut chat, self.me.as_ref()));
                 let id = chat.id;
                 self.place_chat(chat);
                 if self.chats.len() > crate::worker::DIALOG_CAP {
@@ -199,11 +200,17 @@ impl State {
             Delta::ChatRemoved(id) => {
                 self.chats.retain(|chat| chat.id != id);
                 self.title_keys.remove(&id);
+                self.search
+                    .retain(|hit| hit.chat_id != id || hit.message_id.is_some());
                 self.refresh_unread();
             }
             Delta::AvatarReady { target, image } => match target {
                 AvatarTarget::Chat(id) => {
-                    if let Some(chat) = self.chats.iter_mut().find(|chat| chat.id == id) {
+                    if let Some(chat) = self
+                        .chats
+                        .iter_mut()
+                        .find(|chat| chat.id == id && chat.kind != ChatKind::Saved)
+                    {
                         chat.avatar = Some(image);
                     }
                 }
@@ -398,6 +405,7 @@ impl State {
                     && query == self.query
                 {
                     self.search = hits;
+                    self.include_saved_messages();
                 }
             }
             Delta::Query { query, epoch } => {
@@ -426,7 +434,13 @@ impl State {
                 self.settings = settings;
             }
             Delta::Profile(profile) => self.profile = profile,
-            Delta::Me(me) => self.me = Some(me),
+            Delta::Me(me) => {
+                // Bootstrap can publish the first page before getMe completes.
+                self.me = Some(me);
+                self.index_dialogs();
+                self.refresh_folders();
+                self.include_saved_messages();
+            }
             Delta::Proxies(proxies) => self.proxies = proxies,
             Delta::ProxySettings(settings) => self.proxy_settings = settings,
             Delta::ProxyConnected(connected) => self.proxy_connected = connected,
@@ -525,11 +539,50 @@ impl State {
         }
     }
 
-    /// Keep the lowercase title cache in step with the chat list.
-    fn rebuild_title_keys(&mut self) {
+    /// The loaded conversation with the signed-in account, if available.
+    #[must_use]
+    pub fn saved_messages(&self) -> Option<&Chat> {
+        self.chats.iter().find(|chat| chat.kind == ChatKind::Saved)
+    }
+
+    /// TDLib searches message bodies. Also offer the loaded self-chat by name.
+    fn include_saved_messages(&mut self) {
+        let query = self.query_key.trim();
+        if query.is_empty() {
+            return;
+        }
+        let Some(saved) = self.saved_messages() else {
+            return;
+        };
+        let id = saved.id;
+        let matches = self
+            .title_keys
+            .get(&id)
+            .is_some_and(|key| key.contains(query));
+        let title = saved.title.clone();
+        for hit in self.search.iter_mut().filter(|hit| hit.chat_id == id) {
+            hit.title.clone_from(&title);
+        }
+        if matches {
+            self.search
+                .retain(|hit| hit.chat_id != id || hit.message_id.is_some());
+            self.search.insert(
+                0,
+                SearchHit {
+                    chat_id: id,
+                    message_id: None,
+                    title,
+                    snippet: String::new(),
+                },
+            );
+        }
+    }
+
+    fn index_dialogs(&mut self) {
         self.title_keys.clear();
-        for chat in &self.chats {
-            self.title_keys.insert(chat.id, chat.title.to_lowercase());
+        for chat in &mut self.chats {
+            self.title_keys
+                .insert(chat.id, index_dialog(chat, self.me.as_ref()));
         }
     }
 
@@ -634,6 +687,25 @@ impl State {
         let at = self.chats.partition_point(|row| ordered_before(row, &chat));
         self.chats.insert(at, chat);
     }
+}
+
+/// Resolve identity before indexing the display name or applying folder rules.
+fn index_dialog(chat: &mut Chat, me: Option<&Me>) -> String {
+    if chat.kind == ChatKind::Private
+        && me.is_some_and(|me| chat.private_user_id == Some(me.user_id))
+    {
+        chat.kind = ChatKind::Saved;
+    }
+    if chat.kind == ChatKind::Saved {
+        "Saved Messages".clone_into(&mut chat.title);
+        "SM".clone_into(&mut chat.initials);
+        chat.online = false;
+        chat.verified = false;
+        chat.has_photo = false;
+        chat.avatar = None;
+        return "saved messages\nизбранное".into();
+    }
+    chat.title.to_lowercase()
 }
 
 /// Whether `a` sorts before `b` in the dialog list.
@@ -833,6 +905,7 @@ mod tests {
             id,
             title: format!("Chat {id}"),
             kind: ChatKind::Private,
+            private_user_id: None,
             is_contact: false,
             is_bot: false,
             initials: "C".into(),
@@ -1308,6 +1381,93 @@ mod tests {
         assert_eq!(state.messages[&10].len(), 1);
         assert_eq!(state.messages[&10][0].views, 42);
         assert!(!state.messages.contains_key(&77));
+    }
+
+    #[test]
+    fn saved_messages_follow_the_private_peer_across_pages_and_account_changes() {
+        let mut state = State::new();
+        let me = Me {
+            user_id: 42,
+            name: "Alex".into(),
+            username: String::new(),
+            phone: String::new(),
+            initials: "A".into(),
+        };
+        let own = Chat {
+            private_user_id: Some(42),
+            title: me.name.clone(),
+            online: true,
+            verified: true,
+            ..chat(7, 3, false)
+        };
+        let peer = Chat {
+            private_user_id: Some(7),
+            title: me.name.clone(),
+            ..chat(42, 2, false)
+        };
+        state.apply(Delta::Chats(vec![own.clone(), peer]));
+        state.apply(Delta::Query {
+            query: "sAvEd".into(),
+            epoch: 1,
+        });
+        assert!(state.visible_chats().is_empty());
+        state.apply(Delta::Me(me));
+        let rows = state.visible_chats();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, 7);
+        assert_eq!(rows[0].kind, ChatKind::Saved);
+        assert_eq!(rows[0].title, "Saved Messages");
+        assert!(!rows[0].online && !rows[0].verified);
+        assert_eq!(state.chats[1].kind, ChatKind::Private);
+        state.apply(Delta::AvatarReady {
+            target: AvatarTarget::Chat(7),
+            image: Arc::new(RasterImage {
+                width: 1,
+                height: 1,
+                rgba: Arc::from([0; 4]),
+            }),
+        });
+        assert!(state.saved_messages().unwrap().avatar.is_none());
+
+        state.apply(Delta::Chats(Vec::new()));
+        state.apply(Delta::ChatsAppend(vec![own.clone()]));
+        assert_eq!(state.visible_chats(), rows);
+        state.apply(Delta::Chats(vec![own.clone()]));
+        assert_eq!(state.visible_chats(), rows);
+        state.apply(Delta::SignedOut);
+        state.apply(Delta::Chats(vec![own]));
+        assert_eq!(state.chats[0].kind, ChatKind::Private);
+    }
+
+    #[test]
+    fn saved_search_keeps_message_links_and_only_one_chat_shortcut() {
+        let mut state = State::new();
+        state.apply(Delta::Chats(vec![Chat {
+            kind: ChatKind::Saved,
+            ..chat(7, 1, false)
+        }]));
+        state.apply(Delta::Query {
+            query: "Избранное".into(),
+            epoch: 1,
+        });
+        let hit = |message_id| SearchHit {
+            chat_id: 7,
+            message_id,
+            title: "Old name".into(),
+            snippet: String::new(),
+        };
+        state.apply(Delta::Search {
+            query: state.query.clone(),
+            epoch: 1,
+            selection_epoch: state.selection_epoch(),
+            hits: vec![hit(Some(15)), hit(None)],
+        });
+        assert_eq!(state.search.len(), 2);
+        assert_eq!(state.search[0].message_id, None);
+        assert_eq!(state.search[1].message_id, Some(15));
+        assert!(state.search.iter().all(|hit| hit.title == "Saved Messages"));
+        state.apply(Delta::ChatRemoved(7));
+        assert!(state.search.iter().all(|hit| hit.message_id.is_some()));
     }
 
     #[test]

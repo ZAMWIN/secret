@@ -81,7 +81,7 @@ Playback dependencies still need an **OWNER DECISION** in the [decision registry
 | 🔵 Dialog order, badges, archive and chat pins | `dialogs/dialogs_widget.cpp` | `getChats`, `addChatToList`, `toggleChatIsPinned` | `sidebar.rs`, `rail.rs`, `td_live.rs` handle positions and unread totals. |
 | 🔵 Create, edit, delete and reorder folders | `boxes/filters/` | `createChatFolder`, `editChatFolder`, `deleteChatFolder`, `reorderChatFolders` | `shell.rs` folder forms and `td_real.rs` server operations. |
 | ❌ Share and import folder links | `api/api_chat_filters.cpp` | `createChatFolderInviteLink`, `checkChatFolderInviteLink` | No sharing or import flow. |
-| 🟡 Saved Messages identity | `history/view/history_view_top_bar_widget.cpp` | `getMe`, `chatTypePrivate` | Desktop checks `isSelf()`. `shell.rs` and `sidebar.rs` handle `ChatKind::Saved`; `td_real.rs::chat_kind` maps all private peers to `Private`. Self appears as a normal profile in the owner capture. |
+| 🔵 Saved Messages identity | `history/view/history_view_top_bar_widget.cpp` | `getMe`, `chatTypePrivate` | `state.rs` identifies the loaded self-chat by private peer. Sidebar bookmark, header, info panel, drawer and search use that identity. Live verification pending. |
 | ❌ Saved Messages by source and tag | `data/data_saved_sublist.cpp` | `loadSavedMessagesTopics`, `getSavedMessagesTags` | No sublists or tag filtering. |
 | 🔵 History, paging and jump to latest | `history/view/history_view_list_widget.cpp` | `getChatHistory`, `openChat`, `closeChat` | `worker.rs`, `feed.rs` handle both directions, anchoring and chat switches. |
 | 🔵 Read receipts and typing | `history/history_widget.cpp` | `viewMessages`, `sendChatAction` | `worker.rs`, `td_live.rs` handle confirmation, failed reads and typing. |
@@ -174,7 +174,7 @@ Playback dependencies still need an **OWNER DECISION** in the [decision registry
 ## Evidence to collect next
 
 1. **Sticker fallback:** compare the same WebP, TGS and WebM messages with auto-download enabled and disabled. Distinguish missing thumbnails, blocked downloads and decode failures before changing playback. Keep account data out of logs.
-2. **Saved Messages:** compare the signed-in user with a private conversation peer in a fixture. Check the sidebar, header and drawer together, including another private chat as a control.
+2. **Saved Messages:** check the sidebar, header, info panel, search and drawer together on a live account. Compare with an ordinary private chat after a reconnect.
 3. **Bot replies and links:** verify an inline keyboard and a Telegram message preview separately. They need different actions even when both look like buttons.
 
 These checks follow the owner's comparison screenshots. They do not change backlog order. The [release checks](MVP.md#2-owner-live-checks) still require owner evidence; screenshots alone cannot verify delivery, playback or reconnect behaviour.

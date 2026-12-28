@@ -14,7 +14,7 @@ use iced::widget::{
 };
 use iced::{ContentFit, Element, Fill};
 use tg_app::layout_config::LayoutConfig;
-use tg_app::model::{AvatarTarget, Preview};
+use tg_app::model::{AvatarTarget, Chat, ChatKind, Preview};
 use tg_app::state::State;
 use tg_app::UserAction;
 
@@ -139,7 +139,7 @@ pub(crate) fn visible_avatar_requests(
     let end = window.end.saturating_sub(archived).min(chats.len());
     chats[start..end]
         .iter()
-        .filter(|chat| chat.avatar.is_none())
+        .filter(|chat| chat.kind != ChatKind::Saved && chat.avatar.is_none())
         .map(|chat| AvatarTarget::Chat(chat.id))
         .take(32)
         .collect()
@@ -207,7 +207,7 @@ fn row_body_width(sidebar_width: u32) -> u32 {
 }
 
 fn dialog_row(
-    chat: &tg_app::model::Chat,
+    chat: &Chat,
     date: String,
     tokens: &ThemeTokens,
     sidebar_width: u32,
@@ -352,26 +352,7 @@ fn dialog_row(
         .spacing(3)
         .push(head)
         .push(preview);
-    let avatar: Element<'static, Message> = if chat.kind == tg_app::model::ChatKind::Saved {
-        container(icons::td_icon("menu_saved_messages__light", 26))
-            .center(AVATAR_WIDTH)
-            .style(ThemeTokens::avatar(tokens.accent))
-            .into()
-    } else if let Some(avatar) = &chat.avatar {
-        image(crate::avatar::handle(avatar))
-            .width(AVATAR_WIDTH)
-            .height(AVATAR_WIDTH)
-            .content_fit(ContentFit::Cover)
-            .border_radius(AVATAR_WIDTH as f32 / 2.0)
-            .into()
-    } else {
-        container(text(chat.initials.clone()).size(18).color(tokens.text))
-            .center(AVATAR_WIDTH)
-            .style(ThemeTokens::avatar(rgb(chat.color)))
-            .into()
-    };
-    let avatar = with_online_dot(avatar, chat.online, tokens);
-    let content = row![avatar, body]
+    let content = row![dialog_avatar(chat, tokens), body]
         .spacing(CONTENT_GAP)
         .padding([ROW_PADDING_V, ROW_PADDING_H])
         .align_y(iced::alignment::Vertical::Center);
@@ -394,6 +375,29 @@ fn dialog_row(
             chat.id,
         )))
         .into()
+}
+
+fn dialog_avatar(chat: &Chat, tokens: &ThemeTokens) -> Element<'static, Message> {
+    if chat.kind == ChatKind::Saved {
+        return container(icons::td_icon("menu_saved_messages__light", 26))
+            .center(AVATAR_WIDTH)
+            .style(ThemeTokens::avatar(tokens.accent))
+            .into();
+    }
+    let avatar = if let Some(avatar) = &chat.avatar {
+        image(crate::avatar::handle(avatar))
+            .width(AVATAR_WIDTH)
+            .height(AVATAR_WIDTH)
+            .content_fit(ContentFit::Cover)
+            .border_radius(AVATAR_WIDTH as f32 / 2.0)
+            .into()
+    } else {
+        container(text(chat.initials.clone()).size(18).color(tokens.text))
+            .center(AVATAR_WIDTH)
+            .style(ThemeTokens::avatar(rgb(chat.color)))
+            .into()
+    };
+    with_online_dot(avatar, chat.online, tokens)
 }
 
 fn preview_row(
@@ -528,13 +532,13 @@ const fn archived_action() -> Message {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tg_app::model::{Chat, ChatKind};
 
     fn chat(id: i64) -> Chat {
         Chat {
             id,
             title: format!("Chat {id}"),
             kind: ChatKind::Private,
+            private_user_id: None,
             is_contact: false,
             is_bot: false,
             initials: "C".into(),
@@ -567,6 +571,27 @@ mod tests {
         let mut state = State::new();
         state.apply(tg_app::Delta::ActiveFolder(folder));
         assert_eq!(state.active_folder, 1);
+    }
+
+    #[test]
+    fn saved_bookmark_skips_the_online_overlay_and_photo_request() {
+        let tokens = ThemeTokens::default();
+        let mut saved = chat(7);
+        saved.kind = ChatKind::Saved;
+        saved.online = true;
+        let mut peer = chat(8);
+        peer.online = true;
+
+        assert!(icons::td_handle("menu_saved_messages__light").is_some());
+        let layers = |chat| dialog_avatar(chat, &tokens).as_widget().children().len();
+        assert!(layers(&saved) < layers(&peer));
+
+        let mut state = State::new();
+        state.apply(tg_app::Delta::Chats(vec![saved, peer]));
+        assert_eq!(
+            visible_avatar_requests(&state, 0.0, 136.0),
+            [AvatarTarget::Chat(8)]
+        );
     }
 
     #[test]

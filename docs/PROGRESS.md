@@ -271,3 +271,7 @@
 
 - 2026-12-28 16:19 +04:00 — Continued TDLib preview and avatar batches after individual failures. Auto: fixtures exercise the preview limit, a failed avatar lookup, mixed errors and a silent 406. A repeat-start fixture caught the original row being lost when a second start failed. The registry now tracks starts separately from deliveries.
   Manual-pending — scroll through a chat with unavailable media and confirm later previews and avatars still load.
+
+- 2026-12-28 16:39 +04:00 — Restored Saved Messages identity for loaded TDLib dialogs. Auto: a late profile left search empty and a live refresh returned a private row before the fix. Fixtures now cover both delivery orders, secret chats, same-name peers, sign-out, late avatars, search aliases, message links, bookmark, header, info and drawer navigation. MockTg supplies a regular private row before account matching. Formatting, strict Clippy, workspace tests and direct link checks passed (`just` unavailable). Rustdoc completed with the existing td-core `REQUEST_TIMEOUT` private-link warning.
+  Debug build and `--mock --smoke` passed on tiny-skia and wgpu.
+  Manual-pending — check the bookmark, header and info, search in both languages and open from the drawer after reconnecting. Compare with another private chat.

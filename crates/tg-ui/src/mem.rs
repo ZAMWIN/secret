@@ -45,6 +45,7 @@ fn fixture_chat(id: i64) -> Chat {
         id,
         title: format!("Fixture {id}"),
         kind: ChatKind::Private,
+        private_user_id: None,
         is_contact: false,
         is_bot: false,
         initials: "F".into(),

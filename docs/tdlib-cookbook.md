@@ -78,7 +78,7 @@ call.
 | `get_user` / `get_user_full_info` | User row + profile bio for private chats. |
 | `get_chat_folder` | One custom folder's title/rules. |
 | `create_chat_folder` / `edit_chat_folder` / `delete_chat_folder` / `reorder_chat_folders` | Folders manager (Settings → Chat Folders, rail Edit): create/edit return `ChatFolderInfo` then refetch the definition; delete passes empty leave-list (chats stay in All); reorder uses main-list position 0 (non-Premium). Built via pure `folder_spec_to_td`. |
-| `get_me` | Signed-in account snapshot (name/username/phone) at bootstrap → `Delta::Me` for the drawer cover and Settings root (port plan 0.2); frozen grammers path returns `None` via the trait default. |
+| `get_me` | Account identity and profile at bootstrap → `Delta::Me`. Match `user.id` only against a positive `chatTypePrivate.user_id` for Saved Messages. A `chatTypeSecret` also has a user ID and must stay separate. Frozen grammers returns `None` and classifies its own dialogs. |
 | `get_chat_history` | One history page (from-message + limit). |
 | `search_messages` | Global message search. |
 | `search_chat_messages` | In-chat message search. |

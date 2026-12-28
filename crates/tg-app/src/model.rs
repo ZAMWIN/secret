@@ -201,6 +201,8 @@ pub struct Chat {
     pub id: ChatId,
     pub title: String,
     pub kind: ChatKind,
+    /// Peer identity for an ordinary private chat. Secret chats leave this empty.
+    pub private_user_id: Option<i64>,
     pub is_contact: bool,
     pub is_bot: bool,
     pub initials: String,

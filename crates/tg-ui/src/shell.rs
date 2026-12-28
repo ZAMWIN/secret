@@ -20,7 +20,7 @@ use iced::{keyboard, time, Color, ContentFit, Element, Fill, Subscription, Task}
 use tg_app::delta::{Delta, LoginStep, Status};
 use tg_app::layout_config::{LayoutConfig, Side};
 use tg_app::mock::MockTg;
-use tg_app::model::{MediaKind, ProxySpecKind};
+use tg_app::model::{Chat, ChatKind, MediaKind, ProxySpecKind};
 use tg_app::persist::{self, Preferences};
 use tg_app::proxy::ProxyMode;
 use tg_app::real::RealTg;
@@ -726,6 +726,14 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             }
             if let UserAction::OpenProfile(id) = &action {
                 app.profile_open = true;
+                if app
+                    .state
+                    .saved_messages()
+                    .is_some_and(|chat| chat.id == *id)
+                {
+                    app.menu = None;
+                    return Task::none();
+                }
                 if app.state.selected == Some(*id)
                     && app
                         .state
@@ -1205,6 +1213,9 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
         }
         Message::DrawerAction(action) => {
             app.drawer_open = false;
+            if matches!(action, UserAction::SelectChat(_)) {
+                return update(app, Message::Action(action));
+            }
             send(app, action);
             Task::none()
         }
@@ -1611,6 +1622,7 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
         }
         Message::OpenSearchHit { chat, id } => {
             app.search_open = false;
+            app.profile_open = false;
             send(app, UserAction::SelectChat(chat));
             if let Some(id) = id {
                 send(app, UserAction::JumpTo { chat, id });
@@ -3560,6 +3572,12 @@ fn reaction_picker_panel<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, 
         .into()
 }
 
+fn saved_messages_action(state: &State) -> Option<Message> {
+    state
+        .saved_messages()
+        .map(|chat| Message::DrawerAction(UserAction::SelectChat(chat.id)))
+}
+
 /// Main-menu drawer. Only working actions are listed (tdesktop parity):
 /// Saved Messages when the chat is loaded, folder jumps, Settings and
 /// Log out. Unimplemented entries (new group/channel, contacts) are
@@ -3645,17 +3663,16 @@ fn drawer_panel<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message> 
             Message::DrawerAction(UserAction::SelectFolder(1)),
             tokens,
         ));
-    if let Some(saved) = app
-        .state
-        .chats
-        .iter()
-        .find(|chat| chat.kind == tg_app::model::ChatKind::Saved)
-    {
+    if let Some(action) = saved_messages_action(&app.state) {
         panel = panel.push(item(
-            "menu_saved_messages__light",
+            if app.preferences.theme == persist::ThemePref::Light {
+                "menu_saved_messages__muted"
+            } else {
+                "menu_saved_messages__light"
+            },
             "book-bookmark",
             "Saved Messages",
-            Message::DrawerAction(UserAction::SelectChat(saved.id)),
+            action,
             tokens,
         ));
     }
@@ -3832,7 +3849,7 @@ fn confirm_card<'a>(app: &'a App, tokens: &ThemeTokens) -> Option<Element<'a, Me
         }
         Some(ConfirmAction::ClearHistory(chat_id) | ConfirmAction::DeleteChat(chat_id)) => {
             match app.state.chats.iter().find(|chat| chat.id == chat_id) {
-                Some(chat) if chat.kind == tg_app::model::ChatKind::Saved => container(
+                Some(chat) if chat.kind == ChatKind::Saved => container(
                     crate::icons::td_icon("menu_saved_messages__light", 22).map_or_else(
                         || crate::icons::icon("book-bookmark", 22).into(),
                         Element::from,
@@ -3937,8 +3954,31 @@ fn profile_panel<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message>
         .as_ref()
         .filter(|profile| Some(profile.chat_id) == app.state.selected);
     let mut body = column![header_row].spacing(10).padding([8, 16]).width(Fill);
-    match matching {
-        Some(profile) => {
+    let saved = app
+        .state
+        .saved_messages()
+        .filter(|chat| Some(chat.id) == app.state.selected);
+    let message_button = || {
+        container(
+            button(text("Message").size(14).color(tokens.link))
+                .on_press(Message::ProfileMessage)
+                .style(Tokens::flat_button(tokens.window_bg, tokens.link)),
+        )
+        .center_x(Fill)
+    };
+    match (saved, matching) {
+        (Some(chat), _) => {
+            let bookmark = container(crate::icons::td_icon("menu_saved_messages__light", 48))
+                .center(112)
+                .style(Tokens::avatar(tokens.accent));
+            body = body
+                .push(container(bookmark).center_x(Fill))
+                .push(
+                    container(text(chat.title.as_str()).size(16).color(tokens.text)).center_x(Fill),
+                )
+                .push(message_button());
+        }
+        (None, Some(profile)) => {
             let avatar: Element<'_, Message> = match profile_photo(&app.state) {
                 Some(photo) => image(photo)
                     .width(112)
@@ -3976,14 +4016,7 @@ fn profile_panel<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message>
                     )
                     .center_x(Fill),
                 );
-            body = body.push(
-                container(
-                    button(text("Message").size(14).color(tokens.link))
-                        .on_press(Message::ProfileMessage)
-                        .style(Tokens::flat_button(tokens.window_bg, tokens.link)),
-                )
-                .center_x(Fill),
-            );
+            body = body.push(message_button());
             if !profile.username.is_empty() {
                 body = body.push(info_row(
                     "settings_user__muted",
@@ -4055,7 +4088,7 @@ fn profile_panel<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message>
                     .style(Tokens::flat_button(tokens.window_bg, tokens.text)),
                 );
         }
-        None => {
+        (None, None) => {
             body = body.push(text("Loading profile…").size(13).color(tokens.muted));
         }
     }
@@ -4077,10 +4110,8 @@ fn profile_panel<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message>
 
 fn header<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message> {
     let selected = app.state.selected;
-    let title = selected
-        .and_then(|id| app.state.chats.iter().find(|chat| chat.id == id))
-        .map_or_else(|| "tg-rs".to_owned(), |chat| chat.title.clone());
-    let presence = header_presence(app);
+    let row = selected.and_then(|id| app.state.chats.iter().find(|chat| chat.id == id));
+    let (title, presence) = header_labels(&app.state, row);
     // The unread count lives in the window title and taskbar overlay, never in
     // the chat header (tdesktop shows the peer name only).
     // Peer block (tdesktop header): 42 px avatar, semibold name,
@@ -4104,9 +4135,8 @@ fn header<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message> {
     }
     let identity: Element<'a, Message> = match selected {
         Some(id) => {
-            let row = app.state.chats.iter().find(|chat| chat.id == id);
             let avatar: Option<Element<'a, Message>> = row.and_then(|chat| {
-                if chat.kind == tg_app::model::ChatKind::Saved {
+                if chat.kind == ChatKind::Saved {
                     return None;
                 }
                 let pic: Element<'a, Message> = match &chat.avatar {
@@ -4184,21 +4214,20 @@ fn header<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message> {
         .into()
 }
 
-fn header_presence(app: &App) -> String {
-    if app.state.typing.is_some() {
-        "typing".to_owned()
-    } else if let Some(presence) = &app.state.presence {
-        presence.clone()
-    } else if app
-        .state
-        .selected
-        .and_then(|id| app.state.chats.iter().find(|chat| chat.id == id))
-        .is_some_and(|chat| chat.online)
-    {
-        "online".to_owned()
+fn header_labels<'a>(state: &'a State, chat: Option<&'a Chat>) -> (&'a str, &'a str) {
+    let title = chat.map_or("tg-rs", |chat| chat.title.as_str());
+    let presence = if chat.is_some_and(|chat| chat.kind == ChatKind::Saved) {
+        ""
+    } else if state.typing.is_some() {
+        "typing"
+    } else if let Some(presence) = state.presence.as_deref() {
+        presence
+    } else if chat.is_some_and(|chat| chat.online) {
+        "online"
     } else {
-        String::new()
-    }
+        ""
+    };
+    (title, presence)
 }
 
 fn chat_menu(
@@ -4859,7 +4888,81 @@ mod tests {
             notice: "Loaded 451 dialogs".into(),
             ..App::default()
         };
-        assert_eq!(header_presence(&app), "");
+        assert_eq!(header_labels(&app.state, None), ("tg-rs", ""));
+    }
+
+    #[tokio::test]
+    async fn saved_header_omits_status_while_private_chats_keep_it() {
+        use tg_app::client::TgClient;
+        let mock = MockTg::new();
+        let mut state = State::new();
+        state.apply(Delta::Chats(mock.chats().await.unwrap()));
+        state.apply(Delta::Me(mock.me().await.unwrap().unwrap()));
+        for chat in &mut state.chats {
+            chat.online = true;
+        }
+        let saved = state.chats.iter().find(|chat| chat.kind == ChatKind::Saved);
+        let peer = state
+            .chats
+            .iter()
+            .find(|chat| chat.kind == ChatKind::Private);
+
+        assert_eq!(header_labels(&state, saved), ("Saved Messages", ""));
+        assert_eq!(header_labels(&state, peer), ("Ada Lovelace", "online"));
+        state.presence = Some("last seen recently".into());
+        assert_eq!(header_labels(&state, saved), ("Saved Messages", ""));
+        assert_eq!(header_labels(&state, peer).1, "last seen recently");
+        state.typing = Some("Peer".into());
+        assert_eq!(header_labels(&state, saved), ("Saved Messages", ""));
+        assert_eq!(header_labels(&state, peer).1, "typing");
+    }
+
+    #[tokio::test]
+    async fn saved_info_does_not_request_a_peer_profile_or_photo() {
+        use tg_app::client::TgClient;
+        let mock = MockTg::new();
+        let mut app = App::default();
+        app.state
+            .apply(Delta::Me(mock.me().await.unwrap().unwrap()));
+        app.state.apply(Delta::Chats(mock.chats().await.unwrap()));
+        app.state.apply(Delta::Selected(Some(14)));
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        app.actions = Some(Arc::new(tx));
+        let _ = update(&mut app, Message::Action(UserAction::OpenProfile(14)));
+        assert!(app.profile_open);
+        assert!(rx.try_recv().is_err());
+        let _ = profile_panel(&app, &ThemeTokens::default());
+    }
+
+    #[tokio::test]
+    async fn drawer_and_sidebar_search_find_the_loaded_saved_chat() {
+        use tg_app::client::TgClient;
+        let mut app = App::default();
+        assert!(saved_messages_action(&app.state).is_none());
+        let mock = MockTg::new();
+        app.state.apply(Delta::Chats(mock.chats().await.unwrap()));
+        app.state
+            .apply(Delta::Me(mock.me().await.unwrap().unwrap()));
+        let _ = update(&mut app, Message::SearchInput("sAvEd".into()));
+        let id = {
+            let mut matches = app.state.visible_chat_rows();
+            let saved = matches.next().unwrap();
+            assert_eq!(saved.kind, ChatKind::Saved);
+            assert!(matches.next().is_none());
+            saved.id
+        };
+
+        let _ = update(&mut app, Message::SearchInput("no matches".into()));
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        app.actions = Some(Arc::new(tx));
+        let _ = update(&mut app, Message::ToggleDrawer);
+        let _ = drawer_panel(&app, &ThemeTokens::default());
+        let action = saved_messages_action(&app.state).unwrap();
+        app.profile_open = true;
+        let _ = update(&mut app, action);
+        assert!(!app.drawer_open);
+        assert!(!app.profile_open);
+        assert!(matches!(rx.try_recv(), Ok(UserAction::SelectChat(chat)) if chat == id));
     }
 
     #[test]
@@ -5522,35 +5625,6 @@ mod tests {
         assert!(!app.drawer_open);
         let _ = update(&mut app, Message::ToggleDrawer);
         assert!(app.drawer_open);
-        // Panel builds with a loaded Saved Messages chat.
-        app.state.chats = vec![tg_app::model::Chat {
-            id: 42,
-            title: "Saved Messages".into(),
-            kind: tg_app::model::ChatKind::Saved,
-            is_contact: false,
-            is_bot: false,
-            initials: "S".into(),
-            color: 0,
-            avatar: None,
-            has_photo: false,
-            preview: tg_app::model::Preview::Text(String::new()),
-            preview_outgoing: false,
-            preview_read: false,
-            verified: false,
-            date: 0,
-            unread: 0,
-            pinned: false,
-            order: 0,
-            muted: false,
-            archived: false,
-            unread_mark: false,
-            online: false,
-            draft: String::new(),
-            folders: Vec::new(),
-            server_folders: Vec::new(),
-        }];
-        let tokens = ThemeTokens::default();
-        let _ = drawer_panel(&app, &tokens);
         let _ = update(&mut app, Message::DrawerAction(UserAction::SelectFolder(0)));
         assert!(!app.drawer_open);
         // Settings from the drawer also closes it.

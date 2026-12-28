@@ -370,8 +370,8 @@ fn fixture_chats() -> Vec<Chat> {
         ),
         chat(
             14,
-            "Saved Messages",
-            ChatKind::Saved,
+            "Mock Me",
+            ChatKind::Private,
             Preview::Text("Remember this".into()),
             now - 300_000,
             0,
@@ -407,6 +407,7 @@ fn chat(
         id,
         title: title.into(),
         kind,
+        private_user_id: (kind == ChatKind::Private).then_some(id),
         is_contact: false,
         is_bot: false,
         initials: crate::model::initials(title),
@@ -665,6 +666,7 @@ impl TgClient for MockTg {
 
     async fn me(&self) -> anyhow::Result<Option<crate::delta::Me>> {
         Ok(Some(crate::delta::Me {
+            user_id: 14,
             name: "Mock Me".into(),
             username: "mockme".into(),
             phone: "+10000000000".into(),
