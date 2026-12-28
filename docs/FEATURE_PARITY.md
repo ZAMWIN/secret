@@ -155,6 +155,9 @@ Playback dependencies still need an **OWNER DECISION** in the [decision registry
 
 ## Desktop
 
+The current renderer setting selects Auto, tiny-skia or wgpu. Choosing a
+specific wgpu API in Settings is a [platform requirement for Linux](ROADMAP.md#graphics-api-selection).
+
 | Workflow | Desktop | TDLib / local | tg-rs evidence or remaining work |
 | --- | --- | --- | --- |
 | ✅ Escape and edit-last key handling | `history/history_widget.cpp` | Local | `shell.rs::escape_closes_every_panel_and_arrow_up_is_scoped` checks routing. |

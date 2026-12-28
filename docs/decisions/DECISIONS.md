@@ -137,6 +137,13 @@ Preview and avatar requests are independent within a batch. Continue after
 a failed start, keep the existing request limits and report at most one
 error per batch. This avoids both missing later images and repeated toasts.
 
+## Graphics API selection (2026-12-28)
+
+Owner direction: make the [wgpu API selectable](../ROADMAP.md#graphics-api-selection)
+on Windows and require it for Linux. Driver compatibility varies by machine.
+Keep a software recovery path and one Iced interface. [ADR 0011](../adr/0011-renderer-backend.md)
+still governs defaults. Hardware video decoding is a separate decision.
+
 ## Saved Messages identity (2026-12-28)
 
 Resolve the [private peer](../tdlib-cookbook.md#chats-history-folders-tg-appsrctd_realrs)

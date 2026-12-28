@@ -44,7 +44,7 @@ owner; costs are judgement, **Unverified**.
 | Rail position top/left/right/bottom | Full `LayoutConfig.rail_side` support incl. horizontal rails | Top/bottom currently fall back to left/right edges | proposed (agent) |
 | TUI frontend | ratatui + crossterm over the same `tg-app` seam (`Worker`/`State`/`Delta`); media via kitty/sixel where supported | Only after the GUI proves the seam; no protocol duplication (reuse `TgClient`) | proposed (agent), deferred until seam proven |
 | WASM plugin tiers | UI → events → actions tiers; import section as the capability declaration (what the host grants is declared, not inferred) | **Deferred** per owner direction; capability model must be designed before any loader | deferred (owner direction) |
-| Linux / Flatpak (stretch) | Package a vendored `libtdjson.so` with the same SHA-256 pin discipline as Windows | Phase C; not promised for v0.1 (see MANUAL_TESTS device matrix) | proposed (agent), stretch |
+| Flatpak packaging for Linux | Package a vendored `libtdjson.so` with the same SHA-256 pin discipline as Windows | Packaging format remains open. Any Linux release requires [graphics API selection](MVP.md#linux-graphics). | proposed (agent), stretch |
 | CodeGraph trial (agent tooling) | Pre-indexed code graph MCP server for OpenCode (`github.com/colbymchenry/codegraph`, MIT, Rust kernel, local SQLite, auto-sync): callers/callees + blast radius in 1–3 calls instead of grep/read crawls. Trial discipline: install via npm (not `irm\|iex`), wire MCP with `--no-telemetry`, `codegraph init` with `vendor/` excluded, `.codegraph/` gitignored; measure on one architecture question vs grep; drop it (`codegraph uninstall`) if context footprint outweighs the win. Owner decision before any install (global binary + OpenCode config change) | proposed (agent), awaiting owner |
 
 ## Deferred experiments in risky areas (owner direction 2026-12-16)
@@ -57,6 +57,11 @@ it can land. Numbers below are measured, not estimates.
 | Experiment | Touch point | Measurement | Status |
 |---|---|---|---|
 | Windows wgpu backend `gl` instead of the pinned `dx12` | `resolve_renderer` in [crates/tg-ui/src/shell.rs](../crates/tg-ui/src/shell.rs) (renderer start-up) | release `--mock`, process start → visible window, warm: tiny-skia 433–449 ms, wgpu `gl` 663–678 ms, wgpu `vulkan` 1141–1221 ms, wgpu `dx12` 1671–1735 ms (one 2241 ms cold-ish). Evidence in [PROGRESS.md](PROGRESS.md) 2026-12-16 08:36 | deferred (owner), own branch |
+
+The [planned API picker](ROADMAP.md#graphics-api-selection) lets users select
+OpenGL explicitly. The experiment above concerns changing the Windows default.
+Possible follow-ups: manual GPU selection on hybrid systems, frame-time and
+FPS diagnostics, and an independent hardware video decoding switch.
 
 The renderer stays a user-visible setting with both backends compiled in: the
 owner keeps wgpu because tiny-skia cannot keep up while dragging over adjacent

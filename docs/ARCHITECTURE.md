@@ -68,6 +68,10 @@ the seam for Worker/UI is the same `TgClient` trait.
 ## Renderer invariants
 
 - tiny-skia is the default renderer (ADR 0011); wgpu is opt-in.
+- [Planned API selection](ROADMAP.md#graphics-api-selection) belongs in the
+  existing `tg-ui` startup path. Resolve the renderer first, then the wgpu API.
+  Keep `ICED_BACKEND` and `WGPU_BACKEND` overrides local to the process.
+  Older preferences must load with API Auto and retain the saved renderer.
 - Image kinds render **only from decoded rasters**, never from undecoded
   file-path handles — tiny-skia panics (“Image should be allocated”) on
   undecodable handles. Media is decoded off the UI path in the bridge/

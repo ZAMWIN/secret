@@ -2,6 +2,9 @@
 
 Status: accepted by owner direction, 2026-12-11 (measurements below).
 
+Related plan (2026-12-28): [selectable wgpu API on Windows and Linux](../ROADMAP.md#graphics-api-selection).
+The defaults below still apply.
+
 ## Context
 
 Release GUI memory measured 2026-12-11 on the owner's machine

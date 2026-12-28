@@ -15,6 +15,13 @@ plan — no code changes until the owner says «погнали».
 > corrected port plan). The 2026-12-12 deferral above is historical;
 > live verification is Manual-pending (T14–T19, plus T20).
 
+## Planned graphics settings
+
+In Settings → Performance → Graphics, place **Renderer** above **Graphics API**.
+Show the second control only for wgpu and list [platform options](ROADMAP.md#graphics-api-selection).
+Label changes that require a restart. Show what is running now separately,
+including the reason if the application fell back to software rendering.
+
 ## Owner screenshots — the exact target (2026-12-12, test/prod account)
 
 Owner's own Telegram Desktop 7.5.3 x64, Night Mode, interface scale

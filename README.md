@@ -29,6 +29,8 @@
 
 **Development status:** one account at a time. Stickers use static previews with an emoji or text fallback. Voice notes and videos open externally. In-app playback, calls and multi-account support are still planned. See the [Desktop comparison](docs/FEATURE_PARITY.md) for gaps and the [verification matrix](docs/FEATURES.md) for test coverage.
 
+**Graphics roadmap:** [Choosing the wgpu API in Settings](docs/ROADMAP.md#graphics-api-selection) is planned for Windows and required before a Linux release. Windows options will include Vulkan, DirectX 12 and OpenGL; Linux options will include Vulkan and OpenGL.
+
 ## Quick start
 
 Install [Git](https://git-scm.com/downloads/win) and [Rust 1.88 or newer](https://rustup.rs/) with the Windows x64 MSVC toolchain. If prompted by rustup, install the Visual Studio C++ build tools and Windows SDK.
@@ -137,6 +139,8 @@ cargo run --locked -j 2 -- --mock
 Сейчас можно переписываться, искать сообщения, управлять папками, отправлять документы и стикеры, голосовать в опросах и отмечать задачи. Есть светлая и тёмная темы, настройки прокси и уведомления в трее.
 
 Поддерживается один аккаунт. Стикеры отображаются статично, а при отсутствии картинки виден эмодзи или подпись. Голосовые и видео открываются во внешнем приложении. Встроенное воспроизведение, звонки и несколько аккаунтов входят в [план развития](docs/ROADMAP.md#product-direction).
+
+**Планы по графике:** для Windows запланирован [выбор API для wgpu в настройках](docs/ROADMAP.md#graphics-api-selection). Для выпуска под Linux эта функция обязательна. На Windows можно будет выбрать Vulkan, DirectX 12 или OpenGL, на Linux — Vulkan или OpenGL.
 
 <details>
 <summary><b>Прокси, отрисовка и диагностика</b></summary>

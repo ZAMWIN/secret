@@ -71,6 +71,12 @@ reviews the diff after the tests).
   file send; network drop 30 s → reconnect + visible offline state.
   Blocks the ADR 0010 grammers retirement (gate numbers in PROGRESS.md).
 
+- **Graphics API selection** (owner direction 2026-12-28) — add the
+  [two settings](ROADMAP.md#graphics-api-selection) on Windows and Linux,
+  report the active adapter and recover from an unavailable API. Required
+  [before Linux release](MVP.md#linux-graphics). Order relative to multimedia
+  remains open.
+
 ## Audit findings — owner-ordered High group
 
 1. **A01 — read cursor can move backwards** — risky — **Closed 2026-12-10

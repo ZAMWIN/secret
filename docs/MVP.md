@@ -154,8 +154,8 @@ never mark a release ready. Mutating checks are run by the owner only.
 6. Device coverage is sampled ad hoc by the owner during normal use
    (Win10/11, DPI 100/125/150%, tiny-skia default vs wgpu DX12/Vulkan,
    old Intel driver, low RAM); the former matrix is archived in
-   [history/MANUAL_TESTS.md](history/MANUAL_TESTS.md). Linux/macOS are
-   Phase C, not promised.
+   [history/MANUAL_TESTS.md](history/MANUAL_TESTS.md). Linux and macOS
+   remain outside the Windows v0.1 scope.
 
 Settled by the owner 2026-12-12 (delegated for agent recommendation):
 license = GPL-3.0-or-later; memory budget = ≤200 MB Private Working Set
@@ -163,3 +163,14 @@ after-scroll (see §3); release split kept as written (v0.1 daily driver,
 v0.2 media, v0.3 and later — see DECISIONS.md). No decision from <!-- OWNER DECISION -->
 the docs-polish-2 list remains open; new ones are recorded in
 DECISIONS.md when they arise.
+
+## Linux graphics
+
+Before shipping a Linux build, verify [graphics API selection](ROADMAP.md#graphics-api-selection):
+
+- Test old preferences, saved API choices across restarts, environment
+  overrides and recovery from an unavailable API, including a Windows-only
+  setting. Recovery must leave Settings accessible.
+- Manual-pending: run the GUI on Linux with tiny-skia, wgpu Auto, Vulkan and
+  OpenGL on supported drivers. Confirm the reported API and adapter, scroll
+  a media chat and verify fallback when GPU initialization fails.

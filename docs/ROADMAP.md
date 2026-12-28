@@ -7,7 +7,8 @@ file records slice history and item sources. Work is ordered by
 
 ## Product direction
 
-Aim for everyday Telegram Desktop coverage on Windows. Track individual
+Aim for everyday Telegram Desktop coverage on Windows. A future Linux release
+requires [graphics API selection](#graphics-api-selection). Track individual
 workflows and gaps in the [feature comparison](FEATURE_PARITY.md). Keep
 media and other expensive components lazy. Recheck the [memory budget](MVP.md#3-usability-and-resource-budgets)
 with the relevant feature in use.
@@ -27,6 +28,32 @@ with the relevant feature in use.
 
 These are planning targets. Release requirements stay in [MVP.md](MVP.md);
 the older phases below record implementation history.
+
+## Graphics API selection
+
+**Planned for Windows and required for Linux.** Let users switch graphics
+APIs in Settings when a driver causes rendering problems. Keep one Iced UI
+and the existing tiny-skia and wgpu renderers. Linux has no release date yet.
+
+1. **Renderer:** keep Auto (tiny-skia), tiny-skia and wgpu. Preserve existing
+   preferences. Show the graphics API setting only when wgpu is selected.
+2. **Graphics API:** offer the options below on supported builds. API Auto
+   keeps the Windows DX12 policy and lets wgpu select on Linux. Save the
+   choice separately and apply it on restart. Respect environment overrides.
+3. **Diagnostics and recovery:** show the active renderer, API and adapter
+   separately from the saved choice. If GPU initialization fails, recover
+   with tiny-skia, explain the fallback and allow a new choice without a
+   restart loop.
+
+| Platform | Planned wgpu choices |
+| --- | --- |
+| Windows | Auto, Vulkan, DirectX 12, OpenGL (`gl`) |
+| Linux | Auto, Vulkan, OpenGL (`gl`) |
+
+Use the same scrolling, sticker and video scenarios to compare frame times
+and input responsiveness across available APIs as playback lands. Keep
+startup timing separate. See the [Linux release checks](MVP.md#linux-graphics)
+and [current defaults](adr/0011-renderer-backend.md).
 
 ## Protocol decision (ADR 0009 → 0010/0011)
 
@@ -236,6 +263,7 @@ dominating.
 
 ## Phase C — platform and accounts
 
+- Linux support requires the [graphics settings and recovery path](#graphics-api-selection).
 - Multi-account, secret chats, calls, i18n, WASM plugins, expanded Vim mode
   and theme editor. (Light theme landed 2026-12-13 via the design port
   track — day-blue in Settings, dark default unchanged; it is no longer
