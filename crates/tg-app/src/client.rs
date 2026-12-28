@@ -46,6 +46,10 @@ pub enum LiveEvent {
         /// never the path, for image kinds.
         image: Option<std::sync::Arc<RasterImage>>,
     },
+    MediaFailed {
+        chat_id: ChatId,
+        message_id: MsgId,
+    },
     /// A bounded high-resolution photo finished loading for the lightbox.
     FullPhotoReady {
         chat_id: ChatId,

@@ -33,6 +33,8 @@ pub const MAX_HISTORY_CHATS: usize = 32;
 /// Complete client state visible to the Iced shell.
 #[derive(Debug, Clone)]
 pub struct State {
+    /// Request status for the current feed, independent of the lightbox.
+    pub photo_previews: HashMap<MsgId, crate::model::PhotoPreview>,
     pub chats: Vec<Chat>,
     pub messages: BTreeMap<ChatId, Vec<Message>>,
     /// Recently deleted ids per chat; see [`TOMBSTONE_CAP`].
@@ -93,6 +95,7 @@ impl Default for State {
     fn default() -> Self {
         Self {
             login: LoginStep::Phone,
+            photo_previews: HashMap::new(),
             status: Status::Online,
             settings: Settings::default(),
             active_folder: 0,
@@ -228,6 +231,16 @@ impl State {
                     }
                 }
             },
+            Delta::PhotoPreviews {
+                chat_id,
+                ids,
+                status,
+            } => {
+                if self.selected == Some(chat_id) {
+                    self.photo_previews
+                        .extend(ids.into_iter().map(|id| (id, status)));
+                }
+            }
             Delta::FullPhotoReady { .. } | Delta::FullPhotoFailed { .. } => {}
             Delta::Messages {
                 chat_id,
@@ -256,6 +269,7 @@ impl State {
                     *feed = messages;
                     trim_history(feed, true, self.history_cap);
                 }
+                self.prune_photo_previews(chat_id);
             }
             Delta::MessagesAppend { chat_id, messages } => {
                 let mut messages = messages;
@@ -269,9 +283,17 @@ impl State {
                 feed.dedup_by_key(|message| message.id);
                 // Appending newer rows keeps the newest end of the window.
                 trim_history(feed, true, self.history_cap);
+                self.prune_photo_previews(chat_id);
             }
             Delta::PageLoadFailed { .. } => {}
             Delta::MessageUpsert(message) => {
+                let chat_id = message.chat_id;
+                if self.selected == Some(message.chat_id)
+                    && (message.media_image.is_some()
+                        || message.media != Some(crate::model::MediaKind::Photo))
+                {
+                    self.photo_previews.remove(&message.id);
+                }
                 let tombstoned = message.id > 0 && self.is_tombstoned(message.chat_id, message.id);
                 self.touch_history(message.chat_id);
                 let feed = self.messages.entry(message.chat_id).or_default();
@@ -281,8 +303,16 @@ impl State {
                     feed.retain(|row| row.id > 0 || row.random_id != message.random_id);
                 }
                 trim_history(feed, true, self.history_cap);
+                if feed.len() == self.history_cap {
+                    self.prune_photo_previews(chat_id);
+                }
             }
             Delta::MessagesRemoved { scope, ids } => {
+                if self.selected.is_some_and(|chat| scope.matches(chat)) {
+                    for id in &ids {
+                        self.photo_previews.remove(id);
+                    }
+                }
                 self.record_tombstones(scope, &ids);
                 for (&chat, feed) in &mut self.messages {
                     if scope.matches(chat) {
@@ -317,6 +347,7 @@ impl State {
                 }
             }
             Delta::Selected(id) => {
+                self.photo_previews.clear();
                 self.selected = id;
                 self.selection_epoch = self.selection_epoch.wrapping_add(1);
             }
@@ -329,6 +360,7 @@ impl State {
                 self.refresh_unread();
             }
             Delta::CacheCleared => {
+                self.photo_previews.clear();
                 for feed in self.messages.values_mut() {
                     for message in feed.iter_mut() {
                         message.media_path = None;
@@ -467,8 +499,22 @@ impl State {
 
     /// Sum unread counters per folder in one pass over the chat list.
     ///
-    /// A manually marked chat counts as one unread message, matching the
-    /// server's `unread_mark` semantics and tdesktop's folder badges.
+    /// Drop request state for rows evicted by history paging.
+    fn prune_photo_previews(&mut self, chat: ChatId) {
+        if self.selected == Some(chat) && !self.photo_previews.is_empty() {
+            if let Some(rows) = self.messages.get(&chat) {
+                self.photo_previews.retain(|id, _| {
+                    rows.iter().any(|row| {
+                        row.id == *id
+                            && row.media == Some(crate::model::MediaKind::Photo)
+                            && row.media_image.is_none()
+                    })
+                });
+            }
+        }
+    }
+
+    /// A manually marked chat contributes at least one unread message.
     fn refresh_unread(&mut self) {
         let index: HashMap<i64, usize> = self
             .folders

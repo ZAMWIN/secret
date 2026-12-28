@@ -181,6 +181,11 @@ pub enum UserAction {
         chat: ChatId,
         message_ids: Vec<MsgId>,
     },
+    /// Explicitly load one inline photo, including when auto-download is off.
+    LoadPhotoPreview {
+        chat: ChatId,
+        message_id: MsgId,
+    },
     /// Download a full-resolution photo for the lightbox.
     RequestFullPhoto {
         chat: ChatId,

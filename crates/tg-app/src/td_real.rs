@@ -1383,6 +1383,12 @@ impl TgClient for TdTg {
 
     async fn request_media(&self, chat_id: ChatId, message_ids: Vec<MsgId>) -> Result<()> {
         request_batch(preview_targets(message_ids), |id| async move {
+            let failed = || {
+                self.bridge.emit(crate::client::LiveEvent::MediaFailed {
+                    chat_id,
+                    message_id: id,
+                })
+            };
             // One unparsable message (schema drift) skips its preview only.
             let tdlib_rs::enums::Message::Message(message) = match td_core::call(
                 tdlib_rs::functions::get_message(chat_id, id, self.client.id()),
@@ -1392,26 +1398,33 @@ impl TgClient for TdTg {
                 Ok(message) => message,
                 Err(error) => {
                     tracing::warn!(class = error_class(&error), "skipping media request");
+                    failed();
                     return Ok(());
                 }
             };
             let Some(file) = preview_file(&message.content) else {
+                failed();
                 return Ok(());
             };
             if file.id == 0 {
+                failed();
                 return Ok(());
             }
             let target = Download::Media {
                 chat_id,
                 message_id: id,
             };
-            if matches!(message.content, MessageContent::MessageSticker(_))
-                && cached_path(file).is_some()
+            if matches!(
+                message.content,
+                MessageContent::MessageSticker(_) | MessageContent::MessagePhoto(_)
+            ) && cached_path(file).is_some()
             {
                 self.bridge.expect(file, target).await;
                 Ok(())
             } else {
-                self.start_download(file.id, target).await
+                self.start_download(file.id, target)
+                    .await
+                    .inspect_err(|_| failed())
             }
         })
         .await
@@ -2620,16 +2633,26 @@ fn dimensions_of(width: i32, height: i32) -> Option<(u32, u32)> {
     Some((u32::try_from(width).ok()?, u32::try_from(height).ok()?))
 }
 
-/// Inline display slot is up to ~480px wide; download the smallest
-/// variant covering it with headroom (720px) instead of the smallest
-/// overall, which upscales blurry. Falls back to the largest variant.
+/// Reuse a cached display size. Reserve the largest remote file for the
+/// viewer when a separate usable preview is available.
 fn preview_photo(sizes: &[tdlib_rs::types::PhotoSize]) -> Option<&TdFile> {
-    let dims: Vec<i32> = sizes
+    let mut candidates: Vec<_> = sizes
         .iter()
-        .map(|size| size.width.max(size.height))
+        .filter(|s| s.photo.id != 0 && s.width > 0 && s.height > 0)
         .collect();
+    if candidates.iter().any(|s| cached_path(&s.photo).is_some()) {
+        candidates.retain(|s| cached_path(&s.photo).is_some());
+    } else if let Some(max) = candidates.iter().map(|s| s.width.max(s.height)).max() {
+        if candidates
+            .iter()
+            .any(|s| (320..max).contains(&s.width.max(s.height)))
+        {
+            candidates.retain(|s| s.width.max(s.height) < max);
+        }
+    }
+    let dims: Vec<_> = candidates.iter().map(|s| s.width.max(s.height)).collect();
     preview_choice(&dims)
-        .and_then(|index| sizes.get(index))
+        .and_then(|index| candidates.get(index))
         .map(|size| &size.photo)
 }
 
@@ -3196,9 +3219,17 @@ mod tests {
                 has_spoiler: false,
                 is_secret: false,
             });
-        // Only the 1280 variant covers the 720px display threshold.
-        assert_eq!(super::preview_file(&content).map(|file| file.id), Some(3));
+        // Use the available smaller preview instead of fetching the original.
+        assert_eq!(super::preview_file(&content).map(|file| file.id), Some(2));
         assert_eq!(super::full_file(&content).map(|file| file.id), Some(3));
+        let mut cached = size(200, 4);
+        cached.photo.local.is_downloading_completed = true;
+        cached.photo.local.path = "cached.jpg".into();
+        assert_eq!(
+            super::preview_photo(&[cached, size(800, 5), size(1280, 6)])
+                .and_then(super::cached_path),
+            Some("cached.jpg")
+        );
     }
 
     #[test]

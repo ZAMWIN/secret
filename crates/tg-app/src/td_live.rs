@@ -705,6 +705,16 @@ impl LiveBridge {
             // worker can act on.
             let targets = self.pending.lock().await.take_all(file.id);
             for target in targets {
+                if let Download::Media {
+                    chat_id,
+                    message_id,
+                } = target
+                {
+                    self.emit(LiveEvent::MediaFailed {
+                        chat_id,
+                        message_id,
+                    });
+                }
                 if let Download::FullPhoto {
                     chat_id,
                     message_id,
@@ -1255,6 +1265,13 @@ mod tests {
                 ..
             })
         ));
+        assert_eq!(
+            events.try_recv().ok(),
+            Some(LiveEvent::MediaFailed {
+                chat_id: 10,
+                message_id: 21
+            })
+        );
         assert!(bridge.pending.lock().await.take(7).is_none());
     }
 

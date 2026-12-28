@@ -531,6 +531,7 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
                     | Delta::Query { .. }
             );
             let chat_changed = match &delta {
+                Delta::PhotoPreviews { chat_id, .. } => Some(*chat_id) == selected,
                 Delta::Messages { chat_id, .. } => Some(*chat_id) == selected,
                 Delta::MessagesAppend { chat_id, .. } => Some(*chat_id) == selected,
                 Delta::MessageUpsert(message) => Some(message.chat_id) == selected,

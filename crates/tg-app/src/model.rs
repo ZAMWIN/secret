@@ -407,6 +407,13 @@ pub struct MenuRights {
     pub revoke: bool,
 }
 
+/// Inline photo request in the selected chat. Ready photos carry a raster.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PhotoPreview {
+    Loading(std::time::Instant),
+    Failed,
+}
+
 /// Whether a sticker has a still file the worker can request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StickerPreview {
@@ -560,6 +567,9 @@ impl Message {
 
     /// Whether this row still needs a file or a decoded image.
     pub fn media_pending(&self) -> bool {
+        if self.media == Some(MediaKind::Photo) {
+            return self.media_image.is_none();
+        }
         if self.media == Some(MediaKind::Sticker) {
             return self.media_image.is_none()
                 && !matches!(

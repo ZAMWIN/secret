@@ -20,8 +20,8 @@ use crate::action::UserAction;
 use crate::client::{Acknowledgement, LiveEvent, TgClient};
 use crate::delta::{Delta, LoginStep, Status};
 use crate::model::{
-    AvatarTarget, ChatKind, DeleteScope, MediaKind, Message, MessageDetail, Preview, RasterImage,
-    SendState, StickerPreview,
+    AvatarTarget, ChatKind, DeleteScope, MediaKind, Message, MessageDetail, PhotoPreview, Preview,
+    RasterImage, SendState, StickerPreview,
 };
 use crate::proxy::ProxyMode;
 use crate::reads::ReadQueue;
@@ -61,9 +61,9 @@ pub struct Worker<C: TgClient> {
     storage_limit_tx: tokio::sync::watch::Sender<crate::persist::StorageLimit>,
     retry_media: HashMap<i64, RetryMedia>,
     outgoing: outgoing::Outgoing,
-    /// Local-only sticker previews, grouped by file in the selected chat.
-    cached_stickers: VecDeque<(PathBuf, Vec<i64>)>,
-    sticker_decode: tokio::task::JoinSet<anyhow::Result<tg_core::tg::pixels::Pixels>>,
+    /// Local photo and sticker previews, grouped by file in the selected chat.
+    cached_previews: VecDeque<(PathBuf, Vec<i64>)>,
+    preview_decode: tokio::task::JoinSet<anyhow::Result<tg_core::tg::pixels::Pixels>>,
     search_task: tokio::task::JoinSet<SearchOutcome>,
     menu_tasks: tokio::task::JoinSet<()>,
     proxy_checks: tokio::task::JoinSet<(i32, crate::model::ProxyCheck)>,
@@ -165,8 +165,8 @@ impl<C: TgClient> Worker<C> {
             storage_limit_tx,
             retry_media: HashMap::new(),
             outgoing: outgoing::Outgoing::default(),
-            cached_stickers: VecDeque::new(),
-            sticker_decode: tokio::task::JoinSet::new(),
+            cached_previews: VecDeque::new(),
+            preview_decode: tokio::task::JoinSet::new(),
             search_task: tokio::task::JoinSet::new(),
             menu_tasks: tokio::task::JoinSet::new(),
             proxy_checks: tokio::task::JoinSet::new(),
@@ -181,9 +181,9 @@ impl<C: TgClient> Worker<C> {
         loop {
             // Keep only one raster in flight. Repeated scroll events can add
             // recipients to the front entry while its decode is running.
-            if self.sticker_decode.is_empty() {
-                if let Some((path, _)) = self.cached_stickers.front() {
-                    self.sticker_decode
+            if self.preview_decode.is_empty() {
+                if let Some((path, _)) = self.cached_previews.front() {
+                    self.preview_decode
                         .spawn(tg_core::tg::pixels::load(path.clone(), 720));
                 }
             }
@@ -223,14 +223,15 @@ impl<C: TgClient> Worker<C> {
                     }
                 }
                 Some(Ok(result)) = self.search_task.join_next(), if !self.search_task.is_empty() => self.finish_search(result),
-                Some(result) = self.sticker_decode.join_next(), if !self.sticker_decode.is_empty() => {
-                    self.finish_cached_sticker(result.unwrap_or_else(|error| Err(error.into())));
+                Some(result) = self.preview_decode.join_next(), if !self.preview_decode.is_empty() => {
+                    self.finish_cached_preview(result.unwrap_or_else(|error| Err(error.into())));
                 }
                 Some(Ok((id, check))) = self.proxy_checks.join_next(), if !self.proxy_checks.is_empty() => {
                     self.apply(Delta::ProxyChecked {id, check});
                     if self.recovery_pending && self.proxy_checks.is_empty() { self.recover_proxy().await; }
                 }
                 _ = retry.tick() => {
+                    self.expire_previews();
                     if self.state.login == LoginStep::LoggedIn
                         && !self.state.proxy_connected
                         && self.state.proxy_settings.auto_switch
@@ -260,8 +261,8 @@ impl<C: TgClient> Worker<C> {
             delta,
             Delta::Selected(_) | Delta::SignedOut | Delta::CacheCleared
         ) {
-            self.cached_stickers.clear();
-            self.sticker_decode = tokio::task::JoinSet::new();
+            self.cached_previews.clear();
+            self.preview_decode = tokio::task::JoinSet::new();
         }
         if matches!(delta, Delta::Selected(_) | Delta::SignedOut) {
             self.search_task.abort_all();
@@ -680,6 +681,9 @@ impl<C: TgClient> Worker<C> {
                 chat,
                 mut message_ids,
             } => {
+                if self.state.selected != Some(chat) {
+                    return;
+                }
                 // The scroll event can predate a completed or rejected preview.
                 if let Some(rows) = self.state.messages.get(&chat) {
                     message_ids.retain(|id| {
@@ -691,6 +695,18 @@ impl<C: TgClient> Worker<C> {
                     });
                 }
                 self.spawn_media_requests(chat, message_ids);
+            }
+            UserAction::LoadPhotoPreview { chat, message_id } => {
+                if self.state.selected == Some(chat)
+                    && self.state.open_messages().iter().any(|row| {
+                        row.id == message_id
+                            && row.id > 0
+                            && row.media == Some(MediaKind::Photo)
+                            && row.media_pending()
+                    })
+                {
+                    self.request_previews(chat, vec![message_id], true);
+                }
             }
             UserAction::RequestFullPhoto { chat, message_id } => {
                 if let Err(error) = self.client.request_full_photo(chat, message_id).await {
@@ -1777,6 +1793,10 @@ impl<C: TgClient> Worker<C> {
                 resolve_reply(&self.state, &mut message);
                 self.apply(Delta::MessageUpsert(message));
             }
+            LiveEvent::MediaFailed {
+                chat_id,
+                message_id,
+            } => self.preview_failed(chat_id, message_id),
             LiveEvent::MediaReady {
                 chat_id,
                 message_id,
@@ -1791,6 +1811,9 @@ impl<C: TgClient> Worker<C> {
                     .cloned()
                     .or_else(|| self.outgoing.get_mut(chat_id, message_id).cloned())
                 {
+                    if message.media == Some(MediaKind::Photo) && message.media_image.is_some() {
+                        return;
+                    }
                     message.media_path = Some(path.clone());
                     message.media_image = image;
                     if message.media_image.is_none()
@@ -1808,7 +1831,11 @@ impl<C: TgClient> Worker<C> {
                             }));
                         }
                     }
-                    self.apply(Delta::MessageUpsert(message));
+                    if message.media == Some(MediaKind::Photo) && message.media_image.is_none() {
+                        self.preview_failed(chat_id, message_id);
+                    } else {
+                        self.apply(Delta::MessageUpsert(message));
+                    }
                 }
             }
             LiveEvent::FullPhotoReady {
@@ -2005,13 +2032,84 @@ impl<C: TgClient> Worker<C> {
     /// chat-scoped (`MediaReady` carries chat/message ids), so a late
     /// result can only land in its own chat's feed.
     fn spawn_media_requests(&mut self, chat: i64, message_ids: Vec<i64>) {
-        if message_ids.is_empty() {
-            return;
+        self.request_previews(chat, message_ids, false);
+    }
+
+    fn preview_failed(&mut self, chat_id: i64, id: i64) {
+        if self.state.selected == Some(chat_id)
+            && matches!(
+                self.state.photo_previews.get(&id),
+                Some(PhotoPreview::Loading(_))
+            )
+        {
+            self.apply(Delta::PhotoPreviews {
+                chat_id,
+                ids: vec![id],
+                status: PhotoPreview::Failed,
+            });
         }
-        if !self.state.settings.auto_download_media {
-            if self.state.selected == Some(chat) {
-                self.queue_cached_stickers(&message_ids);
+    }
+
+    fn expire_previews(&mut self) {
+        let Some(chat_id) = self.state.selected else {
+            return;
+        };
+        let ids: Vec<_> = self
+            .state
+            .photo_previews
+            .iter()
+            .filter_map(|(&id, status)| {
+                matches!(status, PhotoPreview::Loading(start) if start.elapsed().as_secs() >= 30)
+                    .then_some(id)
+            })
+            .collect();
+        if !ids.is_empty() {
+            self.apply(Delta::PhotoPreviews {
+                chat_id,
+                ids,
+                status: PhotoPreview::Failed,
+            });
+        }
+    }
+
+    fn request_previews(&mut self, chat: i64, mut message_ids: Vec<i64>, manual: bool) {
+        let local_only = !manual && !self.state.settings.auto_download_media;
+        if self.state.selected == Some(chat) {
+            let mut photos = Vec::new();
+            message_ids.truncate(32);
+            message_ids.retain(|id| {
+                let Some(row) = self.state.open_messages().iter().find(|row| row.id == *id) else {
+                    return true;
+                };
+                if row.media != Some(MediaKind::Photo) {
+                    return true;
+                }
+                if row.id <= 0
+                    || !row.media_pending()
+                    || (local_only && row.media_path.is_none())
+                    || photos.contains(id)
+                {
+                    return false;
+                }
+                match self.state.photo_previews.get(id) {
+                    Some(PhotoPreview::Loading(_)) => return false,
+                    Some(PhotoPreview::Failed) if !manual => return false,
+                    _ => photos.push(*id),
+                }
+                true
+            });
+            if !photos.is_empty() {
+                self.apply(Delta::PhotoPreviews {
+                    chat_id: chat,
+                    ids: photos,
+                    status: PhotoPreview::Loading(std::time::Instant::now()),
+                });
             }
+            if local_only {
+                self.queue_cached_previews(&message_ids);
+            }
+        }
+        if local_only || message_ids.is_empty() {
             return;
         }
         let client = Arc::clone(&self.client);
@@ -2032,29 +2130,31 @@ impl<C: TgClient> Worker<C> {
         });
     }
 
-    fn queue_cached_stickers(&mut self, ids: &[i64]) {
+    fn queue_cached_previews(&mut self, ids: &[i64]) {
         let rows = self.state.open_messages();
         for id in ids {
             let Some(row) = rows.iter().find(|row| {
-                row.id == *id && row.media == Some(MediaKind::Sticker) && row.media_pending()
+                row.id == *id
+                    && matches!(row.media, Some(MediaKind::Sticker | MediaKind::Photo))
+                    && row.media_pending()
             }) else {
                 continue;
             };
             let Some(path) = &row.media_path else {
                 continue;
             };
-            if let Some((_, targets)) = self.cached_stickers.iter_mut().find(|(p, _)| p == path) {
+            if let Some((_, targets)) = self.cached_previews.iter_mut().find(|(p, _)| p == path) {
                 if targets.len() < HISTORY_CAP && !targets.contains(id) {
                     targets.push(row.id);
                 }
-            } else if self.cached_stickers.len() < HISTORY_CAP {
-                self.cached_stickers.push_back((path.clone(), vec![row.id]));
+            } else if self.cached_previews.len() < HISTORY_CAP {
+                self.cached_previews.push_back((path.clone(), vec![row.id]));
             }
         }
     }
 
-    fn finish_cached_sticker(&mut self, result: anyhow::Result<tg_core::tg::pixels::Pixels>) {
-        let Some((path, ids)) = self.cached_stickers.pop_front() else {
+    fn finish_cached_preview(&mut self, result: anyhow::Result<tg_core::tg::pixels::Pixels>) {
+        let Some((path, ids)) = self.cached_previews.pop_front() else {
             return;
         };
         let missing = result.as_ref().is_err_and(|error| {
@@ -2076,7 +2176,7 @@ impl<C: TgClient> Worker<C> {
                 .iter()
                 .find(|row| {
                     row.id == id
-                        && row.media == Some(MediaKind::Sticker)
+                        && matches!(row.media, Some(MediaKind::Sticker | MediaKind::Photo))
                         && row.media_pending()
                         && row.media_path.as_ref() == Some(&path)
                 })
@@ -2084,6 +2184,9 @@ impl<C: TgClient> Worker<C> {
             else {
                 continue;
             };
+            if row.media == Some(MediaKind::Photo) && image.is_none() {
+                self.preview_failed(row.chat_id, id);
+            }
             if missing {
                 // Eviction since the history snapshot: allow a later download.
                 row.media_path = None;
@@ -2546,6 +2649,143 @@ mod tests {
     ];
 
     #[tokio::test]
+    async fn expired_photos_can_retry_and_leave_no_status_after_paging() {
+        let mock = MockTg::new();
+        let (_tx, rx) = mpsc::unbounded_channel();
+        let (out, _deltas) = mpsc::unbounded_channel();
+        let mut worker = Worker::new(mock.clone(), mock.subscribe(), rx, out);
+        worker.apply(Delta::Selected(Some(10)));
+        let mut photo = message(7, 10, 2, false);
+        photo.media = Some(MediaKind::Photo);
+        worker.apply(Delta::MessageUpsert(photo));
+        worker.apply(Delta::PhotoPreviews {
+            chat_id: 10,
+            ids: vec![7],
+            status: PhotoPreview::Loading(
+                std::time::Instant::now() - std::time::Duration::from_secs(31),
+            ),
+        });
+        worker.expire_previews();
+        assert_eq!(worker.state.photo_previews[&7], PhotoPreview::Failed);
+        worker.apply(Delta::Messages {
+            chat_id: 10,
+            messages: vec![message(9, 10, 2, false)],
+            prepend: false,
+        });
+        assert!(worker.state.photo_previews.is_empty());
+    }
+
+    #[tokio::test]
+    async fn inline_photo_retry_is_explicit_scoped_and_deduplicated() {
+        let mock = MockTg::new();
+        let (_tx, rx) = mpsc::unbounded_channel();
+        let (out, _deltas) = mpsc::unbounded_channel();
+        let mut worker = Worker::new(mock.clone(), mock.subscribe(), rx, out);
+        worker.apply(Delta::Selected(Some(10)));
+        worker.handle(UserAction::SetAutoDownloadMedia(false)).await;
+        let mut photo = message(7, 10, 2, false);
+        photo.media = Some(MediaKind::Photo);
+        worker.apply(Delta::MessageUpsert(photo));
+        worker.spawn_media_requests(10, vec![7]);
+        assert!(worker.state.photo_previews.is_empty());
+        for _ in 0..2 {
+            worker
+                .handle(UserAction::LoadPhotoPreview {
+                    chat: 10,
+                    message_id: 7,
+                })
+                .await;
+        }
+        wait_for_media_requests(&mock, &[(10, vec![7])]).await;
+        assert!(matches!(
+            worker.state.photo_previews[&7],
+            PhotoPreview::Loading(_)
+        ));
+        worker
+            .live_event(LiveEvent::MediaFailed {
+                chat_id: 10,
+                message_id: 7,
+            })
+            .await;
+        assert_eq!(worker.state.photo_previews[&7], PhotoPreview::Failed);
+        worker
+            .handle(UserAction::LoadPhotoPreview {
+                chat: 10,
+                message_id: 7,
+            })
+            .await;
+        wait_for_media_requests(&mock, &[(10, vec![7]), (10, vec![7])]).await;
+        worker
+            .live_event(LiveEvent::MediaReady {
+                chat_id: 10,
+                message_id: 7,
+                path: "preview.jpg".into(),
+                image: Some(Arc::new(RasterImage {
+                    width: 1,
+                    height: 1,
+                    rgba: Arc::from([0, 0, 0, 255]),
+                })),
+            })
+            .await;
+        assert!(worker.state.photo_previews.is_empty());
+        worker.apply(Delta::Selected(Some(11)));
+        worker
+            .handle(UserAction::LoadPhotoPreview {
+                chat: 10,
+                message_id: 7,
+            })
+            .await;
+        tokio::task::yield_now().await;
+        assert_eq!(mock.media_requests().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn cached_photo_without_auto_download_renders_independently_of_full_view() {
+        let mock = MockTg::new();
+        let (_tx, rx) = mpsc::unbounded_channel();
+        let (out, mut deltas) = mpsc::unbounded_channel();
+        let mut worker = Worker::new(mock.clone(), mock.subscribe(), rx, out);
+        worker.state.apply(Delta::Selected(Some(10)));
+        worker.handle(UserAction::SetAutoDownloadMedia(false)).await;
+        let path = std::env::temp_dir().join(format!("tg-photo-{}.webp", std::process::id()));
+        std::fs::write(&path, WEBP).expect("cached photo");
+        let mut photo = message(7, 10, 2, false);
+        photo.media = Some(MediaKind::Photo);
+        photo.media_path = Some(path.clone());
+        worker.state.apply(Delta::MessageUpsert(photo));
+        worker
+            .handle(UserAction::RequestMedia {
+                chat: 10,
+                message_ids: vec![7, 7],
+            })
+            .await;
+        let pixels = tg_core::tg::pixels::load(path.clone(), 1440)
+            .await
+            .expect("viewer decode");
+        worker
+            .live_event(LiveEvent::FullPhotoReady {
+                chat_id: 10,
+                message_id: 7,
+                image: Arc::new(RasterImage {
+                    width: pixels.width,
+                    height: pixels.height,
+                    rgba: Arc::from(pixels.bytes),
+                }),
+            })
+            .await;
+        assert!(std::iter::from_fn(|| deltas.try_recv().ok())
+            .any(|d| matches!(d, Delta::FullPhotoReady { .. })));
+        let preview = tg_core::tg::pixels::load(path.clone(), 720).await;
+        let _ = std::fs::remove_file(path);
+        worker.finish_cached_preview(preview);
+        assert!(
+            worker.state.open_messages()[0].media_image.is_some(),
+            "viewer works but cached inline photo missing"
+        );
+        assert!(mock.media_requests().is_empty());
+    }
+
+    #[tokio::test]
     async fn cached_sticker_renders_without_auto_download() {
         let mock = MockTg::new();
         let (tx, rx) = mpsc::unbounded_channel();
@@ -2619,11 +2859,11 @@ mod tests {
         worker.spawn_media_requests(10, vec![1]);
         row.media_path = Some("new.webp".into());
         worker.state.apply(Delta::MessageUpsert(row.clone()));
-        worker.finish_cached_sticker(Err(anyhow::anyhow!("stale")));
+        worker.finish_cached_preview(Err(anyhow::anyhow!("stale")));
         assert!(drain(&mut deltas).is_empty());
 
         worker.spawn_media_requests(10, vec![1]);
-        worker.finish_cached_sticker(Err(
+        worker.finish_cached_preview(Err(
             std::io::Error::from(std::io::ErrorKind::NotFound).into()
         ));
         assert!(worker.state.open_messages()[0].media_path.is_none());
@@ -2631,15 +2871,15 @@ mod tests {
 
         worker.state.apply(Delta::MessageUpsert(row.clone()));
         worker.spawn_media_requests(10, vec![1]);
-        worker.finish_cached_sticker(Err(anyhow::anyhow!("corrupt")));
+        worker.finish_cached_preview(Err(anyhow::anyhow!("corrupt")));
         assert!(!worker.state.open_messages()[0].media_pending());
         assert_eq!(worker.state.open_messages()[0].sticker_emoji(), Some("🐱"));
         for reset in [Delta::CacheCleared, Delta::Selected(Some(11))] {
             worker.state.apply(Delta::MessageUpsert(row.clone()));
             worker.spawn_media_requests(10, vec![1]);
-            assert_eq!(worker.cached_stickers.len(), 1);
+            assert_eq!(worker.cached_previews.len(), 1);
             worker.apply(reset);
-            assert!(worker.cached_stickers.is_empty());
+            assert!(worker.cached_previews.is_empty());
         }
         assert!(mock.media_requests().is_empty());
     }
@@ -2650,6 +2890,7 @@ mod tests {
         let (_tx, rx) = mpsc::unbounded_channel();
         let (out, _deltas) = mpsc::unbounded_channel();
         let mut worker = Worker::new(mock.clone(), mock.subscribe(), rx, out);
+        worker.state.apply(Delta::Selected(Some(10)));
         let path = std::env::temp_dir().join(format!("tg-sticker-{}.webp", std::process::id()));
         for (id, bytes) in [(1, WEBP), (2, &WEBP[..16])] {
             let mut row = message(id, 10, 2, false);

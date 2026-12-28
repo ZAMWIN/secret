@@ -131,7 +131,13 @@ One `updateFile` can satisfy several messages. Register each distinct
 `(chat_id, message_id)` before `download_file`. A completed response and an
 `updateFile` both consume the same pending batch. Re-registering the target
 on the response would duplicate a preview if the update arrived first.
-Only a cached sticker that bypasses `download_file` uses `LiveBridge::expect`.
+Cached stickers and photos bypass `download_file` through `LiveBridge::expect`.
+For inline photos prefer a completed local size. For remote sizes reserve the
+largest for the viewer if another size reaches 320 px. Aim for 720 px among
+the remaining sizes. With auto-download off, decode cached rows locally;
+only an explicit load or retry can start a remote preview. Failed lookups,
+starts and stopped transfers release the loading indicator. Missing events
+become retryable on the first maintenance tick after 30 seconds.
 
 On a failed `download_file` start, remove only the matching target. Keep
 processing the remaining preview or avatar requests. The preview budget

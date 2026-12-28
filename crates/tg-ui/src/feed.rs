@@ -13,7 +13,7 @@ use iced::widget::{
 };
 use iced::{ContentFit, Element, Fill, Task};
 use tg_app::model::{
-    AvatarTarget, ChatKind, MediaKind, Message, MessageDetail, RasterImage, SendState,
+    AvatarTarget, ChatKind, MediaKind, Message, MessageDetail, PhotoPreview, RasterImage, SendState,
 };
 use tg_app::state::State;
 use tg_app::text::SpanKind;
@@ -39,7 +39,8 @@ fn sender_label(name: &str) -> String {
     crate::sidebar::ellipsis(name, SENDER_LABEL_CHARS)
 }
 
-struct FeedOptions {
+struct FeedOptions<'a> {
+    photo_previews: &'a HashMap<i64, PhotoPreview>,
     poll_selection: Option<(i64, i64, Vec<i32>)>,
     chat_width: u32,
     scale: u16,
@@ -51,6 +52,7 @@ struct FeedOptions {
 }
 
 struct BubbleOptions<'a> {
+    photo_preview: Option<PhotoPreview>,
     selected: Option<&'a [i32]>,
     show_sender: bool,
     show_avatar: bool,
@@ -482,8 +484,11 @@ pub fn view(
     let media_candidates: Vec<_> = messages
         .iter()
         .map(|message| {
-            (message.id > 0 && message.media.is_some() && message.media_pending())
-                .then_some(message.id)
+            (message.id > 0
+                && message.media.is_some()
+                && message.media_pending()
+                && !state.photo_previews.contains_key(&message.id))
+            .then_some(message.id)
         })
         .collect();
     let avatar_candidates: Vec<_> = messages
@@ -512,6 +517,7 @@ pub fn view(
             build_rows(
                 messages,
                 FeedOptions {
+                    photo_previews: &state.photo_previews,
                     poll_selection: poll_selection.clone(),
                     chat_width,
                     scale,
@@ -569,8 +575,9 @@ fn grouped_pair(first: &Message, second: &Message) -> bool {
         && second.date.saturating_sub(first.date) < 300
 }
 
-fn build_rows(messages: &[Message], options: FeedOptions) -> Element<'static, UiMessage> {
+fn build_rows(messages: &[Message], options: FeedOptions<'_>) -> Element<'static, UiMessage> {
     let FeedOptions {
+        photo_previews,
         poll_selection,
         chat_width,
         scale,
@@ -664,6 +671,7 @@ fn build_rows(messages: &[Message], options: FeedOptions) -> Element<'static, Ui
             message,
             &tokens,
             BubbleOptions {
+                photo_preview: photo_previews.get(&message.id).copied(),
                 selected: poll_selection
                     .as_ref()
                     .filter(|(chat, id, _)| *chat == message.chat_id && *id == message.id)
@@ -905,6 +913,7 @@ fn bubble(
     options: BubbleOptions<'_>,
 ) -> Element<'static, UiMessage> {
     let BubbleOptions {
+        photo_preview,
         selected,
         show_sender,
         show_avatar,
@@ -1060,26 +1069,34 @@ fn bubble(
             .center_x(media_width)
             .center_y(media_height)
             .into()
+        } else if kind == MediaKind::Photo && message.id > 0 {
+            let load = button(text(preview_label(photo_preview)).size(12))
+                .style(ThemeTokens::flat_button(tokens.header_bg, tokens.link))
+                .on_press_maybe(
+                    (!matches!(photo_preview, Some(PhotoPreview::Loading(_)))).then_some(
+                        UiMessage::Action(tg_app::UserAction::LoadPhotoPreview {
+                            chat: message.chat_id,
+                            message_id: message.id,
+                        }),
+                    ),
+                );
+            let open = button(text("Open photo").size(12))
+                .on_press(UiMessage::OpenPhoto {
+                    chat: message.chat_id,
+                    id: message.id,
+                })
+                .style(ThemeTokens::flat_button(tokens.header_bg, tokens.text));
+            container(column![load, open].align_x(iced::Center).spacing(4))
+                .center_x(media_width.max(120))
+                .center_y(media_height.max(68))
+                .style(ThemeTokens::panel(tokens.header_bg))
+                .into()
         } else {
-            let placeholder = container(
-                text(format!("{} loading…", kind.label()))
-                    .size(12)
-                    .color(tokens.muted),
-            )
-            .center_x(media_width)
-            .center_y(media_height)
-            .style(ThemeTokens::panel(tokens.header_bg));
-            if kind == MediaKind::Photo {
-                button(placeholder)
-                    .on_press(UiMessage::OpenPhoto {
-                        chat: message.chat_id,
-                        id: message.id,
-                    })
-                    .style(ThemeTokens::flat_button(tokens.chat_bg, tokens.text))
-                    .into()
-            } else {
-                placeholder.into()
-            }
+            container(text(kind.label()).size(12).color(tokens.muted))
+                .center_x(media_width)
+                .center_y(media_height)
+                .style(ThemeTokens::panel(tokens.header_bg))
+                .into()
         };
         body = body.push(media);
     }
@@ -1254,6 +1271,14 @@ fn avatar_widget(
         .into()
 }
 
+fn preview_label(status: Option<PhotoPreview>) -> &'static str {
+    match status {
+        None => "Load preview",
+        Some(PhotoPreview::Loading(_)) => "Photo loading…",
+        Some(PhotoPreview::Failed) => "Retry preview",
+    }
+}
+
 fn sticker_fallback(message: &Message) -> (&str, u32) {
     message
         .sticker_emoji()
@@ -1317,6 +1342,16 @@ fn visible_media_requests(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn photo_progress_requires_an_active_request() {
+        assert_eq!(preview_label(None), "Load preview");
+        assert_eq!(preview_label(Some(PhotoPreview::Failed)), "Retry preview");
+        assert_eq!(
+            preview_label(Some(PhotoPreview::Loading(std::time::Instant::now()))),
+            "Photo loading…"
+        );
+    }
 
     #[test]
     fn visible_requests_follow_the_scroll_from_the_top() {
@@ -1677,6 +1712,7 @@ mod tests {
             message.text = "a fairly long plain message that wraps onto a second line here".into();
             message.rich_text = rich_text;
             let options = BubbleOptions {
+                photo_preview: None,
                 selected: None,
                 show_sender: true,
                 show_avatar: true,
