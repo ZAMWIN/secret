@@ -75,6 +75,7 @@ pub struct Worker<C: TgClient> {
 
 enum RetryMedia {
     File(PathBuf),
+    Photo(crate::paste::Photo, Option<crate::paste::Temporary>),
     Sticker(crate::model::StickerRef),
 }
 
@@ -109,6 +110,7 @@ struct SendOutcome {
 
 /// Result of one background attachment upload.
 struct UploadOutcome {
+    temporary: Option<crate::paste::Temporary>,
     chat: i64,
     random_id: i64,
     result: anyhow::Result<Message>,
@@ -408,6 +410,12 @@ impl<C: TgClient> Worker<C> {
                 }
             }
             UserAction::Attach { chat, path } => self.attach(chat, path),
+            UserAction::SendPhoto { chat, photo } => {
+                let mut placeholder = Self::attachment_row(chat, MediaKind::Photo, String::new());
+                placeholder.media_dimensions = Some((photo.preview.width, photo.preview.height));
+                placeholder.media_image = Some(Arc::clone(&photo.preview));
+                self.upload_photo(placeholder, photo);
+            }
             UserAction::Delete { chat, id, revoke } => {
                 if id <= 0
                     || !self
@@ -863,6 +871,7 @@ impl<C: TgClient> Worker<C> {
                     message.state = SendState::Sending;
                     match self.retry_media.remove(&message.random_id) {
                         Some(RetryMedia::File(path)) => self.upload(message, path),
+                        Some(RetryMedia::Photo(photo, _)) => self.upload_photo(message, photo),
                         Some(RetryMedia::Sticker(sticker)) => {
                             self.deliver_sticker(message, sticker);
                         }
@@ -1529,7 +1538,16 @@ impl<C: TgClient> Worker<C> {
     fn accept_send(&mut self, mut message: Message) {
         let chat = message.chat_id;
         let id = message.id;
-        let sent_media = self.retry_media.remove(&message.random_id).is_some();
+        let media = self.retry_media.remove(&message.random_id);
+        let sent_media = media.is_some();
+        if let Some(RetryMedia::Photo(photo, _)) = media {
+            if !message.edited
+                && message.media == Some(MediaKind::Photo)
+                && message.media_image.is_none()
+            {
+                message.media_image = Some(photo.preview);
+            }
+        }
         message.state = SendState::Sent;
         self.apply(Delta::MessageUpsert(message));
         if sent_media
@@ -1549,12 +1567,19 @@ impl<C: TgClient> Worker<C> {
     /// A large photo or video must never stall the biased select loop: actions
     /// and live events keep flowing while the upload runs.
     fn attach(&mut self, chat: i64, path: PathBuf) {
-        let random_id = rand::thread_rng().gen_range(1..i64::MAX);
         let name = path.file_name().map_or_else(
             || "Attachment".into(),
             |name| name.to_string_lossy().into_owned(),
         );
-        let placeholder = Message {
+        self.upload(
+            Self::attachment_row(chat, MediaKind::from_path(&path), name),
+            path,
+        );
+    }
+
+    fn attachment_row(chat: i64, kind: MediaKind, name: String) -> Message {
+        let random_id = rand::thread_rng().gen_range(1..i64::MAX);
+        Message {
             id: -random_id,
             chat_id: chat,
             sender_id: 1,
@@ -1567,7 +1592,7 @@ impl<C: TgClient> Worker<C> {
             outgoing: true,
             state: SendState::Sending,
             reply: None,
-            media: Some(crate::model::MediaKind::from_path(&path)),
+            media: Some(kind),
             media_dimensions: None,
             media_path: None,
             media_image: None,
@@ -1577,8 +1602,36 @@ impl<C: TgClient> Worker<C> {
             media_duration: 0,
             author_signature: String::new(),
             random_id,
-        };
-        self.upload(placeholder, path);
+        }
+    }
+
+    fn upload_photo(&mut self, placeholder: Message, photo: crate::paste::Photo) {
+        let chat = placeholder.chat_id;
+        let random_id = placeholder.random_id;
+        self.retry_media
+            .insert(random_id, RetryMedia::Photo(photo.clone(), None));
+        self.apply(Delta::MessageUpsert(placeholder));
+        let client = Arc::clone(&self.client);
+        let out = self.uploads_tx.clone();
+        tokio::spawn(async move {
+            let size = (photo.width, photo.height);
+            let mut temporary = None;
+            let result = async {
+                let file = tokio::task::spawn_blocking(move || photo.write()).await??;
+                let sent = client
+                    .send_photo(chat, file.path.clone(), size, random_id)
+                    .await?;
+                temporary = Some(file);
+                Ok(sent)
+            }
+            .await;
+            let _ = out.send(UploadOutcome {
+                chat,
+                random_id,
+                result,
+                temporary,
+            });
+        });
     }
 
     fn upload(&mut self, placeholder: Message, path: PathBuf) {
@@ -1592,6 +1645,7 @@ impl<C: TgClient> Worker<C> {
         tokio::spawn(async move {
             let result = client.send_file(chat, path, random_id).await;
             let _ = out.send(UploadOutcome {
+                temporary: None,
                 chat,
                 random_id,
                 result,
@@ -1609,6 +1663,11 @@ impl<C: TgClient> Worker<C> {
         match outcome.result {
             Ok(mut message) => {
                 if message.state == SendState::Sending {
+                    if let Some(RetryMedia::Photo(_, file)) =
+                        self.retry_media.get_mut(&outcome.random_id)
+                    {
+                        *file = outcome.temporary;
+                    }
                     return;
                 }
                 message.random_id = outcome.random_id;
@@ -2019,6 +2078,9 @@ impl<C: TgClient> Worker<C> {
                 code,
                 error,
             } => {
+                if let Some(RetryMedia::Photo(_, file)) = self.retry_media.get_mut(&random_id) {
+                    *file = None;
+                }
                 let found = self
                     .state
                     .messages
@@ -3042,6 +3104,113 @@ mod tests {
             saw_cleared |= delta == Delta::CacheCleared;
         }
         assert!(saw_cleared);
+    }
+
+    #[tokio::test]
+    async fn clipboard_photo_preserves_pixels_in_either_echo_order() {
+        for echo_first in [true, false] {
+            let mock = MockTg::new();
+            let (_tx, rx) = mpsc::unbounded_channel();
+            let (out, _) = mpsc::unbounded_channel();
+            let mut worker = Worker::new(mock.clone(), mock.subscribe(), rx, out);
+            worker.apply(Delta::Selected(Some(13)));
+            let photo = crate::paste::Photo::from_rgba(2, 2, vec![123; 16]).expect("photo");
+            worker
+                .handle(UserAction::SendPhoto { chat: 13, photo })
+                .await;
+            let outcome = worker.uploads.recv().await.expect("upload");
+            let echo = worker.live.try_recv().expect("echo");
+            if echo_first {
+                worker.live_event(echo).await;
+                worker.finish_upload(outcome);
+            } else {
+                worker.finish_upload(outcome);
+                worker.live_event(echo).await;
+            }
+            assert_eq!(worker.state.open_messages().len(), 1);
+            assert!(
+                worker.state.open_messages()[0].media_image.is_some(),
+                "echo_first={echo_first}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn clipboard_photo_drops_pending_file_on_failure_and_retries_once() {
+        let mock = MockTg::new();
+        let (_tx, rx) = mpsc::unbounded_channel();
+        let (out, _) = mpsc::unbounded_channel();
+        let mut worker = Worker::new(mock.clone(), mock.subscribe(), rx, out);
+        worker.apply(Delta::Selected(Some(13)));
+        let photo = crate::paste::Photo::from_rgba(2, 2, vec![123; 16]).expect("photo");
+        let pending = Worker::<MockTg>::attachment_row(13, MediaKind::Photo, String::new());
+        let random_id = pending.random_id;
+        let id = pending.id;
+        worker.apply(Delta::MessageUpsert(pending.clone()));
+        let file = photo.write().expect("fixture");
+        let path = file.path.clone();
+        worker
+            .retry_media
+            .insert(random_id, RetryMedia::Photo(photo, None));
+        worker.finish_upload(UploadOutcome {
+            chat: 13,
+            random_id,
+            result: Ok(pending),
+            temporary: Some(file),
+        });
+        assert!(path.is_file());
+        worker
+            .live_event(LiveEvent::SendFailed {
+                random_id,
+                code: 400,
+                error: "failed".into(),
+            })
+            .await;
+        assert!(!path.exists());
+        assert_eq!(worker.state.open_messages()[0].state, SendState::Failed);
+        for _ in 0..2 {
+            worker.handle(UserAction::Retry { chat: 13, id }).await;
+        }
+        let outcome = worker.uploads.recv().await.expect("retry");
+        assert!(outcome.temporary.is_some());
+        worker.finish_upload(outcome);
+        assert!(worker.retry_media.is_empty());
+        assert_eq!(worker.state.open_messages().len(), 1);
+        assert_eq!(worker.state.open_messages()[0].state, SendState::Sent);
+        assert_eq!(
+            mock.history(13, i64::MAX, 10).await.expect("history").len(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn clipboard_photo_uses_one_upload_with_preview_and_cleans_up_on_ack() {
+        let mock = MockTg::new();
+        let (_tx, rx) = mpsc::unbounded_channel();
+        let (out, _) = mpsc::unbounded_channel();
+        let mut worker = Worker::new(mock.clone(), mock.subscribe(), rx, out);
+        worker.apply(Delta::Selected(Some(13)));
+        let photo = crate::paste::Photo::from_rgba(2, 2, vec![123; 16]).expect("photo");
+        worker
+            .handle(UserAction::SendPhoto { chat: 13, photo })
+            .await;
+        let row = &worker.state.open_messages()[0];
+        assert!(row.media_image.is_some());
+        assert!(row.text.is_empty());
+        let outcome = worker.uploads.recv().await.expect("upload");
+        let path = outcome.temporary.as_ref().expect("temporary").path.clone();
+        assert!(path.is_file());
+        worker.apply(Delta::Selected(Some(10)));
+        worker.finish_upload(outcome);
+        assert!(!path.exists());
+        assert_eq!(
+            mock.history(13, i64::MAX, 10).await.expect("history").len(),
+            1
+        );
+        let row = &worker.state.messages[&13][0];
+        assert_eq!(row.media, Some(MediaKind::Photo));
+        assert_eq!(row.state, SendState::Sent);
+        assert!(row.media_image.is_some());
     }
 
     #[tokio::test]

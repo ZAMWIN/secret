@@ -1508,6 +1508,17 @@ impl TgClient for TdTg {
         .await
     }
 
+    async fn send_photo(
+        &self,
+        chat: ChatId,
+        path: PathBuf,
+        (width, height): (i32, i32),
+        token: i64,
+    ) -> Result<Message> {
+        self.send_attachment(chat, token, photo_content(path, width, height))
+            .await
+    }
+
     async fn send_file(&self, chat_id: ChatId, path: PathBuf, random_id: i64) -> Result<Message> {
         let content = tdlib_rs::enums::InputMessageContent::InputMessageDocument(
             tdlib_rs::types::InputMessageDocument {
@@ -1520,20 +1531,7 @@ impl TgClient for TdTg {
                 caption: None,
             },
         );
-        let sent = td_core::call_mutating(tdlib_rs::functions::send_message(
-            chat_id,
-            None,
-            None,
-            None,
-            content,
-            self.client.id(),
-        ))
-        .await?;
-        let tdlib_rs::enums::Message::Message(sent) = sent;
-        let ack = self.accepted(&sent, random_id).await?;
-        let mut row = map_message(&sent);
-        row.id = ack.id;
-        Ok(row)
+        self.send_attachment(chat_id, random_id, content).await
     }
 
     async fn forward(&self, from: ChatId, ids: Vec<MsgId>, to: ChatId) -> Result<Vec<Message>> {
@@ -1740,7 +1738,45 @@ impl TgClient for TdTg {
     }
 }
 
+fn photo_content(path: PathBuf, width: i32, height: i32) -> tdlib_rs::enums::InputMessageContent {
+    tdlib_rs::enums::InputMessageContent::InputMessagePhoto(tdlib_rs::types::InputMessagePhoto {
+        photo: tdlib_rs::enums::InputFile::Local(tdlib_rs::types::InputFileLocal {
+            path: path.to_string_lossy().into_owned(),
+        }),
+        thumbnail: None,
+        added_sticker_file_ids: Vec::new(),
+        width,
+        height,
+        caption: None,
+        show_caption_above_media: false,
+        self_destruct_type: None,
+        has_spoiler: false,
+    })
+}
+
 impl TdTg {
+    async fn send_attachment(
+        &self,
+        chat_id: ChatId,
+        random_id: i64,
+        content: tdlib_rs::enums::InputMessageContent,
+    ) -> Result<Message> {
+        let sent = td_core::call_mutating(tdlib_rs::functions::send_message(
+            chat_id,
+            None,
+            None,
+            None,
+            content,
+            self.client.id(),
+        ))
+        .await?;
+        let tdlib_rs::enums::Message::Message(sent) = sent;
+        let ack = self.accepted(&sent, random_id).await?;
+        let mut row = map_message(&sent);
+        row.id = ack.id;
+        Ok(row)
+    }
+
     async fn search_hits(&self, messages: Vec<tdlib_rs::types::Message>) -> Result<Vec<SearchHit>> {
         let mut hits = Vec::with_capacity(messages.len());
         let mut titles = std::collections::HashMap::new();
@@ -3230,6 +3266,17 @@ mod tests {
         // Empty host, with and without credentials.
         assert_eq!(super::socks5_addr("socks5://:1080"), None);
         assert_eq!(super::socks5_addr("socks5://user:pass@:9050"), None);
+    }
+
+    #[test]
+    fn clipboard_uses_a_photo_without_a_filename_caption() {
+        let content = super::photo_content("fixture.png".into(), 2, 3);
+        let tdlib_rs::enums::InputMessageContent::InputMessagePhoto(photo) = content else {
+            panic!("expected photo")
+        };
+        assert!(matches!(photo.photo, tdlib_rs::enums::InputFile::Local(_)));
+        assert_eq!((photo.width, photo.height), (2, 3));
+        assert!(photo.caption.is_none());
     }
 
     #[test]

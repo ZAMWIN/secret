@@ -176,6 +176,8 @@ pub struct App {
     /// Message waiting for destination chats, collected until confirmed.
     forwarding: Option<Forwarding>,
     photo_viewer: Option<PhotoViewer>,
+    paste_epoch: u64,
+    pasted_photo: Option<PastedPhoto>,
     /// Last opt-in perf snapshot; only used when `TG_RS_PERF=1`.
     last_perf_snapshot: Option<Instant>,
 }
@@ -324,6 +326,8 @@ impl App {
             ),
             start_minimized_sent: false,
             photo_viewer: None,
+            paste_epoch: 0,
+            pasted_photo: None,
             last_perf_snapshot: None,
             state,
             actions: None,
@@ -362,7 +366,31 @@ pub fn new() -> App {
     App::default()
 }
 
+struct PastedPhoto {
+    chat: i64,
+    photo: tg_app::paste::Photo,
+    handle: image::Handle,
+}
+
 impl App {
+    fn can_paste(&self, chat: i64, epoch: u64) -> bool {
+        self.state.selected == Some(chat)
+            && self.paste_epoch == epoch
+            && self.state.login == LoginStep::LoggedIn
+            && self.pasted_photo.is_none()
+            && !self.settings_open
+            && !self.drawer_open
+            && !self.about_open
+            && self.photo_viewer.is_none()
+            && self.menu.is_none()
+            && self.confirm.is_none()
+    }
+
+    fn cancel_paste(&mut self) {
+        self.paste_epoch = self.paste_epoch.wrapping_add(1);
+        self.pasted_photo = None;
+    }
+
     fn emoji_close(&mut self) {
         if self.state.emoji_open {
             send(self, UserAction::CloseEmoji);
@@ -491,6 +519,9 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
                 _ => None,
             };
             let reset_feed = matches!(&delta, Delta::Selected(id) if *id != selected);
+            if matches!(delta, Delta::Selected(_)) {
+                app.cancel_paste();
+            }
             if matches!(&delta, Delta::Selected(id) if *id != selected) {
                 app.photo_viewer = None;
             }
@@ -730,6 +761,17 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::Action(action) => {
+            if matches!(
+                action,
+                UserAction::SelectChat(_) | UserAction::Logout | UserAction::BeginEdit { .. }
+            ) {
+                app.cancel_paste();
+            }
+            if app.pasted_photo.is_some()
+                && matches!(action, UserAction::Send { .. } | UserAction::Edit { .. })
+            {
+                return Task::none();
+            }
             if matches!(action, UserAction::CloseEmoji) {
                 app.emoji_close();
                 return operation::focus(composer::input_id());
@@ -857,7 +899,100 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
                 Task::none()
             }
         }
+        Message::ComposerPaste(text) => {
+            if app.pasted_photo.is_some() {
+                return Task::none();
+            }
+            // Iced reports the entire field after a paste. An image-only paste
+            // inserts no characters and can remove the current selection.
+            if !empty_insertion(&app.state.draft, &text) {
+                return update(app, Message::ComposerInput(text));
+            }
+            let Some(chat) = app.state.selected else {
+                return Task::none();
+            };
+            if !app.can_paste(chat, app.paste_epoch) {
+                return Task::none();
+            }
+            app.cancel_paste();
+            let epoch = app.paste_epoch;
+            let replacement = (text != app.state.draft).then_some(text);
+            Task::perform(clipboard_paste(replacement), move |result| match result {
+                Ok(ClipboardPaste::Text(text)) => Message::ClipboardText { chat, epoch, text },
+                Ok(ClipboardPaste::Image(photo)) => Message::ClipboardPhoto {
+                    chat,
+                    epoch,
+                    photo: Ok(photo),
+                },
+                Err(reason) => Message::ClipboardPhoto {
+                    chat,
+                    epoch,
+                    photo: Err(reason),
+                },
+            })
+        }
+        Message::ClipboardText { chat, epoch, text } => {
+            if app.can_paste(chat, epoch) {
+                return update(app, Message::ComposerInput(text));
+            }
+            Task::none()
+        }
+        Message::ClipboardPhoto { chat, epoch, photo } => {
+            if !app.can_paste(chat, epoch) || app.state.editing.is_some() {
+                return Task::none();
+            }
+            app.cancel_paste();
+            match photo {
+                Ok(Some(photo)) => {
+                    app.emoji_close();
+                    // Keep unconfirmed clipboard pixels out of the long-lived feed cache.
+                    let p = &photo.preview;
+                    let handle = image::Handle::from_rgba(p.width, p.height, p.rgba.to_vec());
+                    app.pasted_photo = Some(PastedPhoto {
+                        chat,
+                        photo,
+                        handle,
+                    });
+                }
+                Ok(None) => {}
+                Err(reason) => {
+                    app.notice = reason.into();
+                    app.notice_since = Some(Instant::now());
+                }
+            }
+            Task::none()
+        }
+        Message::CancelPaste => {
+            app.cancel_paste();
+            operation::focus(composer::input_id())
+        }
+        Message::ConfirmPaste => {
+            let Some(pending) = app.pasted_photo.as_ref() else {
+                return Task::none();
+            };
+            let chat = pending.chat;
+            if app.state.selected != Some(chat) || app.state.login != LoginStep::LoggedIn {
+                return Task::none();
+            }
+            if !send(
+                app,
+                UserAction::SendPhoto {
+                    chat,
+                    photo: pending.photo.clone(),
+                },
+            ) {
+                app.notice = "Not connected — photo kept".into();
+                return Task::none();
+            }
+            app.cancel_paste();
+            app.show_latest = false;
+            Task::batch([feed::latest(), operation::focus(composer::input_id())])
+        }
         Message::ComposerInput(text) => {
+            if app.pasted_photo.is_some() {
+                return Task::none();
+            }
+            app.cancel_paste();
             app.state.apply(Delta::Draft(text));
             let task = save_draft(app);
             let now = Instant::now();
@@ -1887,6 +2022,50 @@ fn finish_drafts(app: &mut App) -> Task<Message> {
     Task::batch([write_drafts(app), write_preferences(app)])
 }
 
+fn empty_insertion(before: &str, after: &str) -> bool {
+    if after.len() > before.len() {
+        return false;
+    }
+    let common = before
+        .bytes()
+        .zip(after.bytes())
+        .take_while(|(a, b)| a == b)
+        .count();
+    before.as_bytes().ends_with(&after.as_bytes()[common..])
+}
+
+enum ClipboardPaste {
+    Text(String),
+    Image(Option<tg_app::paste::Photo>),
+}
+
+async fn clipboard_paste(replacement: Option<String>) -> Result<ClipboardPaste, &'static str> {
+    tokio::task::spawn_blocking(move || {
+        let mut clipboard = arboard::Clipboard::new().map_err(|_| "Clipboard unavailable")?;
+        // Replacing a selection with a shorter substring can look like a deletion.
+        // Only use the edited field from Iced, never insert text from a later read.
+        if let Some(text) = replacement {
+            if clipboard
+                .get_text()
+                .is_ok_and(|s| s.chars().any(|c| !c.is_control()))
+            {
+                return Ok(ClipboardPaste::Text(text));
+            }
+        }
+        let image = match clipboard.get_image() {
+            Ok(image) => image,
+            Err(arboard::Error::ContentNotAvailable) => return Ok(ClipboardPaste::Image(None)),
+            Err(_) => return Err("Could not read the clipboard image"),
+        };
+        drop(clipboard);
+        tg_app::paste::Photo::from_rgba(image.width, image.height, image.bytes.into_owned())
+            .map(|photo| ClipboardPaste::Image(Some(photo)))
+            .map_err(|_| "Unsupported image size or format")
+    })
+    .await
+    .map_err(|_| "Could not prepare the photo")?
+}
+
 async fn pick_file() -> Option<std::path::PathBuf> {
     tokio::task::spawn_blocking(|| {
         rfd::FileDialog::new()
@@ -1938,6 +2117,7 @@ fn write_preferences(app: &mut App) -> Task<Message> {
 }
 
 fn reset_account(app: &mut App) {
+    app.cancel_paste();
     let _ = update(app, Message::ProxyCancel);
     app.proxy_menu = None;
     if app.state.unread_total != 0 {
@@ -2021,6 +2201,10 @@ fn key_event(app: &mut App, event: keyboard::Event) -> Task<Message> {
         return Task::none();
     };
     if matches!(key, keyboard::Key::Named(keyboard::key::Named::Escape)) {
+        if app.pasted_photo.is_some() {
+            return update(app, Message::CancelPaste);
+        }
+        app.cancel_paste();
         if app.state.emoji_open && !app.settings_open && !app.drawer_open && !app.about_open {
             return update(app, Message::Action(UserAction::CloseEmoji));
         }
@@ -2056,7 +2240,7 @@ fn key_event(app: &mut App, event: keyboard::Event) -> Task<Message> {
         }
         return Task::none();
     }
-    if app.menu.is_some() {
+    if app.pasted_photo.is_some() || app.menu.is_some() {
         return Task::none();
     }
     let logged_in = matches!(app.state.login, LoginStep::LoggedIn);
@@ -2296,7 +2480,32 @@ pub fn view(app: &App) -> Element<'_, Message> {
         }
         _ => {}
     }
-    let modal = if let Some(card) = deletion {
+    let modal = if let Some(pending) = &app.pasted_photo {
+        let preview = image(pending.handle.clone())
+            .width(app.window_width.saturating_sub(72).min(460))
+            .height(app.window_height.saturating_sub(165).min(360))
+            .content_fit(ContentFit::Contain);
+        let controls = row![
+            Space::new().width(Fill),
+            button("Cancel")
+                .on_press(Message::CancelPaste)
+                .style(Tokens::flat_button(tokens.header_bg, tokens.link)),
+            button("Send").on_press(Message::ConfirmPaste)
+        ]
+        .spacing(10);
+        let card = container(
+            column![
+                text("Send photo").size(17).color(tokens.text),
+                preview,
+                controls
+            ]
+            .spacing(12),
+        )
+        .width(app.window_width.saturating_sub(32).min(500))
+        .padding(20)
+        .style(Tokens::panel(tokens.header_bg));
+        Some((center_widget(opaque(card)).into(), Message::CancelPaste))
+    } else if let Some(card) = deletion {
         Some((center_widget(opaque(card)).into(), Message::CloseMenu))
     } else if let Some(card) = confirm_card(app, &tokens) {
         Some((center_widget(opaque(card)).into(), Message::ConfirmNo))
@@ -5114,6 +5323,118 @@ mod tests {
         let _ = update(&mut app, Message::CycleProxyRoute);
         assert_eq!(app.login_value, "+79123456789");
         assert_eq!(app.state.login, LoginStep::Phone);
+    }
+
+    #[test]
+    fn paste_over_selection_distinguishes_text_from_no_insert_and_drops_stale_text() {
+        let mut app = App {
+            mode: Mode::Mock,
+            ..App::default()
+        };
+        app.state.login = LoginStep::LoggedIn;
+        app.state.selected = Some(10);
+        app.state.draft = "abcdef".into();
+        let _ = update(&mut app, Message::ComposerPaste("abc".into()));
+        let epoch = app.paste_epoch;
+        assert_eq!(app.state.draft, "abcdef");
+        let result = Message::ClipboardText {
+            chat: 10,
+            epoch,
+            text: "abc".into(),
+        };
+        let _ = update(&mut app, result.clone());
+        assert_eq!(app.state.draft, "abc");
+        let _ = update(&mut app, Message::ComposerInput("new".into()));
+        let _ = update(&mut app, result);
+        assert_eq!(app.state.draft, "new");
+        let _ = update(&mut app, Message::ComposerPaste("photo.png".into()));
+        assert_eq!(app.state.draft, "photo.png");
+        let _ = update(&mut app, Message::ComposerPaste("🙂".into()));
+        assert_eq!(app.state.draft, "🙂");
+        assert!(app.pasted_photo.is_none());
+    }
+
+    #[test]
+    fn pasted_photo_cancel_releases_unconfirmed_pixels() {
+        let mut app = App::default();
+        app.state.login = LoginStep::LoggedIn;
+        app.state.selected = Some(10);
+        let photo = tg_app::paste::Photo::from_rgba(2, 2, vec![123; 16]).expect("photo");
+        let weak = Arc::downgrade(&photo.preview);
+        let _ = update(
+            &mut app,
+            Message::ClipboardPhoto {
+                chat: 10,
+                epoch: 0,
+                photo: Ok(Some(photo)),
+            },
+        );
+        assert!(app.pasted_photo.is_some());
+        let _ = view(&app);
+        let _ = update(&mut app, Message::CancelPaste);
+        assert!(weak.upgrade().is_none());
+    }
+
+    #[test]
+    fn pasted_photo_needs_confirmation_and_rejects_late_results() {
+        let mut app = App::default();
+        app.mode = Mode::Mock;
+        app.state.login = LoginStep::LoggedIn;
+        app.state.selected = Some(10);
+        app.state.draft = "keep".into();
+        let (actions, mut rx) = mpsc::unbounded_channel();
+        app.actions = Some(Arc::new(actions));
+        let photo = tg_app::paste::Photo::from_rgba(2, 2, vec![255; 16]).expect("photo");
+        let _ = update(&mut app, Message::ComposerPaste("keep".into()));
+        let epoch = app.paste_epoch;
+        let result = Message::ClipboardPhoto {
+            chat: 10,
+            epoch,
+            photo: Ok(Some(photo)),
+        };
+        let _ = update(&mut app, result.clone());
+        assert!(app.pasted_photo.is_some());
+        assert!(rx.try_recv().is_err());
+        let _ = update(&mut app, Message::CancelPaste);
+        assert_eq!(app.state.draft, "keep");
+        assert!(app.pasted_photo.is_none());
+        let _ = update(&mut app, Message::ComposerPaste("keep".into()));
+        let epoch = app.paste_epoch;
+        let photo = tg_app::paste::Photo::from_rgba(2, 2, vec![255; 16]).expect("photo");
+        let _ = update(
+            &mut app,
+            Message::ClipboardPhoto {
+                chat: 10,
+                epoch,
+                photo: Ok(Some(photo)),
+            },
+        );
+        let _ = update(&mut app, Message::ConfirmPaste);
+        let _ = update(&mut app, Message::ConfirmPaste);
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(UserAction::SendPhoto { chat: 10, .. })
+        ));
+        assert!(rx.try_recv().is_err());
+        let _ = update(&mut app, Message::ComposerPaste("keep".into()));
+        let epoch = app.paste_epoch;
+        let _ = update(&mut app, Message::Delta(Delta::Selected(Some(11))));
+        let _ = update(&mut app, Message::Delta(Delta::Selected(Some(10))));
+        let photo = tg_app::paste::Photo::from_rgba(2, 2, vec![255; 16]).expect("photo");
+        let _ = update(
+            &mut app,
+            Message::ClipboardPhoto {
+                chat: 10,
+                epoch,
+                photo: Ok(Some(photo)),
+            },
+        );
+        assert!(app.pasted_photo.is_none());
+        let _ = update(
+            &mut app,
+            Message::ComposerPaste("https://example.org/image.png".into()),
+        );
+        assert_eq!(app.state.draft, "https://example.org/image.png");
     }
 
     #[test]

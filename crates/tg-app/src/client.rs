@@ -369,6 +369,16 @@ pub trait TgClient: Send + Sync + 'static {
         id: MsgId,
         text: String,
     ) -> impl Future<Output = anyhow::Result<()>> + Send;
+    /// Send a confirmed clipboard photo without a filename caption.
+    fn send_photo(
+        &self,
+        _chat: ChatId,
+        _path: PathBuf,
+        _size: (i32, i32),
+        _token: i64,
+    ) -> impl Future<Output = anyhow::Result<Message>> + Send {
+        async { anyhow::bail!("photo uploads unavailable on this backend") }
+    }
     /// Upload `path` and send it to `chat_id`, returning the sent message.
     fn send_file(
         &self,

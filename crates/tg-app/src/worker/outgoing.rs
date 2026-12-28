@@ -164,6 +164,7 @@ impl Outgoing {
             .position(|(_, old)| (old.chat_id, old.id) == key);
         if row.random_id != 0 {
             if let Some((_, mut server)) = existing.and_then(|i| self.echoes.remove(i)) {
+                keep_delivery(&mut server, row);
                 server.random_id = row.random_id;
                 if server.state != SendState::Read {
                     server.state = row.state;

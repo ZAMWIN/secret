@@ -183,6 +183,14 @@ change and a separate server echo may never arrive. A non-cache
 retire the placeholder and the pending registration in that case.
 See [outgoing message identity](decisions/DECISIONS.md#outgoing-message-identity-2026-12-29).
 
+For a confirmed clipboard photo, use `send_message` with the **1.8.61**
+`InputMessagePhoto` fields: `InputFile::Local` in `photo`, width and height
+on the same object, no caption. The newer nested `inputPhoto` shape in the
+reference checkout is incompatible with this pin. Limit the PNG to 10 MB,
+the sum of dimensions to 10,000 px and the aspect ratio to 20:1. Keep the
+source available through a pending result until success, failure or removal.
+See [clipboard lifetime](decisions/DECISIONS.md#clipboard-photos-2026-12-29).
+
 Folder announcements arrive only as `updateChatFolders` pushes (there
 is no `getChatFolders` pull function in the pinned 1.8.61 schema).
 `LiveBridge::spawn` therefore subscribes to the td-core broadcast

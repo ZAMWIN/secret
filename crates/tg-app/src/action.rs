@@ -10,6 +10,11 @@ pub enum UserAction {
     /// Load folders, dialogs and the first conversation at startup.
     Bootstrap,
     SelectChat(ChatId),
+    /// A clipboard image explicitly confirmed by the sender.
+    SendPhoto {
+        chat: ChatId,
+        photo: crate::paste::Photo,
+    },
     SelectFolder(i64),
     SetQuery {
         query: String,

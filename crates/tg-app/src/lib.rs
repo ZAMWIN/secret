@@ -11,6 +11,7 @@ pub mod emoji;
 pub mod layout_config;
 pub mod mock;
 pub mod model;
+pub mod paste;
 pub mod persist;
 pub mod proxy;
 pub mod reads;

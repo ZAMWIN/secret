@@ -174,6 +174,16 @@ The bridge keeps full mapped success messages in its existing early-ACK
 queue. A separate window of 64 deleted ids for ten seconds handles a
 deletion before registration without displacing early acknowledgements.
 
+## Clipboard photos (2026-12-29)
+
+The composer keeps a private preview until explicit confirmation. Preserve
+the draft separately and discard delayed clipboard reads after selection
+changes. Encode off the UI thread using the existing image crate. Create a
+unique upload file only on Send. Release it on a terminal result and keep
+the encoded bytes in the worker for a failed send's retry. Cleanup is best
+effort; a crash can leave a temporary file. Retry data does not survive a
+worker restart.
+
 ## OWNER DECISION settled 2026-12-16
 
 | Question | Decision | Rationale |

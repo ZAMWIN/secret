@@ -31,6 +31,7 @@ former checklist (fix-pass cases 41–57, T1–T24) is archived in
 | Feature | Current behavior | Verification |
 | --- | --- | --- |
 | Send acknowledgement | [Outgoing row reconciliation](decisions/DECISIONS.md#outgoing-message-identity-2026-12-29), including early confirmation and preview retention. | Auto: event permutations, history reload, retry, identical sends, deletion and chat switches. Manual-pending: delayed sends and reconnect on a live account. |
+| Clipboard photos (TDLib) | `Ctrl+V` in the composer opens a preview for image data. Send or cancel; text and links stay in the draft. | Auto: synthetic pixels, selection changes, confirmation, retry, cleanup and typed mapping. Manual-pending: native clipboard and live delivery on Windows and Arch/Hyprland. |
 | Deleted tombstones | Per-chat bounded (512); stale pages/refetches cannot resurrect rows | Auto: state tests; <!-- Manual-pending --> live check: live delete |
 | Server order/pins | Dialog order = `ChatPosition.order` desc (chat-id tiebreak); archive separate list | Auto: mapping tests; <!-- Manual-pending --> live check: live folders/pins |
 | LoadNewer / MessagesAppend + latch reset | Symmetric paging (newest kept on append), page-failure latch reset, bottom-triggered newer requests | Auto: paging tests; <!-- Manual-pending --> live check: live scroll both directions |

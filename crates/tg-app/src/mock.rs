@@ -888,67 +888,29 @@ impl TgClient for MockTg {
         })
     }
 
+    async fn send_photo(
+        &self,
+        chat: ChatId,
+        _path: std::path::PathBuf,
+        _size: (i32, i32),
+        _token: i64,
+    ) -> anyhow::Result<Message> {
+        self.mock_upload(chat, MediaKind::Photo, String::new())
+            .await
+    }
+
     async fn send_file(
         &self,
         chat_id: ChatId,
         path: std::path::PathBuf,
         _random_id: i64,
     ) -> anyhow::Result<Message> {
-        #[cfg(test)]
-        let (upload_gate, fail_uploads) = {
-            let data = self.lock();
-            if let Some(started) = &data.upload_started {
-                let _ = started.send(());
-            }
-            (data.upload_gate.clone(), data.fail_uploads)
-        };
-        #[cfg(test)]
-        if let Some(gate) = upload_gate {
-            gate.acquire()
-                .await
-                .map_err(|_| anyhow::anyhow!("fixture upload gate was closed"))?
-                .forget();
-        }
-        #[cfg(test)]
-        anyhow::ensure!(!fail_uploads, "fixture upload failed");
-
         let name = path.file_name().map_or_else(
             || "attachment".into(),
             |name| name.to_string_lossy().into_owned(),
         );
-        let media = MediaKind::from_path(&path);
-        let mut sent = Message {
-            id: 0,
-            chat_id,
-            sender_id: 1,
-            sender_name: "Me".into(),
-            sender_color: 0x52_88_c1,
-            text: name,
-            rich_text: None,
-            detail: None,
-            date: chrono::Utc::now().timestamp(),
-            outgoing: true,
-            state: SendState::Sent,
-            reply: None,
-            media: Some(media),
-            media_dimensions: None,
-            media_path: None,
-            media_image: None,
-            edited: false,
-            random_id: 0,
-            views: 0,
-            media_duration: 0,
-            author_signature: String::new(),
-            reactions: Vec::new(),
-        };
-        {
-            let mut data = self.lock();
-            sent.id = data.next_id;
-            data.next_id = data.next_id.saturating_add(1);
-            data.messages.entry(chat_id).or_default().push(sent.clone());
-        }
-        self.emit(LiveEvent::NewMessage(sent.clone()));
-        Ok(sent)
+        self.mock_upload(chat_id, MediaKind::from_path(&path), name)
+            .await
     }
 
     async fn edit(&self, chat_id: ChatId, id: MsgId, text: String) -> anyhow::Result<()> {
@@ -1307,6 +1269,65 @@ impl TgClient for MockTg {
             anyhow::ensure!(!data.fail_optimize, "fixture optimize failed");
         }
         Ok(0)
+    }
+}
+
+impl MockTg {
+    async fn mock_upload(
+        &self,
+        chat_id: ChatId,
+        media: MediaKind,
+        name: String,
+    ) -> anyhow::Result<Message> {
+        #[cfg(test)]
+        let (upload_gate, fail_uploads) = {
+            let data = self.lock();
+            if let Some(started) = &data.upload_started {
+                let _ = started.send(());
+            }
+            (data.upload_gate.clone(), data.fail_uploads)
+        };
+        #[cfg(test)]
+        if let Some(gate) = upload_gate {
+            gate.acquire()
+                .await
+                .map_err(|_| anyhow::anyhow!("fixture upload gate was closed"))?
+                .forget();
+        }
+        #[cfg(test)]
+        anyhow::ensure!(!fail_uploads, "fixture upload failed");
+        let mut sent = Message {
+            id: 0,
+            chat_id,
+            sender_id: 1,
+            sender_name: "Me".into(),
+            sender_color: 0x52_88_c1,
+            text: name,
+            rich_text: None,
+            detail: None,
+            date: chrono::Utc::now().timestamp(),
+            outgoing: true,
+            state: SendState::Sent,
+            reply: None,
+            media: Some(media),
+            media_dimensions: None,
+            media_path: None,
+            media_image: None,
+            edited: false,
+            random_id: 0,
+            views: 0,
+            media_duration: 0,
+            author_signature: String::new(),
+            reactions: Vec::new(),
+        };
+        {
+            let mut data = self.lock();
+            sent.id = data.next_id;
+            data.next_id = data.next_id.saturating_add(1);
+            data.messages.entry(chat_id).or_default().push(sent.clone());
+        }
+        self.emit(LiveEvent::NewMessage(sent.clone()));
+        Ok(sent)
     }
 }
 

@@ -64,6 +64,19 @@ pub enum Message {
     OpenPath(std::path::PathBuf),
     /// Composer text changed locally.
     ComposerInput(String),
+    ComposerPaste(String),
+    ClipboardText {
+        chat: i64,
+        epoch: u64,
+        text: String,
+    },
+    ClipboardPhoto {
+        chat: i64,
+        epoch: u64,
+        photo: Result<Option<tg_app::paste::Photo>, &'static str>,
+    },
+    ConfirmPaste,
+    CancelPaste,
     /// Search field changed; debounced before `CommitSearch`.
     SearchInput(String),
     /// Debounce timer fired; carries the query's epoch.

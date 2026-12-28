@@ -326,3 +326,7 @@
 
 - 2026-12-29 00:59 +04:00 - Auto: reproduced duplicate picker clicks and a panel surviving selection changes. Moved the picker into the conversation stack with its own scroll area and [bounded thumbnail loading](tdlib-cookbook.md#sticker-previews). Tested original identity for matching emoji, grid widths, draft retention and selection changes. Kept one-click send and close.
   Manual-pending - compare the picker with the reference screenshots in narrow and wide windows, check scroll isolation, focus, dismissal, cached stills and one send on both renderers.
+
+- 2026-12-29 01:28 +04:00 - Auto: [clipboard photo](decisions/DECISIONS.md#clipboard-photos-2026-12-29) fixtures reproduced preview loss on an early echo, retention in the UI cache after cancellation and a pending file surviving failure. Verified both echo orders, retry, selection changes, text replacement, double confirmation and the pinned TDLib photo mapping.
+  Formatting, strict Clippy, workspace tests, debug build, links and both Windows mock smokes passed. An additional temporary mock harness captured Iced frames in memory at 626×480 and 1160×740 logical pixels on tiny-skia and wgpu Vulkan. Sticker tiles appeared, the bottom 40 logical pixels stayed identical, and a synthetic photo appeared then disappeared on cancellation.
+  Manual-pending - paste a screenshot, a path and a URL on Windows and Arch/Hyprland. Cancel, send and reopen a photo, and retry a failed upload in the same session.

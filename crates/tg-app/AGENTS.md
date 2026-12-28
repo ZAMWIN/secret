@@ -12,6 +12,7 @@ Application state, user actions, worker, client boundary, persistence, and mock 
 - `src/layout_config.rs`
 - `src/mock.rs`
 - `src/model.rs`
+- `src/paste.rs` — clipboard photo validation, bounded previews and temporary upload ownership.
 - `src/persist.rs`
 - `src/proxy.rs` — route selection, recovery policy and Windows system proxy lookup.
 - `src/reads.rs`

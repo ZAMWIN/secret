@@ -58,6 +58,7 @@ pub fn view(state: &State, min_height: u16) -> Element<'_, Message> {
         .size(14)
         .id(input_id())
         .on_input(Message::ComposerInput)
+        .on_paste(Message::ComposerPaste)
         .on_submit_maybe(enter_submit)
         .padding([6, 4])
         .width(iced::Fill)
