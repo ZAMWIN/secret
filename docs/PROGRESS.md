@@ -371,3 +371,6 @@
 
 - 2026-12-30 23:50 +04:00 - [Feed layout](decisions/DECISIONS.md#feed-layout-2026-12-30). Auto: geometry fixtures cover short reactions, portrait captions and channel footers. Added quote, pin, poll count, document action and desktop argument fixtures. Profile copy uses the embedded icon.
   Manual-pending - compare live replies, captions, pin excerpts, poll results and document actions. Verify allowed media opens on Linux with a desktop handler installed.
+
+- 2026-12-31 00:15 +04:00 - [Telegram proxy invitations](decisions/DECISIONS.md#telegram-proxy-invitations-2026-12-31). Auto: tested decoding, invalid inputs, redacted click diagnostics, cancel and a repeated submit. A temporary 940×660 `--mock` window at 125% showed the group profile, wrapped bio, reply thumbnail and name, document, pin, open and closed polls, and SOCKS5 confirmation on tiny-skia and wgpu Vulkan. Cancel restored the exact previous feed pixels on each renderer.
+  Manual-pending - on a trusted test route check SOCKS5 and MTProto confirmation, cancellation and the active route after restart.

@@ -185,6 +185,13 @@ The bridge keeps full mapped success messages in its existing early-ACK
 queue. A separate window of 64 deleted ids for ten seconds handles a
 deletion before registration without displacing early acknowledgements.
 
+## Telegram proxy invitations (2026-12-31)
+
+Recognize Telegram proxy links before external dispatch. Malformed invitations
+stay local. Use the proxy editor's validation and present a read-only endpoint
+with an explicit Connect action, since adding a proxy also enables it. Do not
+print the URL, username, password or secret in the dialog or click diagnostics.
+
 ## Feed layout (2026-12-30)
 
 Use the current feed and pinned snapshot for reply thumbnails and pin excerpts.

@@ -127,6 +127,7 @@ pub struct App {
     proxy_error: Option<String>,
     proxy_menu: Option<Option<i32>>,
     proxy_adding: bool,
+    proxy_invite: bool,
     /// Title entered in the folder editor.
     folder_form_title: String,
     /// Index into `FOLDER_ICON_CHOICES`.
@@ -302,6 +303,7 @@ impl App {
             proxy_error: None,
             proxy_menu: None,
             proxy_adding: false,
+            proxy_invite: false,
             folder_form_title: String::new(),
             folder_form_icon: 0,
             folder_editing: None,
@@ -1294,7 +1296,33 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             app.notice_since = None;
             Task::none()
         }
-        Message::OpenUrl(url) => Task::perform(open_link(url), Message::LinkOpened),
+        Message::OpenUrl(crate::message::ProxyInput(url)) => {
+            let Some(invite) = crate::proxy_link::parse(&url) else {
+                return Task::perform(open_link(url), Message::LinkOpened);
+            };
+            if app.settings_open || app.state.login != LoginStep::LoggedIn {
+                return Task::none();
+            }
+            if let Ok(spec) = invite {
+                let _ = update(app, Message::ProxyAdd);
+                app.proxy_kind = spec.kind;
+                app.proxy_host = spec.host;
+                app.proxy_port = spec.port.to_string();
+                app.proxy_username = spec.username;
+                app.proxy_password = spec.password;
+                app.proxy_secret = spec.secret;
+                if build_proxy_spec(app).is_ok() {
+                    app.proxy_invite = true;
+                    app.settings_page = SettingsPage::Proxy;
+                    app.settings_open = true;
+                    return Task::none();
+                }
+                let _ = update(app, Message::ProxyCancel);
+            }
+            app.notice = "Invalid Telegram proxy link".into();
+            app.notice_since = Some(Instant::now());
+            Task::none()
+        }
         Message::OpenPath(path) => Task::perform(open_media_path(path), Message::LinkOpened),
         Message::PickFile => {
             app.emoji_close();
@@ -1591,6 +1619,9 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::ToggleSettings => {
+            if app.proxy_invite {
+                return update(app, Message::ProxyCancel);
+            }
             app.drawer_open = false;
             app.about_open = false;
             app.menu = None;
@@ -1705,6 +1736,11 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::ProxyCancel => {
+            if app.proxy_invite {
+                app.settings_open = false;
+                app.settings_page = SettingsPage::Root;
+                app.proxy_invite = false;
+            }
             app.proxy_adding = false;
             app.proxy_error = None;
             app.proxy_host.clear();
@@ -1840,6 +1876,9 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::ProxyAddSubmit => {
+            if !app.proxy_adding || !app.settings_open || app.settings_page != SettingsPage::Proxy {
+                return Task::none();
+            }
             match build_proxy_spec(app) {
                 Ok(spec) => {
                     let action = match app.proxy_edit {
@@ -3956,7 +3995,9 @@ fn proxy_editor<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message> 
             "Use a proxy that supports HTTP CONNECT. Authentication is optional."
         }
     };
-    let mut body = column![text(if app.proxy_edit.is_some() {
+    let mut body = column![text(if app.proxy_invite {
+        "Connect to this proxy?"
+    } else if app.proxy_edit.is_some() {
         "Edit proxy"
     } else {
         "Add proxy"
@@ -3964,55 +4005,63 @@ fn proxy_editor<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message> 
     .size(18)
     .color(tokens.text)]
     .spacing(12);
-    for kind in [
-        ProxySpecKind::Mtproto,
-        ProxySpecKind::Socks5,
-        ProxySpecKind::Http,
-    ] {
-        body = body.push(
-            iced::widget::radio(kind.label(), kind, Some(app.proxy_kind), Message::ProxyKind)
-                .size(18),
+    if app.proxy_invite {
+        body = body.push(text(format!("{} · {}:{}", app.proxy_kind.label(), app.proxy_host, app.proxy_port)).size(15).color(tokens.text).wrapping(Wrapping::WordOrGlyph))
+            .push(text("Only connect if you trust the operator. The proxy can see your IP address. Connecting saves this proxy and changes your current route.").size(13).color(tokens.muted));
+        if !app.proxy_secret.is_empty() || !app.proxy_username.is_empty() {
+            body = body.push(text("Authentication included").color(tokens.muted).size(13));
+        }
+    } else {
+        for kind in [
+            ProxySpecKind::Mtproto,
+            ProxySpecKind::Socks5,
+            ProxySpecKind::Http,
+        ] {
+            body = body.push(
+                iced::widget::radio(kind.label(), kind, Some(app.proxy_kind), Message::ProxyKind)
+                    .size(18),
+            );
+        }
+        body = body.push(text(note).size(13).color(tokens.muted)).push(
+            row![
+                container(proxy_field("Hostname", &app.proxy_host, 0, tokens)).width(Fill),
+                container(proxy_field("Port", &app.proxy_port, 1, tokens)).width(90)
+            ]
+            .spacing(12),
         );
-    }
-    body = body.push(text(note).size(13).color(tokens.muted)).push(
-        row![
-            container(proxy_field("Hostname", &app.proxy_host, 0, tokens)).width(Fill),
-            container(proxy_field("Port", &app.proxy_port, 1, tokens)).width(90)
-        ]
-        .spacing(12),
-    );
-    if app
-        .proxy_edit
-        .is_some_and(|(_, original)| original == app.proxy_kind)
-    {
-        body = body.push(toggle_row(
-            "Keep saved credentials",
-            app.proxy_keep_auth,
-            Message::ProxyKeepAuth,
-            tokens,
-        ));
-    }
-    if !app.proxy_keep_auth && app.proxy_kind != ProxySpecKind::Mtproto {
-        body = body
-            .push(proxy_field(
-                "Username (optional)",
-                &app.proxy_username,
-                3,
-                tokens,
-            ))
-            .push(proxy_field(
-                "Password (optional)",
-                &app.proxy_password,
-                4,
+        if app
+            .proxy_edit
+            .is_some_and(|(_, original)| original == app.proxy_kind)
+        {
+            body = body.push(toggle_row(
+                "Keep saved credentials",
+                app.proxy_keep_auth,
+                Message::ProxyKeepAuth,
                 tokens,
             ));
-    } else if !app.proxy_keep_auth {
-        body = body.push(proxy_field(
-            "MTProto secret (hex)",
-            &app.proxy_secret,
-            2,
-            tokens,
-        ));
+        }
+        if !app.proxy_keep_auth && app.proxy_kind != ProxySpecKind::Mtproto {
+            body = body
+                .push(proxy_field(
+                    "Username (optional)",
+                    &app.proxy_username,
+                    3,
+                    tokens,
+                ))
+                .push(proxy_field(
+                    "Password (optional)",
+                    &app.proxy_password,
+                    4,
+                    tokens,
+                ));
+        } else if !app.proxy_keep_auth {
+            body = body.push(proxy_field(
+                "MTProto secret (hex)",
+                &app.proxy_secret,
+                2,
+                tokens,
+            ));
+        }
     }
     if let Some(error) = &app.proxy_error {
         body = body.push(text(error.clone()).size(12).color(tokens.danger));
@@ -4020,7 +4069,11 @@ fn proxy_editor<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message> 
     body = body.push(row![
         Space::new().width(Fill),
         proxy_button("Cancel", Message::ProxyCancel, tokens),
-        proxy_button("Save", Message::ProxyAddSubmit, tokens)
+        proxy_button(
+            if app.proxy_invite { "Connect" } else { "Save" },
+            Message::ProxyAddSubmit,
+            tokens
+        )
     ]);
     container(body.padding(20))
         .width(420)
@@ -6349,6 +6402,30 @@ mod tests {
     }
 
     #[test]
+    fn proxy_link_preview_opens_and_escape_clears_the_form() {
+        let mut app = App::default();
+        app.state.login = LoginStep::LoggedIn;
+        let url = format!(
+            "tg://proxy?server=example.org&port=443&secret={}",
+            "cd".repeat(16)
+        );
+        let _ = update(&mut app, Message::OpenUrl(crate::message::ProxyInput(url)));
+        assert!(app.settings_open && app.proxy_invite);
+        assert_eq!(app.proxy_kind, ProxySpecKind::Mtproto);
+        assert_eq!(app.proxy_secret.len(), 32);
+        let _ = view(&app);
+        let _ = update(
+            &mut app,
+            pressed(
+                keyboard::Key::Named(keyboard::key::Named::Escape),
+                keyboard::Modifiers::NONE,
+            ),
+        );
+        assert!(!app.settings_open && !app.proxy_invite);
+        assert!(app.proxy_secret.is_empty() && app.proxy_host.is_empty());
+    }
+
+    #[test]
     fn proxy_editor_cancel_clears_credentials_and_save_targets_selected_id() {
         let (tx, mut rx) = mpsc::unbounded_channel();
         let mut app = App {
@@ -6866,21 +6943,21 @@ mod tests {
         assert!(!app.about_open);
     }
 
+    fn pressed(key: keyboard::Key, modifiers: keyboard::Modifiers) -> Message {
+        Message::KeyEvent(keyboard::Event::KeyPressed {
+            modified_key: key.clone(),
+            physical_key: keyboard::key::Physical::Unidentified(
+                keyboard::key::NativeCode::Unidentified,
+            ),
+            location: keyboard::Location::Standard,
+            key,
+            modifiers,
+            text: None,
+            repeat: false,
+        })
+    }
     #[test]
     fn escape_closes_every_panel_and_arrow_up_is_scoped() {
-        fn pressed(key: keyboard::Key, modifiers: keyboard::Modifiers) -> Message {
-            Message::KeyEvent(keyboard::Event::KeyPressed {
-                modified_key: key.clone(),
-                physical_key: keyboard::key::Physical::Unidentified(
-                    keyboard::key::NativeCode::Unidentified,
-                ),
-                location: keyboard::Location::Standard,
-                key,
-                modifiers,
-                text: None,
-                repeat: false,
-            })
-        }
         let escape = || {
             pressed(
                 keyboard::Key::Named(keyboard::key::Named::Escape),

@@ -179,11 +179,11 @@ pub(super) fn view(
                 .spacing(8)
                 .width(Fill)
                 .height(iced::Shrink);
-            if crate::links::is_web_link(url) {
+            if crate::links::is_web_link(url) || crate::proxy_link::parse(url).is_some() {
                 return button(preview)
                     .padding([6, 8])
                     .width(Fill)
-                    .on_press(UiMessage::OpenUrl(url.clone()))
+                    .on_press(UiMessage::OpenUrl(crate::message::ProxyInput(url.clone())))
                     .style(ThemeTokens::flat_button(tokens.header_bg, tokens.text))
                     .into();
             }

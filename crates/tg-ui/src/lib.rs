@@ -14,6 +14,7 @@ mod links;
 pub mod mem;
 pub mod message;
 mod message_menu;
+mod proxy_link;
 pub mod rail;
 pub mod shell;
 pub mod sidebar;

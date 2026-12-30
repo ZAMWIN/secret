@@ -12,7 +12,7 @@ pub fn is_web_link(url: &str) -> bool {
 
 /// Open a web link through the platform shell.
 pub fn open(url: &str) -> anyhow::Result<()> {
-    if !is_web_link(url) {
+    if !is_web_link(url) || crate::proxy_link::parse(url).is_some() {
         anyhow::bail!("refusing to open a non-web link");
     }
     imp::open(url.trim())

@@ -17,6 +17,7 @@ Iced shell and rendering of app snapshots; converts UI input into `UserAction`.
 - `src/mem.rs`
 - `src/message.rs`
 - `src/message_menu.rs`
+- `src/proxy_link.rs` — parse Telegram proxy invitations locally before opening the confirmation form.
 - `src/rail.rs`
 - `src/shell.rs`
 - `src/sidebar.rs`

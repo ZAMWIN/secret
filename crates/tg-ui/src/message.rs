@@ -30,7 +30,7 @@ pub enum SettingsPage {
     Folders,
 }
 
-/// A form edit may contain credentials, including when pasted into the wrong field.
+/// Form edits and incoming URLs can contain credentials.
 #[derive(Clone)]
 pub struct ProxyInput(pub String);
 
@@ -208,7 +208,7 @@ pub enum Message {
     /// Leave forward mode without sending.
     CancelForward,
     /// Open a validated web link in the system browser.
-    OpenUrl(String),
+    OpenUrl(ProxyInput),
     /// The background link launch finished; `Some` carries the error text.
     LinkOpened(Option<String>),
     /// Raw keyboard event for global shortcuts.

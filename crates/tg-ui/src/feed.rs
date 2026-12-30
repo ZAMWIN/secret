@@ -767,6 +767,7 @@ fn build_rows(messages: &[Message], options: FeedOptions<'_>) -> Element<'static
         let footer_inline = has_text
             && message.media.is_none()
             && !single_emoji(&message.text)
+            && !plain_invitation(message)
             && message.detail.is_none()
             && message.rich_text.is_none()
             && message.reactions.is_empty()
@@ -858,6 +859,12 @@ fn body_source(message: &Message) -> &str {
     message.rich_text.as_deref().unwrap_or(&message.text)
 }
 
+fn plain_invitation(message: &Message) -> bool {
+    message.rich_text.is_none()
+        && message.text.contains('?')
+        && crate::proxy_link::parse(&message.text).is_some()
+}
+
 /// Render entity spans when the protocol supplied markup, plain text otherwise.
 fn message_body(
     message: &Message,
@@ -865,6 +872,17 @@ fn message_body(
     width: u32,
     tokens: &ThemeTokens,
 ) -> Element<'static, UiMessage> {
+    if plain_invitation(message) {
+        let url = message.text.clone();
+        return button(text("View Telegram proxy").size(size).color(tokens.link))
+            .on_press(UiMessage::OpenUrl(crate::message::ProxyInput(url)))
+            .style(ThemeTokens::flat_button(
+                iced::Color::TRANSPARENT,
+                tokens.link,
+            ))
+            .padding(0)
+            .into();
+    }
     let parsed = tg_app::text::parse(body_source(message));
     if parsed.len() == 1 && parsed[0].kind == SpanKind::Plain {
         return text(parsed[0].text.clone())
@@ -892,7 +910,7 @@ fn message_body(
     rich_text(spans)
         .size(size)
         .width(width)
-        .on_link_click(UiMessage::OpenUrl)
+        .on_link_click(|url| UiMessage::OpenUrl(crate::message::ProxyInput(url)))
         .into()
 }
 
@@ -1563,6 +1581,18 @@ mod tests {
             footer_width(&row, "12:34", 85, true),
             footer_width(&row, "12:34", 100, true)
         );
+    }
+
+    #[test]
+    fn plain_proxy_invitation_is_clickable_without_entities() {
+        let mut row = sample_message();
+        row.text = "tg://socks?server=example.org&port=80".into();
+        assert!(plain_invitation(&row));
+        row.rich_text = Some(format!("`{}`", row.text));
+        assert!(!plain_invitation(&row));
+        row.rich_text = None;
+        row.text = "see https://t.me/socks?server=example.org&port=80".into();
+        assert!(!plain_invitation(&row));
     }
 
     #[test]
