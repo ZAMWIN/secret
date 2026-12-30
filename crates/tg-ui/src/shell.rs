@@ -118,7 +118,7 @@ pub struct App {
     proxy_error: Option<String>,
     proxy_menu: Option<Option<i32>>,
     proxy_adding: bool,
-    /// Folder form state (Track 3): title input.
+    /// Title entered in the folder editor.
     folder_form_title: String,
     /// Index into `FOLDER_ICON_CHOICES`.
     folder_form_icon: usize,
@@ -130,7 +130,7 @@ pub struct App {
     /// Chats ticked as folder pins in the form.
     folder_pinned: Vec<i64>,
     folder_error: Option<String>,
-    /// Installed tray icon (Windows, real mode; ADR 0012 phase 2).
+    /// Installed tray icon (Windows, real mode; ADR 0012).
     tray: Option<std::sync::Arc<crate::tray::TrayShared>>,
     window_focused: bool,
     /// Measured `TDLib` files-directory size (bytes), refreshed on open.
@@ -217,7 +217,7 @@ fn zoom_percent(zoom: f32) -> u32 {
     (zoom * 100.0).round().max(1.0) as u32
 }
 
-/// Start-minimized opt-in: exact `1` after trimming (ADR 0012 phase 1).
+/// Start-minimized opt-in: exact `1` after trimming (ADR 0012).
 fn start_minimized_from(value: Option<&str>) -> bool {
     value.is_some_and(|value| value.trim() == "1")
 }
@@ -647,7 +647,7 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             let restore_draft = matches!(&delta, Delta::Selected(_))
                 || matches!(&delta, Delta::Editing(None) if app.state.editing.is_some());
             // Tray balloon for incoming messages outside the focused
-            // selected chat (ADR 0012 phase 2; muted chats skipped).
+            // selected chat (ADR 0012; muted chats skipped).
             let balloon = match &delta {
                 Delta::MessageUpsert(message)
                     if !message.outgoing
@@ -3860,8 +3860,7 @@ fn proxy_editor<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message> 
         .into()
 }
 
-/// Boolean setting row: label left, pill toggle right (ported
-/// control, Track 1.2).
+/// Boolean setting with the label on the left and toggle on the right.
 fn toggle_row(
     label: &'static str,
     on: bool,
@@ -3930,7 +3929,7 @@ fn text_selection_panel<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, M
         .into()
 }
 
-/// Available-reactions picker for the targeted message (RX-4). Options
+/// Available-reactions picker for the targeted message. Options
 /// arrive via `Delta::AvailableReactions`; until they match the target
 /// the panel says so instead of showing a stale set. Choosing an emoji
 /// reuses the optimistic `React` path (rollback on server rejection).
@@ -4010,9 +4009,7 @@ fn drawer_panel<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message> 
         .into()
     }
     let mut panel = column![].spacing(2).padding([10, 0]).width(274);
-    // Own-profile cover block (port plan 0.2 data, 2.1 polish): the
-    // signed-in account from bootstrap `getMe`, initials until the
-    // own-avatar raster slice lands.
+    // The drawer uses initials from the signed-in account's `getMe` snapshot.
     if let Some(me) = &app.state.me {
         let subtitle = if me.username.is_empty() {
             me.phone.clone()
@@ -4436,8 +4433,7 @@ fn profile_panel<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message>
             if !profile.bio.is_empty() {
                 body = body.push(info_row("", "info", "Bio", profile.bio.clone(), tokens));
             }
-            // Per-chat notification toggle + block action (ported
-            // info-profile rows; shared media lands with Phase B).
+            // Per-chat notification and blocking controls.
             let chat_id = profile.chat_id;
             let muted = app
                 .state
@@ -6183,8 +6179,7 @@ mod tests {
 
     #[test]
     fn panels_are_mutually_exclusive() {
-        // Live-report regression (test-DC screenshots): Settings, Drawer
-        // and the chat menu stacked in one column when opened together.
+        // Opening one panel must close the others to prevent overlapping controls.
         let mut app = App::default();
         let _ = update(&mut app, Message::ToggleSettings);
         assert!(app.settings_open);
@@ -6297,8 +6292,7 @@ mod tests {
 
     #[test]
     fn profile_panel_builds_and_open_close_toggles_the_dock() {
-        // Slice 5: OpenProfile data used to land in State with no UI;
-        // the dock renders it and CloseProfile/Esc hide it again.
+        // CloseProfile and Escape both dismiss the profile dock.
         let tokens = ThemeTokens::default();
         let mut state = State::new();
         state.selected = Some(10);

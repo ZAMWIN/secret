@@ -24,7 +24,7 @@ const TOMBSTONE_CAP: usize = 512;
 /// Maximum history rows kept per chat. Unsent rows are always retained.
 pub const HISTORY_CAP: usize = 500;
 
-/// Maximum chats whose histories stay resident (A17). Visiting more
+/// Maximum chats whose histories stay resident. Visiting more
 /// chats evicts the least-recently-touched sent-only history; the
 /// selected chat and chats with unsent rows are never evicted (the bound
 /// is soft if every resident chat is protected).
@@ -39,7 +39,7 @@ pub struct State {
     pub messages: BTreeMap<ChatId, Vec<Message>>,
     /// Recently deleted ids per chat; see [`TOMBSTONE_CAP`].
     tombstones: HashMap<ChatId, VecDeque<MsgId>>,
-    /// Visit order of resident histories, least recent first (A17 bound).
+    /// Visit order of resident histories, least recent first.
     history_order: VecDeque<ChatId>,
     /// Bounded, shared sender photos used by visible group messages.
     ///
@@ -614,7 +614,7 @@ impl State {
         }
     }
 
-    /// Record a history touch and enforce [`MAX_HISTORY_CHATS`] (A17).
+    /// Record a history touch and enforce [`MAX_HISTORY_CHATS`].
     /// Call before inserting into `messages` for `chat`: if the chat is
     /// new and the cache is full, evict least-recently-touched eligible
     /// histories first. Eligible = not selected, not the touched chat,

@@ -3,9 +3,6 @@
 //! `MockTg` owns a deterministic copy of chats and history, answers every
 //! [`crate::client::TgClient`] call, and publishes live events on a broadcast
 //! channel so tests can drive updates without a Telegram account.
-//!
-//! Slightly over the 150-line soft limit because it holds the whole fixture
-//! catalogue and the complete trait implementation in one cohesive unit.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};

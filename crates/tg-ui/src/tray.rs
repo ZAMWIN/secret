@@ -1,4 +1,4 @@
-//! System tray icon + balloon notifications (ADR 0012 phase 2).
+//! System tray icon and balloon notifications (ADR 0012).
 //!
 //! Windows-gated like `taskbar.rs`: a hidden message-only window on
 //! its own thread owns the `Shell_NotifyIconW` registration; tray

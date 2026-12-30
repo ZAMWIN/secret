@@ -15,25 +15,18 @@ use std::time::Duration;
 use tdlib_rs::enums::Update;
 use tokio::sync::broadcast;
 
-/// Update buffer for slow subscribers; `TDLib` updates are small but frequent.
-/// Sized for a startup sync burst after days offline (owner log
-/// 2026-12-13: 833 events skipped at 256 while bootstrap ran); the
-/// `Err(Lagged)` resync signal remains the safety net beyond it.
+/// Buffer startup sync bursts while subscribers load their initial state.
+/// A 256-slot buffer dropped 833 updates after several days offline.
+/// Subscribers that fall behind receive `Err(Lagged)` and can resync.
 const UPDATE_BUFFER: usize = 8192;
 
-/// The process-wide `TDLib` update fan-out.
-///
-/// `td_receive` is global and blocking, so exactly one thread drains it and
-/// every client filters the stream by its own client id. Starting a second
-/// client (for example after a reconnect) cannot steal another's updates.
-/// Run `run` and report whether it panicked. The forwarding thread is
-/// unsupervised by design (it must outlive clients); a panic there must
-/// at least close the broadcast so subscribers see `Closed` instead of
-/// a silently frozen stream.
+/// Report a panic so the forwarding thread can log its failure.
 fn panic_guard<F: FnOnce()>(run: F) -> bool {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).is_err()
 }
 
+/// Distribute updates from the single blocking `td_receive` loop.
+/// Each client filters by its own ID so a reconnect cannot steal updates.
 fn updates() -> &'static broadcast::Sender<(Update, i32)> {
     static UPDATES: OnceLock<broadcast::Sender<(Update, i32)>> = OnceLock::new();
     UPDATES.get_or_init(|| {
@@ -152,27 +145,14 @@ fn valid_mtproto_secret(secret: &str) -> bool {
     hex.len() == 32 && hex.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
-/// Upper bound for one `TDLib` request. Local database calls answer in
-/// milliseconds; network-backed ones (a cold chat's history) can take
-/// seconds on a slow link, but never minutes. The bound exists because
-/// the worker awaits `history` inline: without it, a single tdjson
-/// response that never arrives wedges the worker — and every live
-/// event queued behind it — forever (owner report 2026-12-13: clicking
-/// a chat froze the client). A timeout is a recoverable error the
-/// caller surfaces; the user can simply click again.
+/// Bound the time a missing read response can block queued worker events.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Run one typed **read** request on its own task, time-bounded.
 ///
-/// The generated tdlib-rs functions `unwrap()` their response
-/// deserialization; when the tdjson binary is ahead of the generated
-/// schema (e.g. a new `gift.background` field), that panics inside the
-/// calling task and would kill the worker. Isolating the call turns the
-/// panic into a plain `Err` the caller can skip or surface. Reads are
-/// also time-bounded (see [`REQUEST_TIMEOUT`]): on expiry the spawned
-/// task is detached, so its eventual tdjson response is still consumed
-/// by the observer instead of leaking a dispatch entry. A timed-out
-/// read is safe to retry — it changed nothing.
+/// A panic during response decoding becomes a task error. On timeout,
+/// the detached task can still consume a late tdjson response and release
+/// its dispatch entry. The caller can safely retry the read.
 ///
 /// Mutating requests must NOT use this entry point: a send that
 /// actually reached the server but times out locally would surface as
@@ -461,9 +441,7 @@ mod tests {
 
     #[test]
     fn a_gift_without_background_deserializes() {
-        // Verbatim tdjson 1.8.61 gift payload (owner live log): no
-        // `background` key. The generated Gift type used to require it
-        // and panicked every getter returning a chat/message with one.
+        // tdjson 1.8.61 can omit `background` from gifts embedded in chats and messages.
         const GIFT_JSON: &str = r#"{"@type":"gift","id":"5170250947678437525","publisher_chat_id":0,"sticker":{"@type":"sticker","id":"5203996991054432397","set_id":"778160933443731507","width":512,"height":512,"emoji":"🎁","format":{"@type":"stickerFormatTgs"},"full_type":{"@type":"stickerFullTypeCustomEmoji","custom_emoji_id":"5203996991054432397","needs_repainting":false},"thumbnail":{"@type":"thumbnail","format":{"@type":"thumbnailFormatWebp"},"width":128,"height":128,"file":{"@type":"file","id":1709,"size":5010,"expected_size":5010,"local":{"@type":"localFile","path":"","can_be_downloaded":true,"can_be_deleted":false,"is_downloading_active":false,"is_downloading_completed":false,"download_offset":0,"downloaded_prefix_size":0,"downloaded_size":0},"remote":{"@type":"remoteFile","id":"AAMCAgADFQABaxrwrS_8Xj84g0rgq3tAl7N9q8UAAo1IAAKxTzhIy4HiB7tX_AYBAAdtAAM6BA","unique_id":"AQADjUgAArFPOEhy","is_uploading_active":false,"is_uploading_completed":true,"uploaded_size":5010}}},"sticker":{"@type":"file","id":1710,"size":10199,"expected_size":10199,"local":{"@type":"localFile","path":"","can_be_downloaded":true,"can_be_deleted":false,"is_downloading_active":false,"is_downloading_completed":false,"download_offset":0,"downloaded_prefix_size":0,"downloaded_size":0},"remote":{"@type":"remoteFile","id":"AgADjUgAArFPOEg","unique_id":"AgADjUgAArFPOEg","is_uploading_active":false,"is_uploading_completed":true,"uploaded_size":10199}}},"star_count":25,"default_sell_star_count":21,"upgrade_star_count":0,"upgrade_variant_count":0,"has_colors":false,"is_for_birthday":true,"is_premium":false,"next_send_date":0,"first_send_date":0,"last_send_date":0}"#;
         let gift: tdlib_rs::types::Gift =
             serde_json::from_str(GIFT_JSON).expect("gift without background parses");
@@ -487,12 +465,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_request_that_never_answers_times_out_instead_of_hanging_forever() {
-        // Owner report 2026-12-13: clicking a chat froze the client. The
-        // worker awaits history/pinned/media/avatars inline, so one
-        // tdjson response that never arrives (lost @extra dispatch, a
-        // chat still loading) wedged the whole worker — and with it every
-        // live event queued behind it. A timeout turns that into a plain
-        // error the caller can surface and retry.
+        // Simulate a missing tdjson response while opening a chat.
         let result: anyhow::Result<i32> = super::call_with_timeout(
             std::future::pending::<Result<i32, tdlib_rs::types::Error>>(),
             Duration::from_millis(50),

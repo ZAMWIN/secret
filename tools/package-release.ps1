@@ -1,4 +1,4 @@
-# PACK-1: build a release zip with the exe and its tdjson DLLs side by side.
+# Build a release zip with the exe and its tdjson DLLs side by side.
 #
 # The build still copies DLLs into ~/.cargo/bin (upstream behaviour);
 # this script packages them next to the exe so the release runs anywhere.

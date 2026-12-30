@@ -1,4 +1,4 @@
-# LP-1: repeatable launch measurement.
+# Repeatable launch measurement.
 #
 # "Launch" here means: spawn the process -> its first visible client window.
 # The window is the process window whose class is "Window Class" (winit's

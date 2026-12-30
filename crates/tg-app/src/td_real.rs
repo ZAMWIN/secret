@@ -309,8 +309,7 @@ pub async fn connect(
     api_id: i32,
     api_hash: &str,
 ) -> Result<TdTg> {
-    // Hard guard (owner report 2026-12-12): a requested test DC must
-    // never silently fall back to the production database/session.
+    // A test DC must never use the production database or session.
     if startup.use_test_dc && !crate::startup::tdlib_path_is_test(&startup.tdlib_path) {
         anyhow::bail!(
             "TG_TD_USE_TEST_DC is set but the TDLib directory is not tdlib-test; refusing to use the production database"
@@ -2030,8 +2029,7 @@ pub fn map_chat(chat: &TdChat) -> Chat {
             .map_or(Preview::Empty, |message| preview_of(&message.content)),
         preview_outgoing,
         preview_read,
-        // Private chats get this from get_user in fetch_dialog;
-        // groups/channels need full-info calls (deferred).
+        // Only private chats receive a verification flag from get_user in fetch_dialog.
         verified: false,
         date: chat.last_message.as_ref().map_or(0, |m| i64::from(m.date)),
         unread: u32::try_from(chat.unread_count.max(0)).unwrap_or(u32::MAX),

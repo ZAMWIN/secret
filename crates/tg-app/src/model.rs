@@ -334,7 +334,7 @@ impl std::fmt::Debug for ProxySpec {
     }
 }
 
-/// Folder create/edit request (Settings folders manager, Track 3).
+/// Request to create or edit a chat folder in Settings.
 /// `icon_name` is the `TDLib` server icon name ("Group", "Bots", …).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FolderSpec {

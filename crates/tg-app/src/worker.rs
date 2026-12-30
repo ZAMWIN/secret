@@ -3,9 +3,6 @@
 //! [`Worker::run`] owns a [`State`] and drains queued [`UserAction`]s before
 //! live protocol events (`tokio::select!` is `biased`). It never holds a lock
 //! across an await; the only mutexes live inside the protocol fixture.
-//!
-//! Kept above the 150-line soft limit deliberately: splitting the action
-//! match across modules would hide the priority guarantee this file proves.
 
 mod outgoing;
 mod storage;
@@ -117,7 +114,7 @@ pub fn is_ignored_error(error: &anyhow::Error) -> bool {
     tg_core::tg::errors::is_ignored(error) || td_core::is_ignored(error)
 }
 
-/// Error text safe for the UI: absolute filesystem paths redacted (A08).
+/// Redact absolute filesystem paths before displaying an error.
 fn sanitized(error: &anyhow::Error) -> String {
     tg_core::tg::errors::sanitize_error_text(&format!("{error}"))
 }
@@ -1650,12 +1647,8 @@ impl<C: TgClient> Worker<C> {
         }
     }
 
-    /// Recover after the live stream dropped events: refetch dialogs
-    /// and folders (their previews/order are exactly what dropped
-    /// position/last-message updates corrupt — owner production report
-    /// 2026-12-13: rows froze at the Friday bootstrap snapshot), then
-    /// the open chat's newest page, instead of trying to replay what
-    /// was skipped.
+    /// Refresh dialogs, folders and the open chat after dropped events.
+    /// Missing position or last-message updates can leave any dialog stale.
     async fn recover_after_lag(&mut self) {
         match self.client.chats().await {
             Ok(chats) => {
@@ -3464,10 +3457,7 @@ mod tests {
 
     #[tokio::test]
     async fn dropping_the_worker_during_a_blocked_send_is_clean() {
-        // A15: outcome channels are owned by the Worker; dropping the
-        // worker while a background send is gated must not panic or hang
-        // when the send later completes into closed receivers (outcome
-        // sends use `let _ =`, delta tx drops with the worker).
+        // The worker can close its outcome receivers before a send finishes.
         let mock = MockTg::new();
         let (gate, mut started) = mock.hold_sends();
         let (action_tx, action_rx) = mpsc::unbounded_channel();
@@ -4766,11 +4756,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_lagged_live_stream_refetches_dialog_rows_not_only_the_open_chat() {
-        // Owner production report (2026-12-13): after days offline the
-        // startup sync burst overflows the broadcast buffer; dropped
-        // position/last-message updates left every row at its Friday
-        // bootstrap preview. Lag recovery must refetch the dialog list
-        // itself, even when no chat is selected.
+        // Lag recovery must refresh stale previews even with no chat selected.
         let mock = MockTg::new();
         let live = mock.subscribe();
         let (_actions, action_rx) = mpsc::unbounded_channel();

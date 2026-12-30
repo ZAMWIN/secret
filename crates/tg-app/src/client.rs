@@ -155,8 +155,7 @@ pub trait TgClient: Send + Sync + 'static {
     fn chats(&self) -> impl Future<Output = anyhow::Result<Vec<Chat>>> + Send;
     fn folders(&self) -> impl Future<Output = anyhow::Result<Vec<Folder>>> + Send;
     /// Signed-in account for the drawer cover / Settings root.
-    /// Default `None`: the frozen grammers path has no own-profile
-    /// fetch and stays untouched (port plan 0.2).
+    /// The grammers adapter uses the default `None`.
     fn me(&self) -> impl Future<Output = anyhow::Result<Option<Me>>> + Send {
         std::future::ready(Ok(None))
     }
@@ -460,8 +459,7 @@ pub trait TgClient: Send + Sync + 'static {
     ) -> impl Future<Output = anyhow::Result<String>> + Send {
         async { anyhow::bail!("message links unavailable") }
     }
-    /// Emoji reactions the account may add to one message (RX-4 picker),
-    /// in display order, premium-gated and non-emoji kinds excluded.
+    /// List available emoji reactions in display order, excluding premium-only reactions.
     fn available_reactions(
         &self,
         chat_id: ChatId,

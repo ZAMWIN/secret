@@ -113,7 +113,7 @@ pub enum Message {
     ProxyKind(tg_app::model::ProxySpecKind),
     /// Submit the proxy form (validates, then sends `AddProxy`).
     ProxyAddSubmit,
-    /// Rail Edit pressed; folder management is not implemented yet.
+    /// Open the Folders page in Settings from the rail.
     EditFolders,
     /// Toggle the main-menu drawer.
     ToggleDrawer,
@@ -123,7 +123,7 @@ pub enum Message {
     SelectEmojiTab(crate::composer::EmojiTab),
     /// Consume wheel events at the picker boundary without scrolling the feed.
     PickerScrollEnd,
-    /// Open the available-reactions picker for one message (RX-4).
+    /// Open the available-reactions picker for one message.
     OpenReactionPicker {
         chat: i64,
         id: i64,

@@ -25,8 +25,7 @@ pub enum Backend {
     Tdlib,
 }
 
-/// Select the backend from `TG_BACKEND`; `TDLib` is the default and
-/// `grammers` keeps the old adapter available until the live check passes.
+/// Use `TDLib` unless `TG_BACKEND` explicitly selects `grammers`.
 pub fn backend_from(value: Option<&str>) -> Backend {
     match value.map(str::trim) {
         Some("grammers") => Backend::Grammers,
@@ -88,8 +87,7 @@ pub fn tdlib_path_is_test(path: &Path) -> bool {
 
 /// Resolve credentials from the runtime environment and build a [`Startup`].
 ///
-/// The `.env` file is read here, at the application boundary; neither the
-/// agent nor any test reads it.
+/// Mock mode and unit tests skip loading `.env`.
 #[must_use]
 pub fn detect(args: &[String]) -> Startup {
     let mode = if args.iter().any(|arg| arg == "--mock") {

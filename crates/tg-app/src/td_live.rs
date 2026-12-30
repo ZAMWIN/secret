@@ -19,10 +19,8 @@ use crate::client::LiveEvent;
 use crate::model::{AvatarTarget, ChatId, Message, MsgId, RasterImage};
 use crate::td_real::{map_message, map_reactions};
 
-/// Live-event broadcast capacity. Must absorb a full startup sync
-/// burst (owner log 2026-12-13: 833 events skipped at 256 while the
-/// worker was still bootstrapping); `LiveEvent::Resync` remains the
-/// safety net for anything larger.
+/// Buffer startup sync bursts until the worker finishes loading dialogs.
+/// Larger bursts trigger recovery through `LiveEvent::Resync`.
 const LIVE_BUFFER: usize = 8192;
 
 /// Map one `TDLib` chat list to the model list kind (folder ids already
@@ -396,12 +394,9 @@ impl LiveBridge {
 
     /// Forward updates from `client` into live events until the stream closes.
     ///
-    /// The subscription is taken synchronously, before the forwarding
-    /// task is spawned: the td-core broadcast has no replay, so a
-    /// subscribe deferred into the task could miss the
-    /// `updateChatFolders` burst sent right after authorization on a
-    /// fast session restore — custom folders then never appeared in
-    /// the rail until the next folder change (owner report).
+    /// Subscribe before spawning the task. The broadcast has no replay,
+    /// and a fast session restore can emit `updateChatFolders` before the
+    /// task starts, leaving the rail incomplete until the next folder change.
     pub fn spawn(self: &Arc<Self>, client: &TdClient) {
         let bridge = Arc::clone(self);
         let client = client.clone();
@@ -437,12 +432,9 @@ impl LiveBridge {
                 if update.message.is_outgoing && update.message.sending_state.is_some() {
                     return;
                 }
-                // Off-loop: sender-name resolution can cost an RPC on a
-                // cache miss, and the bridge loop must keep draining
-                // td-core during a sync burst or the transport buffer
-                // overflows (owner log 2026-12-13). Feed order is by
-                // message id in State; order and previews are set by
-                // the position/last-message events flowing behind this.
+                // Resolve names off the bridge loop so a cache miss cannot
+                // stall the stream during sync. State sorts by message ID;
+                // position and last-message updates set dialog order and previews.
                 let bridge = Arc::clone(self);
                 let client = client.clone();
                 let names = Arc::clone(&self.sender_names);
@@ -942,10 +934,7 @@ mod tests {
     #[test]
     #[allow(clippy::assertions_on_constants)]
     fn live_buffer_covers_a_startup_sync_burst() {
-        // Owner log: 833 events skipped at capacity 256 while the
-        // worker was still in bootstrap. The buffer must absorb a
-        // full sync burst; Resync remains the safety net, not the
-        // normal path.
+        // A 256-slot buffer dropped 833 events during bootstrap.
         assert!(super::LIVE_BUFFER >= 8192, "buffer {}", super::LIVE_BUFFER);
     }
 

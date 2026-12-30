@@ -1,6 +1,4 @@
-//! tg-rs entry point. The Iced shell is implemented in `crates/tg-ui`; this
-//! binary is a thin wrapper so `cargo run` keeps working after the Slint
-//! strangler is removed at S12.
+//! Launch the Iced shell and report startup failures to stderr.
 
 fn main() {
     if let Err(error) = tg_ui::shell::run() {

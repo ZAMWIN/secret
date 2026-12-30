@@ -28,9 +28,7 @@ pub enum LoginStep {
     Failed(String),
 }
 
-/// The signed-in account itself (`getMe`), for the drawer cover and
-/// the Settings root profile block (port plan 0.2). Photo raster is
-/// not fetched yet; initials stand in until the avatar slice.
+/// Signed-in account from `getMe`, shown with initials in the drawer and Settings.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Me {
     /// Account identity for matching the ordinary private self-chat.
@@ -76,7 +74,7 @@ pub struct Settings {
     pub storage_limit: crate::persist::StorageLimit,
     /// Interface theme (dark night vs day-blue), applied at startup.
     pub theme: crate::persist::ThemePref,
-    /// Tray icon visibility (ADR 0012 phase 2).
+    /// Windows tray icon visibility (ADR 0012).
     pub show_tray_icon: bool,
 }
 

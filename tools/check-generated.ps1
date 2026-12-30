@@ -1,7 +1,7 @@
 # Guard: generated tdlib-rs code must contain no decode unwraps.
 # Finds the newest generated.rs under target/**/build/tdlib-rs-*/out/
 # and fails if any `from_value(response).unwrap()` survived the
-# build.rs post-processing (TDRS-2 hardening).
+# build.rs post-processing.
 $ErrorActionPreference = "Stop"
 
 $root = Join-Path $PSScriptRoot ".."

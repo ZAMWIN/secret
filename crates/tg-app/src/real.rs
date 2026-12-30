@@ -4,9 +4,6 @@
 //! `AuthSession` (and therefore the SQLite session and sender-pool runner)
 //! alive for the whole application, translates live TL updates into app
 //! [`LiveEvent`]s and maps protocol snapshots into plain UI models.
-//!
-//! Kept above the 150-line soft limit deliberately: splitting the trait impl
-//! would scatter the peer cache and the update bridge, which must agree.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;

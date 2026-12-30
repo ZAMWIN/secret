@@ -355,3 +355,6 @@
 
 - 2026-12-30 20:19 +04:00 - [Cache size checks](decisions/DECISIONS.md#cache-size-checks-2026-12-30): before the change a pending clear completed ahead of the next queued UI action. Auto: MockTg now handles that action first and coalesces repeated clicks. Synthetic time covers the 2 GiB threshold, a target change during estimation, one-hour pause, failed estimate, scheduled expiry, manual priority and logout. A typed fixture separates file bytes from database and log sizes. The temporary `--mock` Iced check passed caption focus and manual sticker previews on tiny-skia and wgpu Vulkan; the bottom 40 logical pixels stayed unchanged on both.
   Manual-pending - compare aggregate file size and count around a threshold crossing and a manual clear. Check protected files, downloads and UI response while TDLib is cleaning up.
+
+- 2026-12-30 20:48 +04:00 - Removed personal attributions and obsolete milestones from source comments. Corrected the folder editor description and read timeout documentation. Auto: compared non-comment lines with the previous revision and parsed the affected PowerShell scripts.
+  Manual-pending - unchanged; this edit adds no runtime behavior.

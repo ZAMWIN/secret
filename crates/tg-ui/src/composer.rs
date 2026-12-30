@@ -23,7 +23,7 @@ pub enum EmojiTab {
     Emoji,
     /// Sendable stickers from the catalogue.
     Stickers,
-    /// GIF search (not backed by a client call yet).
+    /// Placeholder for unavailable GIF search.
     Gifs,
 }
 
@@ -102,10 +102,7 @@ pub fn view(state: &State, min_height: u16) -> Element<'_, Message> {
         ));
     }
 
-    // Flat bottom bar: ghost attach at the
-    // left edge of the bar, transparent field, ghost emoji, and the
-    // mic/send slot — round accent send only when there is text to
-    // send, ghost mic otherwise (voice recording is Phase B).
+    // The microphone and send button share the same space to keep the input stable.
     let send_slot: Element<'_, Message> = if submit.is_some() {
         button(
             container(icons::icon("send", 20).style(|_, _| svg::Style {
@@ -281,8 +278,6 @@ pub fn emoji_panel<'a>(
             }
         }
         EmojiTab::Gifs => {
-            // No GIF search call is wired in the adapter yet; say so
-            // plainly instead of rendering a dead search box.
             panel = panel.push(
                 text("GIF search is not available yet")
                     .size(12)

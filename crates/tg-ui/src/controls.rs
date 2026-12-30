@@ -1,7 +1,5 @@
-//! Shared modal controls ported from `tdesktop/lib_ui` widget specs
-//! (port plan Track 1): pill toggle switch, checkbox and slider as
-//! button/slider compositions in our token palette. Views stay pure:
-//! every control emits the caller's `Message`, no local state.
+//! Shared toggle, checkbox and slider based on `tdesktop/lib_ui` widget specs.
+//! Each control emits the caller's `Message` and keeps no local state.
 
 use iced::widget::{button, container, slider, text, Space};
 use iced::{color, Color, Element, Fill};

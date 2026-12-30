@@ -59,11 +59,9 @@ $manifest = @(
 
 function Tint-Bitmap([System.Drawing.Bitmap]$src, [System.Drawing.Color]$tint, [bool]$flip) {
     $w = $src.Width; $h = $src.Height
-    # tdesktop icon PNGs are luminance masks: fully opaque, glyph
-    # encoded as white-on-black luminance (alpha would tint the
-    # whole square — the owner-screenshot white-box bug). When the
-    # source is (near-)fully opaque, derive alpha from luminance;
-    # genuinely transparent sources keep their alpha channel.
+    # Opaque tdesktop masks encode the glyph as white on black. Derive
+    # alpha from luminance to avoid tinting the entire square. Preserve
+    # the original alpha channel for transparent icons.
     $opaque = 0
     for ($y = 0; $y -lt $h; $y++) {
         for ($x = 0; $x -lt $w; $x++) {
