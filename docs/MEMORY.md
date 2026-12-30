@@ -378,7 +378,7 @@ figures separate; the text export has no per-stack `Leaked` section.
 The two distinct allocation paths account for **868.8 MB** in the GUI's
 `Leaked` column. Allocation counts do not identify unique photos.
 
-Source checks:
+Source checks at the time of the report (before [shared image pixels](decisions/DECISIONS.md#shared-image-pixels-2026-12-31)):
 
 - [TDLib delivery](../crates/tg-app/src/td_live.rs) shares decoded RGBA
   across preview recipients. [State](../crates/tg-app/src/state.rs) limits

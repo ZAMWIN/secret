@@ -1,14 +1,10 @@
-//! Cached Iced image handles for decoded avatars.
-//!
-//! `Handle::from_rgba` allocates a fresh image id, so building one per row on
-//! every frame forces the renderer to upload the same pixels again. The cache
-//! keys on the shared `Arc` allocation and keeps a strong reference, so an id
-//! can never be reused by a different image.
+//! Reuse masked avatars and plain image IDs without retaining discarded previews.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
+use iced::advanced::{graphics::core::Bytes, image::Id};
 use iced::widget::image;
 use tg_app::model::RasterImage;
 
@@ -22,23 +18,19 @@ struct Entry {
 
 #[derive(Default)]
 struct Cache {
-    order: VecDeque<(usize, bool)>,
-    entries: HashMap<(usize, bool), Entry>,
+    order: VecDeque<usize>,
+    entries: HashMap<usize, Entry>,
 }
 
 impl Cache {
-    fn handle(&mut self, image: &Arc<RasterImage>, masked: bool) -> image::Handle {
-        let key = (Arc::as_ptr(image) as usize, masked);
+    fn handle(&mut self, image: &Arc<RasterImage>) -> image::Handle {
+        let key = Arc::as_ptr(image) as usize;
         if let Some(entry) = self.entries.get(&key) {
             if Arc::ptr_eq(&entry.image, image) {
                 return entry.handle.clone();
             }
         }
-        let pixels = if masked {
-            circular_mask(&image.rgba, image.width, image.height)
-        } else {
-            image.rgba.as_ref().to_vec()
-        };
+        let pixels = circular_mask(&image.rgba, image.width, image.height);
         let handle = image::Handle::from_rgba(image.width, image.height, pixels);
         self.entries.insert(
             key,
@@ -60,6 +52,7 @@ impl Cache {
 
 thread_local! {
     static CACHE: RefCell<Cache> = RefCell::new(Cache::default());
+    static PLAIN: RefCell<HashMap<usize, (Weak<RasterImage>, Id)>> = RefCell::new(HashMap::new());
     static PORTRAIT: RefCell<Option<Entry>> = const { RefCell::new(None) };
 }
 
@@ -107,12 +100,39 @@ fn circular_mask(rgba: &[u8], width: u32, height: u32) -> Vec<u8> {
 
 /// Handle for a decoded avatar, reused across frames while it stays cached.
 pub fn handle(image: &Arc<RasterImage>) -> image::Handle {
-    CACHE.with(|cache| cache.borrow_mut().handle(image, true))
+    CACHE.with(|cache| cache.borrow_mut().handle(image))
 }
 
-/// Handle for a decoded raster without the circular avatar mask.
+/// One-shot viewer and clipboard images live only as long as their handle.
+pub(crate) fn uncached(image: &RasterImage) -> image::Handle {
+    image::Handle::from_rgba(
+        image.width,
+        image.height,
+        Bytes::from_owner(Arc::clone(&image.rgba)),
+    )
+}
+
+/// Weak keeps the allocation address unique without owning the pixel buffer.
 pub fn handle_plain(image: &Arc<RasterImage>) -> image::Handle {
-    CACHE.with(|cache| cache.borrow_mut().handle(image, false))
+    PLAIN.with_borrow_mut(|ids| {
+        let key = Arc::as_ptr(image) as usize;
+        if let Some(&(_, id)) = ids.get(&key) {
+            return image::Handle::Rgba {
+                id,
+                width: image.width,
+                height: image.height,
+                pixels: Bytes::from_owner(Arc::clone(&image.rgba)),
+            };
+        }
+        if ids.len() >= CACHE_CAP {
+            ids.retain(|_, (weak, _)| weak.strong_count() > 0);
+        }
+        let handle = uncached(image);
+        if ids.len() < CACHE_CAP {
+            ids.insert(key, (Arc::downgrade(image), handle.id()));
+        }
+        handle
+    })
 }
 
 #[cfg(test)]
@@ -125,6 +145,26 @@ mod tests {
             height: 1,
             rgba: Arc::from([seed, 0, 0, 255]),
         })
+    }
+
+    #[test]
+    fn plain_handle_shares_pixels_and_cache_does_not_pin_them() {
+        let source = raster(42);
+        let weak = Arc::downgrade(&source.rgba);
+        let first = handle_plain(&source);
+        assert_eq!(first.id(), handle_plain(&source).id());
+        assert_ne!(first.id(), handle_plain(&raster(43)).id());
+        let image::Handle::Rgba { pixels, .. } = first else {
+            unreachable!()
+        };
+        assert!(
+            std::ptr::eq(pixels.as_ptr(), source.rgba.as_ptr()),
+            "copied decoded pixels"
+        );
+        drop(source);
+        assert_eq!(pixels[0], 42);
+        drop(pixels);
+        assert!(weak.upgrade().is_none(), "cache kept a discarded preview");
     }
 
     #[test]

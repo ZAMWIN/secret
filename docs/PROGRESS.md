@@ -374,3 +374,6 @@
 
 - 2026-12-31 00:15 +04:00 - [Telegram proxy invitations](decisions/DECISIONS.md#telegram-proxy-invitations-2026-12-31). Auto: tested decoding, invalid inputs, redacted click diagnostics, cancel and a repeated submit. A temporary 940×660 `--mock` window at 125% showed the group profile, wrapped bio, reply thumbnail and name, document, pin, open and closed polls, and SOCKS5 confirmation on tiny-skia and wgpu Vulkan. Cancel restored the exact previous feed pixels on each renderer.
   Manual-pending - on a trusted test route check SOCKS5 and MTProto confirmation, cancellation and the active route after restart.
+
+- 2026-12-31 01:05 +04:00 - [Shared image pixels](decisions/DECISIONS.md#shared-image-pixels-2026-12-31). Auto: a plain Iced handle used a second allocation before the fix. The regression now checks pointer identity, stable image IDs, validity after dropping the source and release after dropping the last handle.
+  Manual-pending - compare live previews, clipboard, full photos and QR sign-in on both renderers.

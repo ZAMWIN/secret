@@ -573,11 +573,7 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
                     if let Some(viewer) = app.photo_viewer.as_mut().filter(|viewer| {
                         viewer.chat_id == *chat_id && viewer.message_id == *message_id
                     }) {
-                        viewer.image = Some(image::Handle::from_rgba(
-                            image.width,
-                            image.height,
-                            image.rgba.as_ref().to_vec(),
-                        ));
+                        viewer.image = Some(crate::avatar::uncached(image));
                         viewer.error = None;
                     }
                 }
@@ -1003,8 +999,7 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
                 Ok(Some(photo)) => {
                     app.emoji_close();
                     // Keep unconfirmed clipboard pixels out of the long-lived feed cache.
-                    let p = &photo.preview;
-                    let handle = image::Handle::from_rgba(p.width, p.height, p.rgba.to_vec());
+                    let handle = crate::avatar::uncached(&photo.preview);
                     app.pasted_photo = Some(PastedPhoto {
                         chat,
                         caption: String::new(),
@@ -4968,7 +4963,7 @@ fn chat_menu(
 /// zone). Returns `None` if the link cannot be encoded (oversized).
 fn qr_handle(link: &str) -> Option<image::Handle> {
     let raster = qr_raster(link)?;
-    Some(crate::avatar::handle_plain(&raster))
+    Some(crate::avatar::uncached(&raster))
 }
 
 /// QR module grid + quiet zone as an RGBA raster (black on white).

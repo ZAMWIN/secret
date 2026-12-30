@@ -185,6 +185,14 @@ The bridge keeps full mapped success messages in its existing early-ACK
 queue. A separate window of 64 deleted ids for ten seconds handles a
 deletion before registration without displacing early acknowledgements.
 
+## Shared image pixels (2026-12-31)
+
+Give Iced the immutable RGBA allocation through `Bytes::from_owner`. Keep
+only a weak raster reference and the renderer ID for plain feed images. The
+weak reference prevents address reuse without keeping pixels alive. Clipboard,
+QR and full-size viewer handles bypass the ID cache. Circular avatars still
+need a separate alpha-masked buffer.
+
 ## Telegram proxy invitations (2026-12-31)
 
 Recognize Telegram proxy links before external dispatch. Malformed invitations
