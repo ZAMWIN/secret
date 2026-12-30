@@ -34,7 +34,7 @@ here.
   settings and logout (S5, S6, S10, plus the reaction and forward slices in
   [PROGRESS.md](PROGRESS.md)).
 - Three proxy routes (Direct / native MTProto `addProxy` / SOCKS5 bridge)
-  behind the login-screen route toggle, with a visible retry/offline state;
+  in the login-screen Proxy menu, with a visible retry/offline state;
   bounded history, image decoding and media storage, no secrets in logs.
   TDLib is the default backend; grammers is the frozen escape hatch
   (ADR 0010).

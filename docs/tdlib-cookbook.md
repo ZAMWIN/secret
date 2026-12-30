@@ -56,7 +56,7 @@ call.
 | `set_log_verbosity_level` | Errors-only TDLib logging (1), set before the first state request. |
 | `get_authorization_state` | Kicks the update stream; response deliberately discarded. |
 | `set_tdlib_parameters` | Applies DB/files dirs + api_id/api_hash + `use_test_dc` (`TdClient::configure`; test-DC opt-in via `TG_TD_USE_TEST_DC=1` in tg-app startup, paired with the separate `tdlib-test` directory — see MANUAL_TESTS). |
-| `add_proxy` | Registers proxy before first connection: SOCKS5 (`ProxyTypeSocks5`, local bridge) or MTProto (`ProxyTypeMtproto`, native, hex secret). Only after parameters. Also the Settings proxy page add-form (via `td_core::call_mutating`, enabled immediately). |
+| `add_proxy` | Registers proxy before first connection: SOCKS5 (`ProxyTypeSocks5`, local bridge) or MTProto (`ProxyTypeMtproto`, native, hex secret). After parameters, the shared sign-in and Settings editor can add and enable a proxy via `td_core::call_mutating` before authorization. |
 | `get_proxies` / `enable_proxy` / `remove_proxy` | Address rows by registered id. `map_proxy` drops credentials. Use `disable_proxy` for direct mode. |
 | `ping_proxy` | Resolve the id to the registered object inside the adapter. Pass `Some(proxy)` because `None` checks a direct route. Convert `Seconds` to a duration. Refresh replaces all pending checks. |
 | `edit_proxy` | Reuse the id and selection flag. For address-only changes reuse the original typed credentials inside the adapter. Reject exact duplicates to prevent TDLib merging rows. HTTP uses `ProxyTypeHttp` with `http_only` false. |

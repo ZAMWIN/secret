@@ -358,3 +358,6 @@
 
 - 2026-12-30 20:48 +04:00 - Removed personal attributions and obsolete milestones from source comments. Corrected the folder editor description and read timeout documentation. Auto: compared non-comment lines with the previous revision and parsed the affected PowerShell scripts.
   Manual-pending - unchanged; this edit adds no runtime behavior.
+
+- 2026-12-30 21:31 +04:00 - [Sign-in shortcuts](decisions/DECISIONS.md#sign-in-shortcuts-2026-12-30). Auto: reproduced a closed proxy page and a route reset during bootstrap. MockTg retains the chosen server and auto-switch. A temporary 940×600 `--mock` window rendered phone, proxy list, MTProto, SOCKS5 validation, QR, connection failure and retry screens on tiny-skia and wgpu Vulkan. Both launched a separate process that loaded sample dialogs. Fixed a demo close waiting for a skipped geometry write.
+  Manual-pending - on the test DC, add and edit a proxy before signing in, check connection and route after sign-in and restart, and retry after an unavailable route. Confirm demo launch from the sign-in window.

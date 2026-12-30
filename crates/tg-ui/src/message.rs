@@ -188,10 +188,14 @@ pub enum Message {
     LoginInput(String),
     /// Submit the current login step.
     LoginSubmit,
+    /// Start an isolated copy of the client with sample chats.
+    OpenDemo,
+    /// Whether the operating system started the demo process.
+    DemoStarted(bool),
     /// Establish a fresh connection using the current startup configuration.
     Reconnect,
-    /// Cycle the proxy route (Direct / `MTProto` / SOCKS) and reconnect.
-    CycleProxyRoute,
+    /// Retry startup over a specific connection route.
+    RetryProxyRoute(tg_app::td_real::ProxyRoute),
     /// Copy text to the system clipboard.
     Copy(String),
     /// The clipboard write finished; show a short confirmation.

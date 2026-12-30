@@ -130,9 +130,12 @@ impl<C: TgClient> Worker<C> {
         let (reads_done_tx, reads_done) = mpsc::unbounded_channel();
         let (uploads_tx, uploads) = mpsc::unbounded_channel();
         let (sends_tx, sends) = mpsc::unbounded_channel();
+        // Sign-in can change the route before dialogs load.
+        let mut state = State::new();
+        state.proxy_settings = client.proxy_settings();
         Self {
             client: Arc::new(client),
-            state: State::new(),
+            state,
             actions,
             live,
             out,
@@ -596,6 +599,9 @@ impl<C: TgClient> Worker<C> {
                 }
             }
             UserAction::RefreshProxies => {
+                if self.state.login != LoginStep::LoggedIn {
+                    self.publish_proxy_state();
+                }
                 self.refresh_proxies().await;
             }
             UserAction::SetAutoSwitch(auto_switch) => {
@@ -927,9 +933,13 @@ impl<C: TgClient> Worker<C> {
         }
     }
 
-    async fn bootstrap(&mut self) {
-        self.apply(Delta::ProxySettings(self.client.proxy_settings()));
+    fn publish_proxy_state(&mut self) {
+        self.apply(Delta::ProxySettings(self.state.proxy_settings));
         self.apply(Delta::ProxyConnected(self.client.connected()));
+    }
+
+    async fn bootstrap(&mut self) {
+        self.publish_proxy_state();
         let bootstrap_started = tg_core::perf::start();
         self.apply(Delta::Loading(true));
         let chats = match self.client.chats().await {
@@ -5503,6 +5513,43 @@ mod tests {
             media_duration: 0,
             author_signature: String::new(),
             reactions: Vec::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn login_proxy_selection_survives_bootstrap() {
+        use crate::model::{ProxySpec, ProxySpecKind};
+        let mock = MockTg::new();
+        let (_tx, rx) = mpsc::unbounded_channel();
+        let (out, mut deltas) = mpsc::unbounded_channel();
+        let mut worker = Worker::new(mock.clone(), mock.subscribe(), rx, out);
+        worker.handle(UserAction::SetAutoSwitch(true)).await;
+        worker
+            .handle(UserAction::AddProxy {
+                spec: ProxySpec {
+                    kind: ProxySpecKind::Socks5,
+                    host: "example.org".into(),
+                    port: 1080,
+                    username: String::new(),
+                    password: String::new(),
+                    secret: String::new(),
+                },
+            })
+            .await;
+        let chosen = worker.state.proxy_settings;
+        assert_eq!(chosen.mode, ProxyMode::Custom(worker.state.proxies[0].id));
+        assert!(chosen.auto_switch);
+        while deltas.try_recv().is_ok() {}
+        worker.handle(UserAction::RefreshProxies).await;
+        worker
+            .handle(UserAction::LoginPassword("fixture".into()))
+            .await;
+        assert_eq!(worker.state.login, LoginStep::LoggedIn);
+        assert_eq!(worker.state.proxy_settings, chosen);
+        while let Ok(delta) = deltas.try_recv() {
+            if let Delta::ProxySettings(settings) = delta {
+                assert_eq!(settings, chosen);
+            }
         }
     }
 

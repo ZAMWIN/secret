@@ -38,7 +38,15 @@ use crate::rail;
 use crate::sidebar;
 use crate::theme::{ThemeTokens, ThemeTokens as Tokens};
 
-/// Destructive action awaiting modal confirmation (port 2.6 boxes).
+#[derive(Default, PartialEq, Eq)]
+enum DemoLaunch {
+    #[default]
+    Idle,
+    Starting,
+    Failed,
+}
+
+/// Destructive action awaiting modal confirmation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ConfirmAction {
     ClearHistory(i64),
@@ -78,6 +86,7 @@ pub struct App {
     pub login_value: String,
     login_pending: bool,
     login_error: Option<String>,
+    demo: DemoLaunch,
     connection_attempt: u64,
     /// Open context menu target.
     pub menu: Option<ContextTarget>,
@@ -106,7 +115,7 @@ pub struct App {
     settings_open: bool,
     /// Current settings modal page (reset to Root on open).
     settings_page: SettingsPage,
-    /// Proxy form fields (Settings proxy page, port 2.4).
+    /// Proxy editor shared by sign-in and Settings.
     proxy_host: String,
     proxy_port: String,
     proxy_secret: String,
@@ -342,6 +351,7 @@ impl App {
             login_value: String::new(),
             login_pending: false,
             login_error: None,
+            demo: DemoLaunch::Idle,
             connection_attempt: 0,
             menu: None,
             popup: message_menu::Popup::default(),
@@ -464,6 +474,8 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             );
             if authorized {
                 send(app, UserAction::Bootstrap);
+            } else if app.settings_open && app.settings_page == SettingsPage::Proxy {
+                send(app, UserAction::RefreshProxies);
             }
             queued.notify_one();
             let unsent: Vec<_> = app
@@ -501,6 +513,9 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
         Message::Delta(Delta::ProxySettings(settings)) => {
             app.state.apply(Delta::ProxySettings(settings));
             if app.mode == Mode::Real && app.backend == Backend::Tdlib {
+                if settings.mode != ProxyMode::Environment {
+                    tg_app::td_real::clear_proxy_route_override();
+                }
                 let saved = if app.use_test_dc {
                     &mut app.preferences.test_proxy
                 } else {
@@ -612,6 +627,12 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
                 }
                 Delta::Login(LoginStep::Phone) => reset_account(app),
                 Delta::Login(_) | Delta::LoginIdle => {
+                    if matches!(delta, Delta::Login(LoginStep::LoggedIn))
+                        && app.state.login != LoginStep::LoggedIn
+                        && app.settings_open
+                    {
+                        let _ = update(app, Message::SettingsBack);
+                    }
                     app.login_pending = false;
                     app.login_error = None;
                 }
@@ -1049,6 +1070,11 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             finish_drafts(app)
         }
         Message::CloseRequested(id) => {
+            if app.mode == Mode::Mock {
+                // The demo never writes drafts or window geometry.
+                app.dirty_preferences = false;
+                return iced::window::close(id);
+            }
             app.closing_window = Some(id);
             app.dirty_preferences = true;
             Task::batch([
@@ -1122,21 +1148,61 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             }
             Task::none()
         }
-        Message::CycleProxyRoute => {
-            app.proxy_route = app.proxy_route.next();
-            tg_app::td_real::set_proxy_route_override(app.proxy_route);
-            // Reconnect clears the login field; keep an entered phone number
-            // so toggling the route does not make the user retype it.
+        Message::OpenDemo => {
+            if app.mode == Mode::Mock
+                || app.state.login == LoginStep::LoggedIn
+                || app.demo == DemoLaunch::Starting
+            {
+                return Task::none();
+            }
+            app.demo = DemoLaunch::Starting;
+            Task::perform(
+                async {
+                    matches!(
+                        tokio::task::spawn_blocking(|| demo_command()?.spawn()).await,
+                        Ok(Ok(_))
+                    )
+                },
+                Message::DemoStarted,
+            )
+        }
+        Message::DemoStarted(started) => {
+            if !started {
+                app.demo = DemoLaunch::Failed;
+                return Task::none();
+            }
+            if app.state.login == LoginStep::LoggedIn {
+                app.demo = DemoLaunch::Idle;
+                return Task::none();
+            }
+            iced::window::oldest().then(|window| match window {
+                Some(id) => Task::done(Message::CloseRequested(id)),
+                None => Task::none(),
+            })
+        }
+        Message::RetryProxyRoute(route) => {
+            app.proxy_route = route;
+            tg_app::td_real::set_proxy_route_override(route);
+            // Preserve the phone number across retries, never a code or password.
             let entered_phone = if app.state.login == LoginStep::Phone {
-                app.login_value.clone()
+                std::mem::take(&mut app.login_value)
             } else {
                 String::new()
             };
+            let reopen = app.actions.is_none()
+                && app.settings_open
+                && app.settings_page == SettingsPage::Proxy;
             let task = update(app, Message::Reconnect);
             app.login_value = entered_phone;
+            if reopen {
+                let _ = update(app, Message::OpenSettingsPage(SettingsPage::Proxy));
+            }
             task
         }
         Message::Reconnect => {
+            if app.state.login != LoginStep::LoggedIn && app.settings_open {
+                let _ = update(app, Message::SettingsBack);
+            }
             app.connection_attempt = app.connection_attempt.wrapping_add(1);
             app.actions = None;
             app.login_value.clear();
@@ -1528,6 +1594,7 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             app.proxy_menu = None;
             app.settings_page = page;
             if page == SettingsPage::Proxy {
+                app.settings_open = true;
                 send(app, UserAction::RefreshProxies);
             }
             Task::none()
@@ -1567,6 +1634,13 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             operation::focus(composer::input_id())
         }
         Message::SettingsBack => {
+            if app.settings_page == SettingsPage::Proxy {
+                app.proxy_menu = None;
+                let _ = update(app, Message::ProxyCancel);
+                if app.state.login != LoginStep::LoggedIn {
+                    app.settings_open = false;
+                }
+            }
             app.settings_page = SettingsPage::Root;
             Task::none()
         }
@@ -3614,6 +3688,55 @@ fn proxy_field<'a>(
 
 fn settings_proxy_page<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message> {
     use tg_app::model::ProxyCheck;
+    let signing_in = app.state.login != LoginStep::LoggedIn;
+    let retry_routes = || {
+        use tg_app::td_real::ProxyRoute;
+        column![
+            text("Retry connection via").size(14).color(tokens.text),
+            row![
+                proxy_button(
+                    "Direct",
+                    Message::RetryProxyRoute(ProxyRoute::Direct),
+                    tokens
+                ),
+                proxy_button(
+                    "MTProto",
+                    Message::RetryProxyRoute(ProxyRoute::Native),
+                    tokens
+                ),
+                proxy_button(
+                    "SOCKS bridge",
+                    Message::RetryProxyRoute(ProxyRoute::Socks),
+                    tokens
+                ),
+            ]
+            .spacing(6)
+        ]
+        .spacing(6)
+    };
+    if signing_in && app.actions.is_none() {
+        let hint = if matches!(app.state.login, LoginStep::Failed(_)) {
+            "TDLib could not start. Check your API settings or retry with another route to manage proxies."
+        } else {
+            "Starting TDLib… Saved proxies and the editor will appear here."
+        };
+        return container(
+            column![
+                text("Proxy settings").size(18).color(tokens.text),
+                text(hint).size(14).color(tokens.muted),
+                retry_routes(),
+                row![
+                    Space::new().width(Fill),
+                    proxy_button("Close", Message::SettingsBack, tokens)
+                ]
+            ]
+            .spacing(12)
+            .padding(20),
+        )
+        .width(420)
+        .style(Tokens::card(tokens.window_bg, tokens.divider))
+        .into();
+    }
     let menu = |id| {
         button(text("⋮").size(20))
             .padding([3, 12])
@@ -3633,6 +3756,9 @@ fn settings_proxy_page<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Me
             Message::Action(UserAction::RefreshProxies),
             tokens,
         ));
+        if signing_in {
+            body = body.push(retry_routes());
+        }
     }
     let settings = app.state.proxy_settings;
     let active = app.state.proxies.iter().find(|p| p.enabled);
@@ -4741,8 +4867,22 @@ fn qr_raster(link: &str) -> Option<Arc<tg_app::model::RasterImage>> {
     }))
 }
 
+// A separate process keeps the demo independent of the live TDLib transport.
+fn demo_command() -> std::io::Result<std::process::Command> {
+    let mut command = std::process::Command::new(std::env::current_exe()?);
+    command.arg("--mock").env("TG_RS_START_MINIMIZED", "0");
+    Ok(command)
+}
+
 fn login_view(app: &App) -> Element<'_, Message> {
     let tokens = ThemeTokens::default();
+    if app.settings_open && app.settings_page == SettingsPage::Proxy {
+        return container(settings_panel(app, &tokens))
+            .center_x(Fill)
+            .center_y(Fill)
+            .style(Tokens::panel(tokens.window_bg))
+            .into();
+    }
     let (title, placeholder) = match app.state.login {
         LoginStep::Phone => ("Sign in", "Phone number"),
         LoginStep::Code { .. } => ("Enter code", "Code"),
@@ -4838,7 +4978,37 @@ fn login_view(app: &App) -> Element<'_, Message> {
         }
     }
     if app.mode == Mode::Real {
-        login = login.push(button(app.proxy_route.label()).on_press(Message::CycleProxyRoute));
+        let mut options = row![].spacing(10).align_y(iced::Center);
+        if app.backend == Backend::Tdlib {
+            options = options.push(proxy_button(
+                "Proxy",
+                Message::OpenSettingsPage(SettingsPage::Proxy),
+                &tokens,
+            ));
+        }
+        let starting = app.demo == DemoLaunch::Starting;
+        login = login.push(
+            options.push(
+                button(
+                    text(if starting {
+                        "Opening demo…"
+                    } else {
+                        "Demo account (Mock)"
+                    })
+                    .size(14),
+                )
+                .padding([7, 10])
+                .style(Tokens::flat_button(tokens.window_bg, tokens.link))
+                .on_press_maybe((!starting).then_some(Message::OpenDemo)),
+            ),
+        );
+        if app.demo == DemoLaunch::Failed {
+            login = login.push(
+                text("Could not open the demo. Please try again.")
+                    .size(13)
+                    .color(tokens.danger),
+            );
+        }
     }
     container(
         login
@@ -5343,23 +5513,147 @@ mod tests {
     }
 
     #[test]
-    fn cycling_the_proxy_route_reconnects_with_the_next_route() {
+    fn login_proxy_opens_the_editor_and_preserves_phone_on_close() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mut app = App {
+            mode: Mode::Real,
+            backend: Backend::Tdlib,
+            actions: Some(Arc::new(tx)),
+            login_value: "fixture".into(),
+            ..App::default()
+        };
+        let _ = update(&mut app, Message::OpenSettingsPage(SettingsPage::Proxy));
+        assert!(app.settings_open);
+        assert!(matches!(rx.try_recv(), Ok(UserAction::RefreshProxies)));
+        let _ = view(&app);
+        let _ = update(&mut app, Message::ProxyAdd);
+        let _ = update(&mut app, Message::ProxyKind(ProxySpecKind::Socks5));
+        app.proxy_host = "example.org".into();
+        app.proxy_port = "1080".into();
+        app.proxy_username = "user".into();
+        app.proxy_password = "fixture".into();
+        let _ = view(&app);
+        let _ = update(&mut app, Message::ProxyAddSubmit);
+        assert!(matches!(rx.try_recv(), Ok(UserAction::AddProxy { spec }) if spec.port == 1080));
+        assert!(!app.proxy_adding && app.proxy_password.is_empty());
+        let _ = update(&mut app, Message::SettingsBack);
+        assert!(!app.settings_open);
+        assert_eq!(app.login_value, "fixture");
+        assert_eq!(app.connection_attempt, 0);
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn login_proxy_waits_for_the_worker_and_closes_on_sign_in() {
+        let mut app = App {
+            mode: Mode::Real,
+            backend: Backend::Tdlib,
+            ..App::default()
+        };
+        let _ = update(&mut app, Message::OpenSettingsPage(SettingsPage::Proxy));
+        let _ = view(&app);
+        let _ = update(&mut app, Message::Delta(Delta::Login(LoginStep::Phone)));
+        let (sender, mut rx) = mpsc::unbounded_channel();
+        let _ = update(
+            &mut app,
+            Message::Ready {
+                sender: Arc::new(sender),
+                authorized: false,
+                queued: Arc::new(tokio::sync::Notify::new()),
+            },
+        );
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(UserAction::SetAutoDownloadMedia(_))
+        ));
+        assert!(matches!(rx.try_recv(), Ok(UserAction::SetStorageLimit(_))));
+        assert!(matches!(rx.try_recv(), Ok(UserAction::RefreshProxies)));
+        let _ = update(&mut app, Message::ProxyAdd);
+        app.proxy_secret = "fixture".into();
+        let _ = update(&mut app, Message::Delta(Delta::Login(LoginStep::LoggedIn)));
+        assert!(!app.settings_open && !app.proxy_adding && app.proxy_secret.is_empty());
+    }
+
+    #[test]
+    fn login_proxy_can_retry_directly_from_a_failed_startup() {
+        let mut app = App {
+            mode: Mode::Real,
+            backend: Backend::Tdlib,
+            ..App::default()
+        };
+        app.state.login = LoginStep::Failed("offline".into());
+        let _ = update(&mut app, Message::OpenSettingsPage(SettingsPage::Proxy));
+        let _ = view(&app);
+        let _ = update(
+            &mut app,
+            Message::RetryProxyRoute(tg_app::td_real::ProxyRoute::Direct),
+        );
+        assert!(app.settings_open && app.settings_page == SettingsPage::Proxy);
+        assert_eq!(app.proxy_route, tg_app::td_real::ProxyRoute::Direct);
+        assert_eq!(app.state.status, Status::Connecting);
+        assert_eq!(app.connection_attempt, 1);
+    }
+
+    #[test]
+    fn closing_a_moved_demo_window_does_not_wait_for_a_preferences_write() {
+        let mut app = App {
+            mode: Mode::Mock,
+            dirty_preferences: true,
+            ..App::default()
+        };
+        let close = update(
+            &mut app,
+            Message::CloseRequested(iced::window::Id::unique()),
+        );
+        assert!(close.units() > 0);
+        assert!(app.closing_window.is_none());
+        assert!(!app.writing_preferences && !app.dirty_preferences);
+    }
+
+    #[test]
+    fn demo_launch_needs_no_worker_or_login_data_and_can_retry() {
+        let command = demo_command().expect("current executable");
+        assert_eq!(
+            command.get_args().collect::<Vec<_>>(),
+            [OsStr::new("--mock")]
+        );
+        let mut app = App {
+            mode: Mode::Real,
+            ..App::default()
+        };
+        app.state.login = LoginStep::Failed("offline".into());
+        let _ = view(&app);
+        assert!(update(&mut app, Message::OpenDemo).units() > 0);
+        assert_eq!(update(&mut app, Message::OpenDemo).units(), 0);
+        let _ = update(&mut app, Message::DemoStarted(false));
+        assert!(app.demo == DemoLaunch::Failed);
+        assert!(update(&mut app, Message::OpenDemo).units() > 0);
+        assert!(update(&mut app, Message::DemoStarted(true)).units() > 0);
+        app.state.login = LoginStep::LoggedIn;
+        assert_eq!(update(&mut app, Message::OpenDemo).units(), 0);
+    }
+
+    #[test]
+    fn retrying_the_proxy_route_reconnects_with_the_selected_route() {
         let mut app = App::default();
         let before = app.proxy_route;
         let attempt = app.connection_attempt;
-        let _ = update(&mut app, Message::CycleProxyRoute);
+        let _ = update(&mut app, Message::RetryProxyRoute(before.next()));
         assert_eq!(app.proxy_route, before.next());
         assert_eq!(app.connection_attempt, attempt.wrapping_add(1));
         assert_eq!(app.state.status, Status::Connecting);
     }
 
     #[test]
-    fn cycling_proxy_route_keeps_the_entered_phone_number() {
+    fn retrying_proxy_route_keeps_the_entered_phone_number() {
         let mut app = App::default();
         app.state.login = LoginStep::Phone;
-        app.login_value = "+79123456789".into();
-        let _ = update(&mut app, Message::CycleProxyRoute);
-        assert_eq!(app.login_value, "+79123456789");
+        app.login_value = "fixture".into();
+        let _ = update(
+            &mut app,
+            Message::RetryProxyRoute(tg_app::td_real::ProxyRoute::Socks),
+        );
+        assert_eq!(app.login_value, "fixture");
         assert_eq!(app.state.login, LoginStep::Phone);
     }
 

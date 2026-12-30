@@ -223,7 +223,7 @@ pub enum ProxyRoute {
 }
 
 impl ProxyRoute {
-    /// Short label for the login-screen toggle.
+    /// Short label for startup diagnostics.
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
@@ -233,7 +233,7 @@ impl ProxyRoute {
         }
     }
 
-    /// Next route in the toggle cycle.
+    /// Next route in the Direct / `MTProto` / SOCKS sequence.
     #[must_use]
     pub const fn next(self) -> Self {
         match self {
@@ -247,7 +247,7 @@ impl ProxyRoute {
 /// UI-selected route for the next connect; 0 means "follow the environment".
 static PROXY_ROUTE_OVERRIDE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
-/// Pick the route for the login-screen toggle's next reconnect.
+/// Pick the route for the next reconnect from the login screen.
 pub fn set_proxy_route_override(route: ProxyRoute) {
     let value = match route {
         ProxyRoute::Direct => 1,
@@ -255,6 +255,11 @@ pub fn set_proxy_route_override(route: ProxyRoute) {
         ProxyRoute::Socks => 3,
     };
     PROXY_ROUTE_OVERRIDE.store(value, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Let an explicit proxy selection supersede the login route on reconnect.
+pub fn clear_proxy_route_override() {
+    PROXY_ROUTE_OVERRIDE.store(0, std::sync::atomic::Ordering::Relaxed);
 }
 
 fn proxy_route_override() -> Option<ProxyRoute> {
@@ -3285,7 +3290,7 @@ mod tests {
         assert_eq!(resolve_proxy_route(None, true, false), ProxyRoute::Socks);
         assert_eq!(resolve_proxy_route(None, false, true), ProxyRoute::Native);
         assert_eq!(resolve_proxy_route(None, false, false), ProxyRoute::Direct);
-        // The login-screen toggle beats every environment combination.
+        // An explicit retry route beats every environment combination.
         assert_eq!(
             resolve_proxy_route(Some(ProxyRoute::Direct), true, true),
             ProxyRoute::Direct
@@ -3298,7 +3303,7 @@ mod tests {
             resolve_proxy_route(Some(ProxyRoute::Socks), false, false),
             ProxyRoute::Socks
         );
-        // The toggle cycles through all three routes and back.
+        // The sequence covers all three routes and wraps around.
         assert_eq!(ProxyRoute::Direct.next(), ProxyRoute::Native);
         assert_eq!(ProxyRoute::Native.next(), ProxyRoute::Socks);
         assert_eq!(ProxyRoute::Socks.next(), ProxyRoute::Direct);

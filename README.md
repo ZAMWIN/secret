@@ -45,7 +45,7 @@ cd tg-rs
 cargo run --locked -j 2 -- --mock
 ```
 
-Open **Design Team** to try the poll and checklist shown above.
+You can also select **Demo account (Mock)** on the sign-in screen. It opens the same offline demo in a separate process and closes the sign-in window. Open **Design Team** to try the poll and checklist shown above.
 
 ### Sign in
 
@@ -59,7 +59,9 @@ Open **Design Team** to try the poll and checklist shown above.
 <details>
 <summary><b>Connection and proxy settings</b></summary>
 
-Use **Proxy** on the login screen or **Settings → Advanced → Proxy** after sign-in. The settings page supports direct connections, the Windows system proxy and custom MTProto, SOCKS5 or HTTP proxies.
+Before signing in, choose **Proxy → Add proxy**, select MTProto, SOCKS5 or HTTP, enter the server details and click **Save**. This enables the proxy immediately. **Close** returns to sign-in. The same controls are under **Settings → Advanced → Proxy** after sign-in. Direct connections and the Windows system proxy are also available.
+
+The editor becomes available once TDLib starts. If startup fails, **Proxy** offers a choice of retry routes. Once the editor is available, these routes move to the **⋮** menu.
 
 In environment mode, an explicit login-screen choice takes precedence. Otherwise the first applicable route wins:
 
@@ -123,7 +125,7 @@ cd tg-rs
 cargo run --locked -j 2 -- --mock
 ```
 
-При первой сборке загрузятся зависимости и готовая библиотека TDLib. В режиме `--mock` клиент работает на тестовых данных без подключения к Telegram. Откройте **Design Team**, чтобы попробовать опрос и список задач со скриншота.
+При первой сборке загрузятся зависимости и готовая библиотека TDLib. В режиме `--mock` клиент работает на тестовых данных без подключения к Telegram. Этот же режим можно открыть кнопкой **Demo account (Mock)** на экране входа. Демо запустится в отдельном процессе, а окно входа закроется. Откройте **Design Team**, чтобы попробовать опрос и список задач со скриншота.
 
 ### Вход в Telegram
 
@@ -145,7 +147,8 @@ cargo run --locked -j 2 -- --mock
 <details>
 <summary><b>Прокси, отрисовка и диагностика</b></summary>
 
-- **Прокси:** на экране входа нажмите **Proxy**, после входа откройте **Settings → Advanced → Proxy**. Доступны прямое соединение, системный прокси Windows и собственные серверы MTProto, SOCKS5 и HTTP.
+- **Прокси:** на экране входа нажмите **Proxy → Add proxy**, выберите MTProto, SOCKS5 или HTTP, введите данные сервера и нажмите **Save**. Прокси включится сразу. Кнопка **Close** вернёт к входу. Доступны также прямое соединение и системный прокси Windows. После входа те же настройки находятся в **Settings → Advanced → Proxy**.
+- **Если TDLib не запустилась:** в **Proxy** выберите маршрут для повторного подключения. Когда TDLib запустится, появится редактор, а выбор маршрута для переподключения переместится в меню **⋮**.
 - **Локальный tg-ws-proxy:** укажите адрес в `TG_MT_PROXY_ADDR` и секрет в `TG_MT_PROXY_SECRET`. Для прямого подключения через MTProto оставьте `TG_PROXY_URL` пустым. Для локального моста SOCKS5 задайте `TG_PROXY_URL=socks5://127.0.0.1:1081`.
 - **Отрисовка:** режим Auto для рендерера выбирает tiny-skia. Если wgpu с сохранёнными настройками не запустится, клиент попробует tiny-skia и укажет причину в Performance. `ICED_BACKEND` имеет приоритет над сохранёнными настройками графики. Значение `wgpu,tiny-skia` сохраняет возможность перейти на программную отрисовку при ошибке. `WGPU_BACKEND` задаёт [графический API](docs/ROADMAP.md#graphics-api-selection).
 - **Память:** цель — до 200 МБ Private Working Set после прокрутки в окне release-сборки с TDLib и tiny-skia. Замер ещё предстоит. `--mem-report` запускает отдельный тест без графического интерфейса. [Методика замеров](docs/MEMORY.md).

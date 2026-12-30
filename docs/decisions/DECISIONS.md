@@ -185,6 +185,18 @@ The bridge keeps full mapped success messages in its existing early-ACK
 queue. A separate window of 64 deleted ids for ten seconds handles a
 deletion before registration without displacing early acknowledgements.
 
+## Sign-in shortcuts (2026-12-30)
+
+Use the existing proxy editor once TDLib has accepted its parameters. Keep
+startup retries available if a saved route prevents initialization. The worker
+reads the adapter's route once at construction so loading dialogs preserves
+changes made during sign-in. An explicit route selection clears the temporary
+retry override.
+
+Start the same executable with `--mock` in a separate process to isolate
+sample data from the active transport, events and drafts. Close the sign-in
+window after a successful spawn. A failed spawn keeps the form available.
+
 ## Cache size checks (2026-12-30)
 
 Use TDLib's approximate total between [scheduled sweeps](../STORAGE.md).
