@@ -377,3 +377,6 @@
 
 - 2026-12-31 01:05 +04:00 - [Shared image pixels](decisions/DECISIONS.md#shared-image-pixels-2026-12-31). Auto: a plain Iced handle used a second allocation before the fix. The regression now checks pointer identity, stable image IDs, validity after dropping the source and release after dropping the last handle.
   Manual-pending - compare live previews, clipboard, full photos and QR sign-in on both renderers.
+
+- 2026-12-31 01:21 +04:00 - [Feed preview budget](decisions/DECISIONS.md#feed-preview-budget-2026-12-31). Auto: MockTg reproduced retention of cold pixels and excessive speculative paging. Replayed the deltas in a second State, checked shared buffers, recency, cross-chat displacement, failed sends, release and re-request.
+  Manual-pending - scroll through several media chats and back, including cached photos and stickers with auto-download disabled.

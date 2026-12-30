@@ -6,6 +6,8 @@
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::Arc;
 
+mod previews;
+
 use crate::delta::{Delta, LoginStep, Me, Profile, Settings, Status};
 use crate::model::{
     AvatarTarget, Chat, ChatId, ChatKind, DeleteScope, Folder, Message, MsgId, RasterImage,
@@ -41,6 +43,7 @@ pub struct State {
     tombstones: HashMap<ChatId, VecDeque<MsgId>>,
     /// Visit order of resident histories, least recent first.
     history_order: VecDeque<ChatId>,
+    previews: previews::Previews,
     /// Bounded, shared sender photos used by visible group messages.
     ///
     /// Behind an `Arc` so a view clones one pointer instead of the whole map
@@ -106,6 +109,7 @@ impl Default for State {
             messages: BTreeMap::new(),
             tombstones: HashMap::new(),
             history_order: VecDeque::new(),
+            previews: previews::Previews::default(),
             sender_avatar_order: VecDeque::new(),
             sender_avatars: Arc::new(HashMap::new()),
             title_keys: HashMap::new(),
@@ -172,6 +176,7 @@ impl State {
 
     /// Apply one incremental change.
     pub fn apply(&mut self, delta: Delta) {
+        let update_previews = self.previews.record(&delta);
         match delta {
             Delta::Chats(chats) => {
                 self.chats = chats;
@@ -246,7 +251,9 @@ impl State {
                         .extend(ids.into_iter().map(|id| (id, status)));
                 }
             }
-            Delta::FullPhotoReady { .. } | Delta::FullPhotoFailed { .. } => {}
+            Delta::FullPhotoReady { .. }
+            | Delta::FullPhotoFailed { .. }
+            | Delta::PreviewsSeen { .. } => {}
             Delta::Messages {
                 chat_id,
                 messages,
@@ -364,6 +371,7 @@ impl State {
                 self.refresh_unread();
             }
             Delta::CacheCleared => {
+                self.previews = previews::Previews::default();
                 self.profile_photo = None;
                 self.sticker_images.clear();
                 self.media_loads.clear();
@@ -481,6 +489,15 @@ impl State {
             | Delta::Toast(_)
             | Delta::ScrollTo { .. } => {}
         }
+        if update_previews {
+            self.previews.trim(&mut self.messages, self.selected);
+        }
+    }
+
+    /// Invalidate visible widgets when a background chat displaces their pixels.
+    #[must_use]
+    pub fn preview_revision(&self) -> u64 {
+        self.previews.revision
     }
 
     /// Visible chats for the active folder, already sorted.

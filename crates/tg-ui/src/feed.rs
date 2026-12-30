@@ -570,8 +570,9 @@ pub fn view(
     let media_candidates: Vec<_> = messages
         .iter()
         .map(|message| {
-            (message.needs_preview() && !state.media_loads.contains_key(&message.id))
-                .then_some(message.id)
+            ((message.needs_preview() || message.media_image.is_some())
+                && !state.media_loads.contains_key(&message.id))
+            .then_some(message.id)
         })
         .collect();
     let avatar_candidates: Vec<_> = messages
@@ -589,7 +590,7 @@ pub fn view(
     let rows = lazy(
         (
             state.selected,
-            revision,
+            (revision, state.preview_revision()),
             chat_width,
             scale,
             state.settings.show_views,
@@ -637,7 +638,10 @@ pub fn view(
                         &media_candidates,
                         progress,
                         viewport.bounds().height,
-                    ),
+                    )
+                    .into_iter()
+                    .take(8)
+                    .collect(),
                     avatar_targets: visible_media_requests(
                         &avatar_candidates,
                         progress,
@@ -1265,22 +1269,7 @@ fn bubble(
                     .center_x(media_width.max(120))
                     .center_y(media_height.max(68))
                     .style(ThemeTokens::panel(tokens.header_bg));
-                if media_load.is_none() {
-                    // Variable row heights can put a visible photo outside the scroll estimate.
-                    let (chat, id) = (message.chat_id, message.id);
-                    iced::widget::sensor(placeholder)
-                        .key((chat, id))
-                        .anticipate(210.0)
-                        .on_show(move |_| {
-                            UiMessage::Action(tg_app::UserAction::RequestMedia {
-                                chat,
-                                message_ids: vec![id],
-                            })
-                        })
-                        .into()
-                } else {
-                    placeholder.into()
-                }
+                placeholder.into()
             } else {
                 container(text(kind.label()).size(12).color(tokens.muted))
                     .center_x(media_width)
@@ -1288,6 +1277,22 @@ fn bubble(
                     .style(ThemeTokens::panel(tokens.header_bg))
                     .into()
             };
+        // Variable heights can put a visible photo or sticker outside the scroll estimate.
+        let media = if message.needs_preview() && media_load.is_none() {
+            let (chat, id) = (message.chat_id, message.id);
+            iced::widget::sensor(media)
+                .key((chat, id))
+                .anticipate(210.0)
+                .on_show(move |_| {
+                    UiMessage::Action(tg_app::UserAction::RequestMedia {
+                        chat,
+                        message_ids: vec![id],
+                    })
+                })
+                .into()
+        } else {
+            media
+        };
         body = if standalone && message.outgoing {
             body.push(container(media).align_right(Fill))
         } else {

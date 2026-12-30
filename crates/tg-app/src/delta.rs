@@ -118,6 +118,11 @@ pub enum Delta {
         target: AvatarTarget,
         image: Arc<RasterImage>,
     },
+    /// Already decoded inline images encountered in the viewport.
+    PreviewsSeen {
+        chat_id: ChatId,
+        ids: Vec<MsgId>,
+    },
     MediaLoads {
         chat_id: ChatId,
         ids: Vec<MsgId>,

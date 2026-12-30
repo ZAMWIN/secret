@@ -185,6 +185,17 @@ The bridge keeps full mapped success messages in its existing early-ACK
 queue. A separate window of 64 deleted ids for ten seconds handles a
 deletion before registration without displacing early acknowledgements.
 
+## Feed preview budget (2026-12-31)
+
+Keep up to 40 MiB of decoded RGBA for sent and read history rows across all
+chats. This fits twenty square 720 px images; speculative history fetches
+start up to eight previews. Charge shared pixels once and retain the most
+recently delivered or viewed images first. Evict pixels only, keeping the
+row, dimensions and file path available for reload. A visible placeholder
+can request a preview subject to the existing automatic download policy.
+Unsent and failed rows keep their retry data. Avatars, picker, full viewer,
+in-flight deltas, renderer resources and the disk cache are separate.
+
 ## Shared image pixels (2026-12-31)
 
 Give Iced the immutable RGBA allocation through `Bytes::from_owner`. Keep

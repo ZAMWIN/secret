@@ -20,6 +20,7 @@ Application state, user actions, worker, client boundary, persistence, and mock 
 - `src/search.rs`
 - `src/startup.rs`
 - `src/state.rs`
+- `src/state/previews.rs` — byte budget and recency of decoded feed images across chats.
 - `src/td_live.rs`
 - `src/td_real.rs`
 - `src/text.rs`

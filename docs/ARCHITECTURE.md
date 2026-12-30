@@ -118,8 +118,9 @@ the seam for Worker/UI is the same `TgClient` trait.
   preference and `storage_plan`. The worker serializes estimates, automatic
   cleanup and manual clears. Recent and exempt files can keep total usage
   above the target even after a sweep. See
-  [STORAGE.md](STORAGE.md). Decoded images are bounded by size class and
-  row caps.
+  [STORAGE.md](STORAGE.md). Decoded images have size classes and row caps.
+  Settled feed previews also share a [byte budget](decisions/DECISIONS.md#feed-preview-budget-2026-12-31)
+  across histories. Both snapshots apply the same visible-row touches and evictions.
 - Automated tests use fixtures or the in-process mock only. Live account
   checks stay Manual-pending until the owner reports results in the
   [verification journal](PROGRESS.md).

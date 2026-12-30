@@ -34,6 +34,8 @@ pub const DIALOG_CAP: usize = 1_000;
 /// and triggers far fewer `getHistory` round trips (and flood waits), while
 /// scrolling up pages the rest.
 const INITIAL_HISTORY: usize = 100;
+/// A speculative page should leave room for the images already on screen.
+const PREVIEW_PREFETCH: usize = 8;
 
 /// Owns state; the only task allowed to mutate it.
 pub struct Worker<C: TgClient> {
@@ -717,6 +719,19 @@ impl<C: TgClient> Worker<C> {
             UserAction::LoadOlder(chat) => self.load_older(chat).await,
             UserAction::LoadNewer(chat) => self.load_newer(chat).await,
             UserAction::RequestMedia { chat, message_ids } => {
+                if self.state.selected == Some(chat) {
+                    let ids: Vec<_> = self
+                        .state
+                        .open_messages()
+                        .iter()
+                        .filter(|m| m.media_image.is_some() && message_ids.contains(&m.id))
+                        .map(|m| m.id)
+                        .take(32)
+                        .collect();
+                    if !ids.is_empty() {
+                        self.apply(Delta::PreviewsSeen { chat_id: chat, ids });
+                    }
+                }
                 self.spawn_media_requests(chat, message_ids)
             }
             UserAction::DownloadAttachment { chat, message_id } => {
@@ -1212,7 +1227,7 @@ impl<C: TgClient> Worker<C> {
                     .iter()
                     .rev()
                     .filter(|message| message.needs_preview())
-                    .take(32)
+                    .take(PREVIEW_PREFETCH)
                     .map(|message| message.id)
                     .collect();
                 let kind = self
@@ -1253,7 +1268,7 @@ impl<C: TgClient> Worker<C> {
                     .iter()
                     .rev()
                     .filter(|message| message.needs_preview())
-                    .take(32)
+                    .take(PREVIEW_PREFETCH)
                     .map(|message| message.id)
                     .collect();
                 let kind = self
@@ -1305,7 +1320,7 @@ impl<C: TgClient> Worker<C> {
                     .iter()
                     .rev()
                     .filter(|message| message.needs_preview())
-                    .take(32)
+                    .take(PREVIEW_PREFETCH)
                     .map(|message| message.id)
                     .collect();
                 let kind = self
@@ -2155,7 +2170,7 @@ impl<C: TgClient> Worker<C> {
             .iter()
             .rev()
             .filter(|row| row.needs_preview())
-            .take(8)
+            .take(PREVIEW_PREFETCH)
             .map(|row| row.id)
             .collect();
         self.spawn_media_requests(chat, ids);
@@ -2971,6 +2986,116 @@ mod tests {
         worker.live_event(LiveEvent::NewMessage(incoming)).await;
         tokio::task::yield_now().await;
         assert_eq!(mock.media_requests(), [(13, vec![1])]);
+    }
+
+    #[tokio::test]
+    async fn paging_photos_limits_prefetch_to_fit_the_preview_budget() {
+        let mock = MockTg::new();
+        let (_tx, rx) = mpsc::unbounded_channel();
+        let (out, _) = mpsc::unbounded_channel();
+        let mut worker = Worker::new(mock.clone(), mock.subscribe(), rx, out);
+        worker.apply(Delta::Selected(Some(13)));
+        let rows = (1..=40)
+            .map(|id| {
+                let mut m = message(id, 13, 2, false);
+                m.media = Some(MediaKind::Photo);
+                m
+            })
+            .collect();
+        mock.replace_history(13, rows);
+        worker.load_older(13).await;
+        assert_eq!(worker.state.media_loads.len(), 8);
+        wait_for_media_requests(&mock, &[(13, (33..=40).rev().collect())]).await;
+    }
+
+    #[tokio::test]
+    async fn preview_budget_evicts_cold_pixels_in_both_snapshots_and_allows_reload() {
+        let mock = MockTg::new();
+        let (_tx, rx) = mpsc::unbounded_channel();
+        let (out, mut deltas) = mpsc::unbounded_channel();
+        let mut worker = Worker::new(mock.clone(), mock.subscribe(), rx, out);
+        let mut ui = State::new();
+        worker.apply(Delta::Selected(Some(13)));
+        let photo = |id| {
+            let mut m = message(id, 13, 2, false);
+            m.media = Some(MediaKind::Photo);
+            m.media_dimensions = Some((512, 512));
+            m.media_path = Some("cached.webp".into());
+            m.media_image = Some(Arc::new(RasterImage {
+                width: 512,
+                height: 512,
+                rgba: vec![1; 1024 * 1024].into(),
+            }));
+            m
+        };
+        let mut rows: Vec<_> = (1..=40).map(photo).collect();
+        let mut shared = rows[2].clone();
+        shared.id = 41;
+        rows.push(shared);
+        let cold = Arc::downgrade(rows[1].media_image.as_ref().unwrap());
+        worker.apply(Delta::Messages {
+            chat_id: 13,
+            messages: rows,
+            prepend: false,
+        });
+        assert!(worker
+            .state
+            .open_messages()
+            .iter()
+            .all(|m| m.media_image.is_some()));
+        worker
+            .handle(UserAction::RequestMedia {
+                chat: 13,
+                message_ids: vec![1],
+            })
+            .await;
+        worker.apply(Delta::MessageUpsert(photo(42)));
+        for delta in drain(&mut deltas) {
+            ui.apply(delta);
+        }
+        for state in [&worker.state, &ui] {
+            let feed = state.open_messages();
+            assert_eq!(feed.len(), 42);
+            assert!(feed[0].media_image.is_some());
+            assert!(
+                feed[1].needs_preview(),
+                "least recently seen preview was retained"
+            );
+            assert!(feed[1].media_path.is_some());
+            assert!(feed[2].media_image.is_some() && feed[40].media_image.is_some());
+        }
+        assert!(cold.upgrade().is_none());
+        worker
+            .handle(UserAction::RequestMedia {
+                chat: 13,
+                message_ids: vec![2],
+            })
+            .await;
+        wait_for_media_requests(&mock, &[(13, vec![2])]).await;
+        let mut other = photo(2);
+        other.chat_id = 10;
+        worker.apply(Delta::MessagesAppend {
+            chat_id: 10,
+            messages: vec![other],
+        });
+        for delta in drain(&mut deltas) {
+            ui.apply(delta);
+        }
+        assert!(ui.preview_revision() > 1);
+        assert!(ui.messages[&10][0].media_image.is_some());
+        assert!(ui.open_messages()[1].media_image.is_none());
+        assert!(ui.open_messages()[3].media_image.is_none());
+        let mut local = photo(-1);
+        local.state = SendState::Failed;
+        worker.apply(Delta::MessageUpsert(local));
+        worker.apply(Delta::MessageUpsert(photo(43)));
+        assert!(worker
+            .state
+            .open_messages()
+            .last()
+            .unwrap()
+            .media_image
+            .is_some());
     }
 
     #[tokio::test]
