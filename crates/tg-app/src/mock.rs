@@ -32,6 +32,8 @@ struct MockData {
     #[cfg(test)]
     fail_dialogs: bool,
     #[cfg(test)]
+    during_dialogs: Vec<LiveEvent>,
+    #[cfg(test)]
     fail_reads: bool,
     #[cfg(test)]
     fail_next_read: bool,
@@ -99,6 +101,8 @@ impl MockTg {
                 #[cfg(test)]
                 fail_dialogs: false,
                 #[cfg(test)]
+                during_dialogs: Vec::new(),
+                #[cfg(test)]
                 fail_reads: false,
                 #[cfg(test)]
                 fail_next_read: false,
@@ -149,6 +153,11 @@ impl MockTg {
         if let Ok(mut data) = self.data.lock() {
             data.flood = flood;
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn emit_during_dialogs(&self, events: Vec<LiveEvent>) {
+        self.lock().during_dialogs = events;
     }
 
     #[cfg(test)]
@@ -655,6 +664,13 @@ impl TgClient for MockTg {
     }
 
     async fn chats(&self) -> anyhow::Result<Vec<Chat>> {
+        #[cfg(test)]
+        {
+            let events = std::mem::take(&mut self.lock().during_dialogs);
+            for event in events {
+                self.emit(event);
+            }
+        }
         let data = self.lock();
         #[cfg(test)]
         if data.fail_406 {
@@ -832,8 +848,11 @@ impl TgClient for MockTg {
     async fn sticker_thumbnail(
         &self,
         original: &str,
-        _auto_download: bool,
+        auto_download: bool,
     ) -> Option<std::sync::Arc<crate::model::RasterImage>> {
+        if !auto_download {
+            return None;
+        }
         // Distinct synthetic tiles exercise the same image path without network I/O.
         let shade = original.bytes().fold(0u8, u8::wrapping_add);
         let mut rgba = Vec::new();

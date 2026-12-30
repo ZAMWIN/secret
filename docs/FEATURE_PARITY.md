@@ -17,6 +17,23 @@ Each row covers one workflow or a group of related controls. Coverage varies wit
 
 Client filenames refer to [tg-app](../crates/tg-app/src/), [tg-ui](../crates/tg-ui/src/) or [td-core](../crates/td-core/src/). Check the [action list](../crates/tg-app/src/action.rs), [client interface](../crates/tg-app/src/client.rs), [TDLib adapter](../crates/tg-app/src/td_real.rs) and [UI events](../crates/tg-ui/src/message.rs) together. The [feature matrix](FEATURES.md) holds test coverage; the [journal](PROGRESS.md) holds owner results. Update the affected row when a workflow changes. [Milestones](ROADMAP.md#product-direction) and [release criteria](MVP.md) are maintained separately.
 
+## Telegram Desktop 7.6 and 7.5.4
+
+The [Desktop changelog](https://github.com/telegramdesktop/tdesktop/blob/dev/changelog.txt)
+adds these checks to the Windows baseline (reviewed 2026-12-30):
+
+- **7.6, 29 December:** tg-rs lacks undo for destructive actions, a bubble-free
+  chat style, Markdown block quotes and GIF replacement while editing. Other
+  gaps include date ranges for account export, call shortcuts and command-line
+  controls for proxies, themes and notifications. Shaped video messages,
+  collectible usernames, wallet gifts and AI provider selection require
+  separate service and API checks.
+- **7.5.4, 22 December:** check incoming messages while dialogs load, including
+  repeated delivery and identical message IDs in different chats. Sleep and
+  network changes still need live reconnect checks. Bulk archive, mute and
+  delete, forum and topic export, animated avatar power controls and public
+  channel privacy confirmation remain gaps.
+
 ## Media
 
 Playback dependencies still need an **OWNER DECISION** in the [decision registry](decisions/DECISIONS.md). The [static preview design](decisions/DECISIONS.md#static-sticker-previews-2026-12-26) limits downloads to the selected image.
@@ -26,7 +43,7 @@ Playback dependencies still need an **OWNER DECISION** in the [decision registry
 | 🟡 Static stickers in history | `history/view/media/history_view_sticker.cpp` | `messageSticker`, `downloadFile` | WebP original or TGS/WebM thumbnail. With auto-download off, `worker.rs` decodes cached previews locally. The cause of the owner's individual fallbacks still needs live verification. |
 | ✅ Unavailable sticker fallback | `history/view/media/history_view_sticker.cpp` | Local | `feed.rs::sticker_fallback_uses_a_compact_label_for_missing_emoji`; `worker.rs` tests missing files and failed decode. |
 | ❌ TGS and WebM motion | `history/view/media/history_view_sticker_player.cpp` | `stickerFormatTgs`, `stickerFormatWebm` + local decoders | No player, frame scheduling or bounded animation cache. |
-| 🟡 Choose and send a sticker | `chat_helpers/stickers_list_widget.cpp` | `getStickers`, `inputMessageSticker` | `composer.rs` has emoji buttons; `worker.rs` sends an original reference. No visual pack grid. |
+| 🟡 Choose and send a sticker | `chat_helpers/stickers_list_widget.cpp` | `getStickers`, `getFile`, `downloadFile`, `inputMessageSticker` | The floating grid shows [static previews](tdlib-cookbook.md#sticker-previews) and sends the original. Missing pack navigation and animated tiles. |
 | ❌ Install, reorder, archive and search packs | `boxes/sticker_set_box.cpp` | `getInstalledStickerSets`, `changeStickerSet`, `searchStickerSets` | No pack manager. |
 | ❌ Create or edit a sticker | `editor/` | `createNewStickerSet`, `addStickerToSet` | Needs a sticker editor and upload workflow. |
 | 🔵 Photo preview, full image and zoom | `media/view/` | `messagePhoto`, `downloadFile` | `td_real.rs` selects sizes; `feed.rs` and `shell.rs` open and zoom the photo. |
@@ -45,7 +62,7 @@ Playback dependencies still need an **OWNER DECISION** in the [decision registry
 | ❌ Albums and grouped layout | `history/view/media/history_view_media_grouped.cpp` | `sendMessageAlbum`, `message` | No multiple-file album preparation or grouping by media album ID. |
 | ❌ Edit media and apply spoilers | `editor/` | `editMessageMedia`, `editMessageCaption` | No crop, draw, trim, spoiler or replacement UI. |
 | ❌ Shared media and downloads | `info/media/`, `info/downloads/` | `searchChatMessages`, `searchFileDownloads` | No per-chat media gallery or central download manager. |
-| 🟡 Automatic downloads | `boxes/auto_download_box.cpp` | `getAutoDownloadSettingsPresets` | `worker.rs` gates previews with a single preference. No per-network, peer or size rules. |
+| 🟡 Automatic downloads | `boxes/auto_download_box.cpp` | `getAutoDownloadSettingsPresets` | One [preview setting](STORAGE.md#downloads) applies from startup. Attachments require an explicit request. No per-network, peer or size rules. |
 
 ## Messages
 

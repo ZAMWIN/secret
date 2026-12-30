@@ -219,6 +219,10 @@ pub enum UserAction {
     CloseEmoji,
     /// First visible index in the sticker grid.
     StickerWindow(usize),
+    /// Explicit download for the current grid while automatic downloads are off.
+    LoadStickerPreviews,
+    /// Stop fetching tiles when switching to another tab.
+    LeaveStickers,
     InsertEmoji(String),
     SetTyping {
         chat: ChatId,

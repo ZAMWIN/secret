@@ -189,6 +189,14 @@ about 101 KiB compressed and already share lazy handles per variant. The
 editable SVGs preserve scaling and theme tinting. A raster atlas would
 need cropping and scaling checks on both renderers.
 
+## Sticker picker files (2026-12-30)
+
+Apply the saved media policy before requesting initial history. Keep file
+IDs in the sticker catalogue because local paths can change during the
+session. Prefer a small still for the grid, keep the original for sending
+and use [the same decoder](../tdlib-cookbook.md#sticker-previews) for both
+renderers. A manual load with auto-download off covers one grid window.
+
 ## Clipboard photos (2026-12-29)
 
 The composer keeps a private preview until explicit confirmation. Preserve

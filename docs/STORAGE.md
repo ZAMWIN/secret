@@ -30,6 +30,14 @@ pass a nonnegative `ttl` through unchanged. [FileGcWorker.cpp](https://github.co
 compares the last access time in seconds with `now - ttl`. Size and count
 limits can remove eligible files sooner, once the one-hour protection ends.
 
+**At the size target:** TDLib filters out protected files, then removes
+eligible files in order of last access, oldest first. Choosing 2 GiB sets
+that target for the next scheduled run. Crossing it does not trigger a run
+immediately. `getStorageStatisticsFast` reports an approximate total across
+file types. It cannot tell how much is eligible for removal. The client
+keeps cleanup off the download path: several simultaneous downloads could
+otherwise start competing full scans.
+
 Settings measures the size of `files/` when the panel opens. Whether TDLib
 also counts `db/` toward the target remains unverified. The database uses
 an empty encryption key; protect local data as described in the [setup guide](../README.md#sign-in).

@@ -152,14 +152,17 @@ the worker can suppress it.
 
 ### Sticker previews
 
-The picker keeps a map from the original remote ID to the selected still
-file for the current catalogue. Only the sticker tab requests thumbnails.
-Use a local completed path first. With automatic downloads enabled, a
-background task can await `download_file` with `synchronous=true`; decode
-at 96 px. Four tasks run at most, each with a 12-second timeout. Closing
-the picker drops pending work. Sending always uses the original remote ID.
+The picker maps each original remote ID to the file IDs for its WebP/JPEG
+thumbnail and, for static WebP, its original. The offline `get_file` call
+refreshes each local path when the tile is requested. Try all cached copies
+first. If enabled or explicitly requested, try `download_file` with
+`synchronous=true`, thumbnail first. Decode at 96 px. The grid queues up to
+30 entries from the first visible row. Four tasks run at most, each with a
+12-second timeout. Leaving the tab drops pending work. A new window request
+can retry missing tiles. Sending always uses the original remote ID.
 
-`stickerFormatWebp` uses `sticker.sticker`. For `stickerFormatTgs` and
+In the feed, `stickerFormatWebp` prefers `sticker.sticker` and can fall back
+to an available still thumbnail. For `stickerFormatTgs` and
 `stickerFormatWebm`, use only `sticker.thumbnail.file` (WebP or JPEG in
 1.8.61). With auto-download on, the bridge decodes a completed local file;
 otherwise the same selection drives `download_file`. With auto-download off,

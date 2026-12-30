@@ -447,7 +447,11 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
                 Task::none()
             }
         }
-        Message::Ready(sender) => {
+        Message::Ready {
+            sender,
+            authorized,
+            queued,
+        } => {
             app.actions = Some(sender);
             // Mirror the persisted media preference into the worker.
             send(
@@ -458,6 +462,10 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
                 app,
                 UserAction::SetStorageLimit(app.preferences.storage_limit),
             );
+            if authorized {
+                send(app, UserAction::Bootstrap);
+            }
+            queued.notify_one();
             let unsent: Vec<_> = app
                 .state
                 .messages
@@ -781,8 +789,14 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             }
             if matches!(
                 action,
-                UserAction::StickerWindow(_) | UserAction::RequestMedia { .. }
+                UserAction::StickerWindow(_) | UserAction::LoadStickerPreviews
             ) {
+                if app.state.emoji_open && app.emoji_tab == composer::EmojiTab::Stickers {
+                    send(app, action);
+                }
+                return Task::none();
+            }
+            if matches!(action, UserAction::RequestMedia { .. }) {
                 send(app, action);
                 return Task::none();
             }
@@ -1745,6 +1759,12 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
         }
         Message::PickerScrollEnd => Task::none(),
         Message::SelectEmojiTab(tab) => {
+            if tab == app.emoji_tab {
+                return Task::none();
+            }
+            if app.emoji_tab == composer::EmojiTab::Stickers {
+                send(app, UserAction::LeaveStickers);
+            }
             app.emoji_tab = tab;
             if tab == composer::EmojiTab::Stickers && app.state.emoji_open {
                 send(app, UserAction::StickerWindow(0));
@@ -4973,14 +4993,19 @@ async fn run_worker<C: tg_app::client::TgClient>(
     let (action_tx, action_rx) = mpsc::unbounded_channel();
     let (delta_tx, delta_rx) = mpsc::unbounded_channel();
     let mut worker = Worker::new(client, live, action_rx, delta_tx);
-    if authorized {
-        let _ = action_tx.send(UserAction::Bootstrap);
-    }
+    let queued = Arc::new(tokio::sync::Notify::new());
     if output
-        .send(Message::Ready(Arc::new(action_tx)))
+        .send(Message::Ready {
+            sender: Arc::new(action_tx),
+            authorized,
+            queued: Arc::clone(&queued),
+        })
         .await
         .is_ok()
     {
+        // The live receiver is already subscribed. An early dialog page can
+        // select a chat, so wait until the shell has queued the media policy.
+        queued.notified().await;
         tg_app::perf::mark_once("worker_ready");
         // Replacing the subscription drops the worker along with its transport.
         tokio::select! {
@@ -5987,6 +6012,104 @@ mod tests {
         let _ = update(&mut app, Message::SetRenderer(persist::RendererPref::Wgpu));
         assert_eq!(app.preferences.renderer, persist::RendererPref::Wgpu);
         assert_eq!(app.state.settings.renderer, app.preferences.renderer);
+    }
+
+    #[tokio::test]
+    async fn initial_download_preferences_are_queued_before_authorized_bootstrap() {
+        for authorized in [true, false] {
+            let mut app = App::default();
+            app.preferences.auto_download_media = false;
+            let (sender, mut rx) = mpsc::unbounded_channel();
+            let queued = Arc::new(tokio::sync::Notify::new());
+            let _ = update(
+                &mut app,
+                Message::Ready {
+                    sender: Arc::new(sender),
+                    authorized,
+                    queued: queued.clone(),
+                },
+            );
+            tokio::time::timeout(Duration::from_secs(1), queued.notified())
+                .await
+                .expect("startup released");
+            assert!(matches!(
+                rx.try_recv(),
+                Ok(UserAction::SetAutoDownloadMedia(false))
+            ));
+            assert!(matches!(rx.try_recv(), Ok(UserAction::SetStorageLimit(_))));
+            if authorized {
+                assert!(matches!(rx.try_recv(), Ok(UserAction::Bootstrap)));
+            }
+            assert!(rx.try_recv().is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn early_dialog_page_waits_for_the_saved_media_policy() {
+        use iced::futures::StreamExt;
+        use tg_app::client::{LiveEvent, TgClient};
+        let mock = MockTg::new();
+        let live = mock.subscribe();
+        mock.emit(LiveEvent::DialogPage(mock.chats().await.expect("dialogs")));
+        let (mut output, mut input) = future_mpsc::channel(64);
+        let mut app = App::default();
+        app.preferences.auto_download_media = false;
+        let check = async {
+            let ready = input.next().await.expect("ready");
+            assert!(matches!(ready, Message::Ready { .. }));
+            assert!(
+                input.try_recv().is_err(),
+                "worker ran before startup preferences"
+            );
+            let _ = update(&mut app, ready);
+            let mut loaded = false;
+            while let Some(message) = input.next().await {
+                if matches!(message, Message::Delta(Delta::ChatsAppend(_))) {
+                    assert!(loaded, "live dialog page overtook bootstrap");
+                    return;
+                }
+                loaded |= matches!(message, Message::Delta(Delta::Loading(false)));
+            }
+            panic!("lost early dialog page");
+        };
+        tokio::select! {
+            biased;
+            () = run_worker(mock, live, true, &mut output) => panic!("worker stopped"),
+            () = check => {},
+            () = tokio::time::sleep(Duration::from_secs(2)) => panic!("startup timed out"),
+        }
+    }
+
+    #[test]
+    fn sticker_tab_forwards_window_and_manual_request_without_sending_a_sticker() {
+        let mut app = App::default();
+        app.state.selected = Some(10);
+        app.state.settings.auto_download_media = false;
+        let (sender, mut rx) = mpsc::unbounded_channel();
+        app.actions = Some(Arc::new(sender));
+        let _ = update(&mut app, Message::Delta(Delta::EmojiToggle));
+        let _ = update(
+            &mut app,
+            Message::SelectEmojiTab(composer::EmojiTab::Stickers),
+        );
+        let _ = update(&mut app, Message::Action(UserAction::StickerWindow(10)));
+        let _ = update(
+            &mut app,
+            Message::SelectEmojiTab(composer::EmojiTab::Stickers),
+        );
+        let _ = update(&mut app, Message::Action(UserAction::LoadStickerPreviews));
+        let _ = update(&mut app, Message::SelectEmojiTab(composer::EmojiTab::Emoji));
+        let _ = update(&mut app, Message::Action(UserAction::StickerWindow(20)));
+        for action in [
+            UserAction::StickerWindow(0),
+            UserAction::StickerWindow(10),
+            UserAction::LoadStickerPreviews,
+            UserAction::LeaveStickers,
+        ] {
+            assert_eq!(rx.try_recv().expect("action"), action);
+        }
+        assert!(rx.try_recv().is_err());
+        assert!(app.state.emoji_open);
     }
 
     #[test]

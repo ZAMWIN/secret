@@ -335,7 +335,18 @@ pub fn emoji_panel<'a>(
             Message::Action(UserAction::StickerWindow(start))
         });
     }
-    container(iced::widget::column![tabs.wrap(), content].spacing(6))
+    let mut body = iced::widget::column![tabs.wrap()];
+    if tab == EmojiTab::Stickers
+        && !state.settings.auto_download_media
+        && !state.stickers.is_empty()
+    {
+        body = body.push(
+            button(text("Load visible previews").size(12))
+                .on_press(Message::Action(UserAction::LoadStickerPreviews))
+                .style(ThemeTokens::flat_button(tokens.header_bg, tokens.link)),
+        );
+    }
+    container(body.push(content).spacing(6))
         .width(chat_width.saturating_sub(12).min(334))
         .height(348)
         .clip(true)

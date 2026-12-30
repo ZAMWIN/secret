@@ -63,6 +63,8 @@ pub struct Worker<C: TgClient> {
     outgoing: outgoing::Outgoing,
     thumbnails: tokio::task::JoinSet<(String, Option<Arc<RasterImage>>)>,
     thumbnail_queue: VecDeque<String>,
+    thumbnail_window: Option<usize>,
+    manual_thumbnails: bool,
     thumbnail_requests: HashSet<String>,
     /// Local photo and sticker previews, grouped by file in the selected chat.
     cached_previews: VecDeque<(PathBuf, Vec<i64>)>,
@@ -172,6 +174,8 @@ impl<C: TgClient> Worker<C> {
             outgoing: outgoing::Outgoing::default(),
             thumbnails: tokio::task::JoinSet::new(),
             thumbnail_queue: VecDeque::new(),
+            thumbnail_window: None,
+            manual_thumbnails: false,
             thumbnail_requests: HashSet::new(),
             cached_previews: VecDeque::new(),
             preview_decode: tokio::task::JoinSet::new(),
@@ -277,9 +281,7 @@ impl<C: TgClient> Worker<C> {
                 | Delta::CacheCleared
                 | Delta::Stickers(_)
         ) {
-            self.thumbnails = tokio::task::JoinSet::new();
-            self.thumbnail_queue.clear();
-            self.thumbnail_requests.clear();
+            self.reset_thumbnails();
         }
         if matches!(
             delta,
@@ -371,6 +373,12 @@ impl<C: TgClient> Worker<C> {
                 // its own copy and must not receive its font etc. reset).
                 let was_enabled = self.state.settings.auto_download_media;
                 self.state.settings.auto_download_media = enabled;
+                if enabled != was_enabled {
+                    if let Some(start) = self.thumbnail_window {
+                        self.reset_thumbnails();
+                        self.queue_thumbnails(start);
+                    }
+                }
                 if enabled && !was_enabled {
                     if let Some(chat) = self.state.selected {
                         self.preview_recent(chat);
@@ -787,17 +795,15 @@ impl<C: TgClient> Worker<C> {
             }
             UserAction::ToggleEmoji => self.apply(Delta::EmojiToggle),
             UserAction::CloseEmoji => self.apply(Delta::EmojiClosed),
-            UserAction::StickerWindow(start) => {
-                if self.state.emoji_open {
-                    for sticker in self.state.stickers.iter().skip(start).take(30) {
-                        if sticker.has_preview
-                            && !self.state.sticker_images.contains_key(&sticker.remote_id)
-                            && self.thumbnail_requests.insert(sticker.remote_id.clone())
-                        {
-                            self.thumbnail_queue.push_back(sticker.remote_id.clone());
-                        }
+            UserAction::StickerWindow(start) => self.queue_thumbnails(start),
+            UserAction::LeaveStickers => self.reset_thumbnails(),
+            UserAction::LoadStickerPreviews => {
+                if let Some(start) = self.thumbnail_window {
+                    if !self.manual_thumbnails && !self.state.settings.auto_download_media {
+                        self.reset_thumbnails();
+                        self.manual_thumbnails = true;
                     }
-                    self.start_thumbnails();
+                    self.queue_thumbnails(start);
                 }
             }
             UserAction::InsertEmoji(emoji) => {
@@ -1387,14 +1393,47 @@ impl<C: TgClient> Worker<C> {
         self.deliver(message);
     }
 
-    /// Limit picker downloads and decoding independently of chat media.
+    /// Drop the current grid's tasks and any one-time download permission.
+    fn reset_thumbnails(&mut self) {
+        self.thumbnails = tokio::task::JoinSet::new();
+        self.thumbnail_queue.clear();
+        self.thumbnail_requests.clear();
+        self.thumbnail_window = None;
+        self.manual_thumbnails = false;
+    }
+
+    fn queue_thumbnails(&mut self, start: usize) {
+        if !self.state.emoji_open {
+            return;
+        }
+        if self
+            .thumbnail_window
+            .is_some_and(|previous| previous != start)
+        {
+            self.manual_thumbnails = false;
+            for id in self.thumbnail_queue.drain(..) {
+                self.thumbnail_requests.remove(&id);
+            }
+        }
+        self.thumbnail_window = Some(start);
+        for sticker in self.state.stickers.iter().skip(start).take(30) {
+            if sticker.has_preview
+                && !self.state.sticker_images.contains_key(&sticker.remote_id)
+                && self.thumbnail_requests.insert(sticker.remote_id.clone())
+            {
+                self.thumbnail_queue.push_back(sticker.remote_id.clone());
+            }
+        }
+        self.start_thumbnails();
+    }
+
     fn start_thumbnails(&mut self) {
         while self.thumbnails.len() < 4 {
             let Some(original) = self.thumbnail_queue.pop_front() else {
                 break;
             };
             let client = Arc::clone(&self.client);
-            let auto = self.state.settings.auto_download_media;
+            let auto = self.state.settings.auto_download_media || self.manual_thumbnails;
             self.thumbnails.spawn(async move {
                 let image = tokio::time::timeout(
                     std::time::Duration::from_secs(12),
@@ -1409,6 +1448,7 @@ impl<C: TgClient> Worker<C> {
     }
 
     fn finish_thumbnail(&mut self, (remote_id, image): (String, Option<Arc<RasterImage>>)) {
+        self.thumbnail_requests.remove(&remote_id);
         if let Some(image) = image {
             self.apply(Delta::StickerImage { remote_id, image });
         }
@@ -4412,6 +4452,179 @@ mod tests {
                 && row.random_id == sent.random_id
                 && row.state == SendState::Sent));
         }
+    }
+
+    #[tokio::test]
+    async fn incoming_messages_during_dialog_load_reach_the_ui_once_per_chat() {
+        let mock = MockTg::new();
+        let (actions, rx) = mpsc::unbounded_channel();
+        let (out, mut deltas) = mpsc::unbounded_channel();
+        let mut worker = Worker::new(mock.clone(), mock.subscribe(), rx, out);
+        // The pinned team chat opens first, ahead of the private chat.
+        let first = message(9001, 11, 2, false);
+        let other = message(9001, 10, 3, false);
+        mock.emit_during_dialogs(vec![
+            LiveEvent::FeedMessage(first.clone()),
+            LiveEvent::FeedMessage(first),
+            LiveEvent::FeedMessage(other),
+            LiveEvent::FeedMessage(message(9002, 11, 2, false)),
+        ]);
+        actions.send(UserAction::Bootstrap).expect("bootstrap");
+        let mut ui = State::new();
+        let replay = async {
+            while let Some(delta) = deltas.recv().await {
+                let last = matches!(&delta, Delta::MessageUpsert(row) if row.id == 9002);
+                ui.apply(delta);
+                for chat in [10, 11] {
+                    let count = ui
+                        .messages
+                        .get(&chat)
+                        .into_iter()
+                        .flatten()
+                        .filter(|row| row.id == 9001)
+                        .count();
+                    assert!(count <= 1);
+                }
+                if last {
+                    return;
+                }
+            }
+            panic!("missing final message");
+        };
+        tokio::select! {
+            () = worker.run() => panic!("worker stopped"),
+            () = replay => {},
+            () = tokio::time::sleep(std::time::Duration::from_secs(2)) => panic!("delivery timed out"),
+        }
+        assert_eq!(ui.login, LoginStep::LoggedIn);
+        assert_eq!(ui.selected, Some(11));
+        for (chat, expected) in [(11, vec![9001, 9002]), (10, vec![9001])] {
+            let ids: Vec<_> = ui.messages[&chat]
+                .iter()
+                .filter(|row| row.id >= 9001)
+                .map(|row| row.id)
+                .collect();
+            assert_eq!(ids, expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn picker_retries_a_failed_window_without_repeating_completed_tiles() {
+        let mock = MockTg::new();
+        let (_tx, rx) = mpsc::unbounded_channel();
+        let (out, _) = mpsc::unbounded_channel();
+        let mut worker = Worker::new(mock.clone(), mock.subscribe(), rx, out);
+        worker.apply(Delta::Stickers(mock.stickers().await.expect("catalogue")));
+        worker.apply(Delta::EmojiToggle);
+        worker.handle(UserAction::StickerWindow(0)).await;
+        let (id, _) = worker
+            .thumbnails
+            .join_next()
+            .await
+            .expect("task")
+            .expect("result");
+        worker.finish_thumbnail((id.clone(), None));
+        while let Some(done) = worker.thumbnails.join_next().await {
+            worker.finish_thumbnail(done.expect("decode"));
+        }
+        assert!(!worker.state.sticker_images.contains_key(&id));
+        worker.handle(UserAction::StickerWindow(0)).await;
+        assert_eq!(worker.thumbnails.len(), 1);
+        let retry = worker
+            .thumbnails
+            .join_next()
+            .await
+            .expect("retry")
+            .expect("result");
+        assert_eq!(retry.0, id);
+        worker.finish_thumbnail(retry);
+        assert_eq!(
+            worker.state.sticker_images.len(),
+            worker.state.stickers.len()
+        );
+    }
+
+    #[tokio::test]
+    async fn picker_can_load_a_remote_window_once_or_when_auto_download_resumes() {
+        for manual in [true, false] {
+            let mock = MockTg::new();
+            let (_tx, rx) = mpsc::unbounded_channel();
+            let (out, _) = mpsc::unbounded_channel();
+            let mut worker = Worker::new(mock.clone(), mock.subscribe(), rx, out);
+            let stickers = mock.stickers().await.expect("catalogue");
+            let last = stickers.last().expect("fixture").remote_id.clone();
+            worker.apply(Delta::Stickers(stickers));
+            worker.apply(Delta::EmojiToggle);
+            worker.handle(UserAction::SetAutoDownloadMedia(false)).await;
+            worker
+                .handle(UserAction::StickerWindow(worker.state.stickers.len() - 1))
+                .await;
+            while let Some(done) = worker.thumbnails.join_next().await {
+                worker.finish_thumbnail(done.expect("cache lookup"));
+            }
+            assert!(worker.state.sticker_images.is_empty());
+            worker
+                .handle(if manual {
+                    UserAction::LoadStickerPreviews
+                } else {
+                    UserAction::SetAutoDownloadMedia(true)
+                })
+                .await;
+            while let Some(done) = worker.thumbnails.join_next().await {
+                worker.finish_thumbnail(done.expect("decode"));
+            }
+            assert_eq!(worker.state.sticker_images.len(), 1);
+            assert!(worker.state.sticker_images.contains_key(&last));
+            assert_eq!(worker.state.settings.auto_download_media, !manual);
+            worker.handle(UserAction::StickerWindow(0)).await;
+            while let Some(done) = worker.thumbnails.join_next().await {
+                worker.finish_thumbnail(done.expect("new window"));
+            }
+            assert_eq!(
+                worker.state.sticker_images.len(),
+                if manual {
+                    1
+                } else {
+                    worker.state.stickers.len()
+                }
+            );
+            worker.handle(UserAction::CloseEmoji).await;
+            worker.handle(UserAction::LoadStickerPreviews).await;
+            assert!(worker.thumbnails.is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn rapid_picker_scroll_keeps_only_the_last_window_queued() {
+        let mock = MockTg::new();
+        let (_tx, rx) = mpsc::unbounded_channel();
+        let (out, _) = mpsc::unbounded_channel();
+        let mut worker = Worker::new(mock.clone(), mock.subscribe(), rx, out);
+        let tile = mock.stickers().await.expect("catalogue").remove(0);
+        let tiles = (0..60)
+            .map(|i| crate::model::StickerRef {
+                remote_id: format!("tile-{i}"),
+                ..tile.clone()
+            })
+            .collect();
+        worker.apply(Delta::Stickers(tiles));
+        worker.apply(Delta::EmojiToggle);
+        for start in [0, 0, 10, 30, 30] {
+            worker.handle(UserAction::StickerWindow(start)).await;
+            assert_eq!(worker.thumbnails.len(), 4);
+            assert!(worker.thumbnail_queue.len() <= 30);
+        }
+        while let Some(done) = worker.thumbnails.join_next().await {
+            worker.finish_thumbnail(done.expect("decode"));
+        }
+        assert!(worker.state.sticker_images.contains_key("tile-59"));
+        assert!(!worker.state.sticker_images.contains_key("tile-10"));
+        assert_eq!(worker.state.sticker_images.len(), 34);
+        worker.handle(UserAction::StickerWindow(0)).await;
+        worker.handle(UserAction::LeaveStickers).await;
+        assert!(worker.thumbnails.is_empty());
+        assert!(worker.thumbnail_queue.is_empty());
+        assert!(worker.state.emoji_open);
     }
 
     #[tokio::test]

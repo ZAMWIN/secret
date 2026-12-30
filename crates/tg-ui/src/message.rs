@@ -47,7 +47,11 @@ pub enum Message {
     /// Transport message tagged with its connection attempt.
     Connection(u64, Box<Self>),
     /// The worker subscription is live.
-    Ready(Arc<mpsc::UnboundedSender<UserAction>>),
+    Ready {
+        sender: Arc<mpsc::UnboundedSender<UserAction>>,
+        authorized: bool,
+        queued: Arc<tokio::sync::Notify>,
+    },
     /// An incremental state change from the worker.
     Delta(Delta),
     /// Forward an intent to the single writer.

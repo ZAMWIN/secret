@@ -29,7 +29,11 @@ the grammers path, where plain `*Info` snapshots come from `tg-core`, but
 the seam for Worker/UI is the same `TgClient` trait.
 
 1. An Iced view emits a `UserAction` into an unbounded Tokio channel. The
-   `Subscription::run` bridge forwards it to the worker (ADR 0005).
+   `Subscription::run` bridge forwards it to the worker (ADR 0005). On
+   connection, the shell queues download and storage preferences before
+   bootstrap so the first history request respects the saved policy. The live
+   receiver is already subscribed. The worker waits for the shell to finish
+   enqueuing these actions before handling an early dialog page.
 2. `Worker::run` owns the only mutable `State`. A biased `tokio::select!`
    drains queued actions before `LiveEvent`s from the protocol stream; no lock
    is held across an await.

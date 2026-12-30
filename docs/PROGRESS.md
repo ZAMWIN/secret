@@ -343,3 +343,6 @@
 
 - 2026-12-30 19:06 +04:00 - [Clipboard captions](decisions/DECISIONS.md#clipboard-photos-2026-12-29): added fixtures for an empty field, formatted Unicode, cancellation, offline confirmation, double submit, both server echo orders and retry. The original chat draft stays separate.
   Manual-pending - paste a screenshot, type a caption immediately, send by Enter and by button, and check delivery as a single photo. Verify cancellation and keyboard focus on Windows and Arch/Hyprland.
+
+- 2026-12-30 19:30 +04:00 - Auto: the temporary `--mock` Iced window focused the caption, sent a single photo and restored composer focus with the draft intact on tiny-skia and wgpu Vulkan. Added [picker](decisions/DECISIONS.md#sticker-picker-files-2026-12-30) fixtures for stale paths, repeated emoji, one-time downloads, retries and scrolling. The [Desktop changelog review](FEATURE_PARITY.md#telegram-desktop-76-and-754) prompted a replay of two chats receiving messages during dialog load, including a duplicate. An early dialog page must wait for saved media settings.
+  Manual-pending - verify incoming messages during login and after waking, cached and remote picker tiles with automatic downloads on and off, and original sticker delivery. Compare static and animated packs on both renderers.

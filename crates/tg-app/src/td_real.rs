@@ -1181,24 +1181,23 @@ impl TgClient for TdTg {
         original: &str,
         auto_download: bool,
     ) -> Option<Arc<RasterImage>> {
-        let (id, local) = self.picker_files.lock().await.get(original).cloned()?;
-        let path = match local {
-            Some(path) => path,
-            None if !auto_download => return None,
-            None => {
-                let tdlib_rs::enums::File::File(file) =
-                    tdlib_rs::functions::download_file(id, 1, 0, 0, true, self.client.id())
-                        .await
-                        .ok()?;
-                PathBuf::from(cached_path(&file)?)
-            }
-        };
-        let pixels = tg_core::tg::pixels::load(path, 96).await.ok()?;
-        Some(Arc::new(RasterImage {
-            width: pixels.width,
-            height: pixels.height,
-            rgba: Arc::from(pixels.bytes),
-        }))
+        let ids = self.picker_files.lock().await.get(original).cloned()?;
+        let client = self.client.id();
+        load_picker_still(&ids, auto_download, |id, download| async move {
+            let tdlib_rs::enums::File::File(file) = if download {
+                td_core::call(tdlib_rs::functions::download_file(
+                    id, 1, 0, 0, true, client,
+                ))
+                .await
+                .ok()?
+            } else {
+                td_core::call(tdlib_rs::functions::get_file(id, client))
+                    .await
+                    .ok()?
+            };
+            cached_path(&file).map(PathBuf::from)
+        })
+        .await
     }
 
     async fn send_sticker(
@@ -2527,18 +2526,47 @@ fn map_reply(reply: &tdlib_rs::enums::MessageReplyTo) -> Option<crate::model::Re
     }
 }
 
-type PickerFiles = std::collections::HashMap<String, (i32, Option<PathBuf>)>;
+type PickerFiles = std::collections::HashMap<String, Vec<i32>>;
+
+/// A catalogue snapshot may predate a download or cache eviction. Try all
+/// current local copies before requesting any remote bytes.
+async fn load_picker_still<F: std::future::Future<Output = Option<PathBuf>>>(
+    ids: &[i32],
+    auto_download: bool,
+    mut path_for: impl FnMut(i32, bool) -> F,
+) -> Option<Arc<RasterImage>> {
+    for download in [false, true] {
+        if download && !auto_download {
+            break;
+        }
+        for &id in ids {
+            let Some(path) = path_for(id, download).await else {
+                continue;
+            };
+            if let Ok(pixels) = tg_core::tg::pixels::load(path, 96).await {
+                return Some(Arc::new(RasterImage {
+                    width: pixels.width,
+                    height: pixels.height,
+                    rgba: Arc::from(pixels.bytes),
+                }));
+            }
+        }
+    }
+    None
+}
 
 fn picker_files(stickers: &[tdlib_rs::types::Sticker]) -> PickerFiles {
     stickers
         .iter()
         .filter(|s| !s.sticker.remote.id.is_empty())
         .filter_map(|s| {
-            let file = sticker_preview(s)?;
-            Some((
-                s.sticker.remote.id.clone(),
-                (file.id, cached_path(file).map(PathBuf::from)),
-            ))
+            let (thumbnail, original) = sticker_stills(s);
+            let ids: Vec<_> = thumbnail
+                .into_iter()
+                .chain(original)
+                .map(|file| file.id)
+                .collect();
+            (!ids.is_empty()).then(|| (s.sticker.remote.id.clone(), ids))
         })
         .collect()
 }
@@ -2799,26 +2827,31 @@ fn cached_path(file: &TdFile) -> Option<&str> {
 /// Only a still image can enter the raster decoder. TDLib may already have
 /// the thumbnail locally even when a new download is unavailable.
 fn sticker_preview(sticker: &tdlib_rs::types::Sticker) -> Option<&TdFile> {
+    let (thumbnail, original) = sticker_stills(sticker);
+    original.or(thumbnail)
+}
+
+fn sticker_stills(sticker: &tdlib_rs::types::Sticker) -> (Option<&TdFile>, Option<&TdFile>) {
     use tdlib_rs::enums::{StickerFormat, ThumbnailFormat};
-    let file = match sticker.format {
-        StickerFormat::Webp => &sticker.sticker,
-        StickerFormat::Tgs | StickerFormat::Webm => {
-            let thumbnail = sticker.thumbnail.as_ref()?;
-            if thumbnail.file.id == sticker.sticker.id
-                || !matches!(
-                    thumbnail.format,
-                    ThumbnailFormat::Webp | ThumbnailFormat::Jpeg
-                )
-            {
-                return None;
-            }
-            &thumbnail.file
-        }
+    let available = |file: &&TdFile| {
+        file.id != 0
+            && (cached_path(file).is_some()
+                || file.local.can_be_downloaded
+                || file.local.is_downloading_active)
     };
-    let local = &file.local;
-    (file.id != 0
-        && (cached_path(file).is_some() || local.can_be_downloaded || local.is_downloading_active))
-        .then_some(file)
+    let thumbnail = sticker
+        .thumbnail
+        .as_ref()
+        .filter(|thumb| {
+            thumb.file.id != sticker.sticker.id
+                && matches!(thumb.format, ThumbnailFormat::Webp | ThumbnailFormat::Jpeg)
+        })
+        .map(|thumb| &thumb.file)
+        .filter(available);
+    let original = matches!(sticker.format, StickerFormat::Webp)
+        .then_some(&sticker.sticker)
+        .filter(available);
+    (thumbnail, original)
 }
 
 /// The file to download for an inline media preview.
@@ -3633,6 +3666,73 @@ mod tests {
     }
 
     #[test]
+    fn picker_prefers_a_small_still_and_keeps_the_sendable_original() {
+        use tdlib_rs::{enums::ThumbnailFormat, types as t};
+        let mut entry = sticker(1, "original", "🎈");
+        entry.sticker.id = 11;
+        entry.sticker.local.can_be_downloaded = true;
+        entry.thumbnail = Some(t::Thumbnail {
+            format: ThumbnailFormat::Webp,
+            width: 96,
+            height: 96,
+            file: t::File {
+                id: 22,
+                local: t::LocalFile {
+                    can_be_downloaded: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        });
+        assert_eq!(super::sticker_preview(&entry).map(|file| file.id), Some(11));
+        let files = super::picker_files(std::slice::from_ref(&entry));
+        assert_eq!(files["original"], [22, 11]);
+        entry.sticker.local.can_be_downloaded = false;
+        assert_eq!(
+            super::picker_files(std::slice::from_ref(&entry))["original"],
+            [22]
+        );
+        let refs = super::sticker_refs(&[entry]);
+        assert_eq!(refs[0].remote_id, "original");
+        assert!(refs[0].has_preview);
+    }
+
+    #[tokio::test]
+    async fn picker_checks_current_local_files_before_downloading_and_skips_stale_paths() {
+        let photo = crate::paste::Photo::from_rgba(2, 2, vec![91; 16]).expect("fixture");
+        let cached = photo.write().expect("cached pixels");
+        let path = cached.path.clone();
+        let missing = path.with_extension("missing");
+        for auto in [false, true] {
+            let mut requests = Vec::new();
+            let image = super::load_picker_still(&[22, 11], auto, |id, download| {
+                requests.push((id, download));
+                std::future::ready(Some(if id == 11 {
+                    path.clone()
+                } else {
+                    missing.clone()
+                }))
+            })
+            .await
+            .expect("cached WebP alternative");
+            assert_eq!((image.width, image.height), (2, 2));
+            assert_eq!(requests, [(22, false), (11, false)]);
+        }
+        let mut requests = Vec::new();
+        let image = super::load_picker_still(&[22], true, |id, download| {
+            requests.push((id, download));
+            std::future::ready(Some(if download {
+                path.clone()
+            } else {
+                missing.clone()
+            }))
+        })
+        .await;
+        assert!(image.is_some());
+        assert_eq!(requests, [(22, false), (22, true)]);
+    }
+
+    #[test]
     fn sticker_previews_choose_only_static_files() {
         use tdlib_rs::enums::{MessageContent, StickerFormat as S, ThumbnailFormat as T};
         use tdlib_rs::types as t;
@@ -3668,7 +3768,10 @@ mod tests {
             assert_eq!(super::preview_file(&content).map(|f| f.id), expected);
             if let MessageContent::MessageSticker(s) = &content {
                 let files = super::picker_files(std::slice::from_ref(&s.sticker));
-                assert_eq!(files.get("cat").map(|(id, _)| *id), expected);
+                assert_eq!(
+                    files.get("cat").and_then(|ids| ids.last()).copied(),
+                    expected
+                );
             }
             assert!(super::message_media_full(&content).0.is_empty());
             let preview = match expected {
