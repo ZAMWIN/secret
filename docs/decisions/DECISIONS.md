@@ -174,6 +174,21 @@ The bridge keeps full mapped success messages in its existing early-ACK
 queue. A separate window of 64 deleted ids for ten seconds handles a
 deletion before registration without displacing early acknowledgements.
 
+## Feed downloads (2026-12-30)
+
+Reserve automatic requests for still previews. A whole attachment used to
+consume a preview slot and disk space even if the user never opened it.
+Check the selected row in the worker and the fresh message type in TDLib.
+Combine bounded prefetch with a visibility notification for photos because
+scroll estimates based on uniform rows can miss tall or mixed content.
+Keep [cleanup](../STORAGE.md) inside TDLib so its file index stays valid.
+
+Keep the current [icon loading](../ARCHITECTURE.md#invariants-verified-in-code-2026-12-13)
+until profiling shows a benefit from an atlas. The generated PNGs total
+about 101 KiB compressed and already share lazy handles per variant. The
+editable SVGs preserve scaling and theme tinting. A raster atlas would
+need cropping and scaling checks on both renderers.
+
 ## Clipboard photos (2026-12-29)
 
 The composer keeps a private preview until explicit confirmation. Preserve

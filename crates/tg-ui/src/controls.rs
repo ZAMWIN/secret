@@ -10,8 +10,7 @@ use crate::message::Message;
 use crate::theme::ThemeTokens;
 
 /// Pill toggle switch (44×24): accent track with a white knob when
-/// on, grey track with a muted knob when off (owner 7.5.3
-/// Notifications/Advanced screenshots).
+/// on, grey track with a muted knob when off.
 #[must_use]
 pub fn toggle(on: bool, message: Message, tokens: &ThemeTokens) -> Element<'static, Message> {
     let track = if on {

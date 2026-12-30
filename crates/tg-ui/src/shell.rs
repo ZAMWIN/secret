@@ -350,8 +350,7 @@ impl App {
             notice: String::new(),
             notice_since: None,
         };
-        // Tray icon in real mode only (never in tests/mock smoke):
-        // ADR 0012 phase 2, live-verified by the owner.
+        // Keep the system tray untouched during tests and mock runs.
         #[cfg(not(test))]
         if mode == Mode::Real && this.preferences.show_tray_icon {
             this.tray = crate::tray::install();
@@ -565,7 +564,7 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
                     | Delta::Query { .. }
             );
             let chat_changed = match &delta {
-                Delta::PhotoPreviews { chat_id, .. } => Some(*chat_id) == selected,
+                Delta::MediaLoads { chat_id, .. } => Some(*chat_id) == selected,
                 Delta::Messages { chat_id, .. } => Some(*chat_id) == selected,
                 Delta::MessagesAppend { chat_id, .. } => Some(*chat_id) == selected,
                 Delta::MessageUpsert(message) => Some(message.chat_id) == selected,
@@ -779,7 +778,10 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             if matches!(action, UserAction::SendSticker { .. }) && !app.state.emoji_open {
                 return Task::none();
             }
-            if matches!(action, UserAction::StickerWindow(_)) {
+            if matches!(
+                action,
+                UserAction::StickerWindow(_) | UserAction::RequestMedia { .. }
+            ) {
                 send(app, action);
                 return Task::none();
             }
@@ -1516,8 +1518,7 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             app.dirty_preferences = true;
             crate::theme::set_active_theme(theme == persist::ThemePref::Light);
             // The feed rows are built behind iced `lazy` keyed on the
-            // revision; without a bump they keep the old palette
-            // (owner light-theme screenshot: dark bubbles on white).
+            // revision; without a bump they keep the old palette.
             app.feed_revision = app.feed_revision.wrapping_add(1);
             Task::none()
         }
@@ -2346,11 +2347,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
     if let Some(bar) = pinned_bar(app, &tokens) {
         chat = chat.push(bar);
     }
-    // Drawer/settings/about/menus overlay the feed instead of pushing it
-    // down the column (owner test-DC screenshots: stacked panels left a
-    // dark void and shifted messages). They are mutually exclusive, so
-    // at most one is meaningful at a time; stacking keeps the invariant
-    // even if a future opener forgets to close its siblings.
+    // Overlay one panel at a time to preserve the feed's scroll position.
     fn overlay(panel: Element<'_, Message>) -> Element<'_, Message> {
         container(panel)
             .width(Fill)
@@ -2883,7 +2880,7 @@ fn settings_panel<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message
     }
 }
 
-/// Modal card scaffold (owner Settings screenshots): back arrow on
+/// Modal card scaffold: back arrow on
 /// sub-pages, title, close cross, divider, scrollable body.
 fn settings_card<'a>(
     tokens: &ThemeTokens,
@@ -3137,7 +3134,7 @@ fn settings_notifications_page<'a>(app: &'a App, tokens: &ThemeTokens) -> Elemen
             tokens,
         ),
         toggle_row(
-            "Auto-download media",
+            "Auto-download photo and sticker previews",
             app.preferences.auto_download_media,
             Message::ToggleAutoDownloadMedia,
             tokens,
@@ -3951,7 +3948,7 @@ fn drawer_panel<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message> 
         message: Message,
         tokens: &ThemeTokens,
     ) -> Element<'a, Message> {
-        // tdesktop main-menu rows (owner drawer screenshot): tinted
+        // tdesktop main-menu rows: tinted
         // original glyph at 24 px when generated (port 0.3), 15 px
         // label, ~44 px row height, inset 16 px.
         let glyph: Element<'a, Message> = crate::icons::td_icon(td_name, 24).map_or_else(
@@ -4008,7 +4005,7 @@ fn drawer_panel<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message> 
             );
     }
     // Original main-menu order for the backed subset: folders first,
-    // Saved Messages above Settings (owner drawer screenshot).
+    // Saved Messages above Settings.
     panel = panel
         .push(item(
             "menu_chats__light",
@@ -4072,8 +4069,6 @@ fn drawer_panel<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message> 
         .align_y(iced::Center)
         .padding([8, 16]),
     );
-    // Muted footer pinned to the drawer bottom (owner screenshot:
-    // app name + version/About lines).
     let footer = column![
         text("tg-rs").size(12).color(tokens.muted),
         text(format!("Version {} – About", env!("CARGO_PKG_VERSION")))
@@ -4478,7 +4473,7 @@ fn header<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message> {
     // Peer block (tdesktop header): 42 px avatar, semibold name,
     // status line below in blue while online/typing. The whole block
     // opens the right-docked profile panel. Saved Messages carries
-    // no header avatar in tdesktop (owner screenshot).
+    // no header avatar in tdesktop.
     let semibold = iced::Font {
         weight: iced::font::Weight::Semibold,
         ..iced::Font::default()

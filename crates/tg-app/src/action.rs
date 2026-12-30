@@ -182,9 +182,15 @@ pub enum UserAction {
     LoadOlder(ChatId),
     /// Fetch messages newer than the loaded window's tail (after paging up).
     LoadNewer(ChatId),
+    /// Prefetch inline images only. Never authorizes a file download.
     RequestMedia {
         chat: ChatId,
         message_ids: Vec<MsgId>,
+    },
+    /// Download one non-preview attachment. Opening it requires a second click.
+    DownloadAttachment {
+        chat: ChatId,
+        message_id: MsgId,
     },
     /// Explicitly load one inline photo, including when auto-download is off.
     LoadPhotoPreview {

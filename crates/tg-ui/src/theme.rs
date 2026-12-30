@@ -173,7 +173,7 @@ impl ThemeTokens {
         }
     }
 
-    /// Modal card (owner Settings/Proxy screenshots): 12 px corners,
+    /// Modal card: 12 px corners,
     /// thin divider border, soft shadow on the window background.
     pub fn card(background: Color, border: Color) -> impl Fn(&Theme) -> container::Style {
         move |_theme| container::Style {
@@ -272,8 +272,7 @@ impl ThemeTokens {
     }
 
     /// Bubble style: 16 px corners, a 4 px tail corner on the group's
-    /// last bubble (bottom-right outgoing, bottom-left incoming —
-    /// owner night screenshot), and a soft drop shadow.
+    /// last bubble (bottom-right outgoing, bottom-left incoming), and a soft shadow.
     pub fn bubble(
         background: Color,
         outgoing: bool,
@@ -391,7 +390,6 @@ mod tests {
         assert_eq!(tokens.rail_bg, color!(0x0e, 0x16, 0x21));
         assert_eq!(tokens.out_bubble, color!(0x2b, 0x52, 0x78));
         assert_eq!(tokens.online, color!(0x4d, 0xcd, 0x5e));
-        // Owner 7.5.3 night screenshots (docs/DESIGN.md slice 1).
         assert_eq!(tokens.rail_active, color!(0x25, 0x30, 0x3e));
         assert_eq!(tokens.search_bg, color!(0x20, 0x2b, 0x36));
         assert_eq!(tokens.dialog_active, color!(0x2b, 0x52, 0x78));

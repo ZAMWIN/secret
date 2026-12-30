@@ -1442,11 +1442,7 @@ impl TgClient for TdTg {
                 chat_id,
                 message_id: id,
             };
-            if matches!(
-                message.content,
-                MessageContent::MessageSticker(_) | MessageContent::MessagePhoto(_)
-            ) && cached_path(file).is_some()
-            {
+            if cached_path(file).is_some() {
                 self.bridge.expect(file, target).await;
                 Ok(())
             } else {
@@ -1456,6 +1452,34 @@ impl TgClient for TdTg {
             }
         })
         .await
+    }
+
+    async fn request_attachment(&self, chat_id: ChatId, message_id: MsgId) -> Result<()> {
+        let result = async {
+            let tdlib_rs::enums::Message::Message(message) = td_core::call(
+                tdlib_rs::functions::get_message(chat_id, message_id, self.client.id()),
+            )
+            .await?;
+            let file = attachment_file(&message.content)
+                .filter(|file| file.id != 0)
+                .ok_or_else(|| anyhow::anyhow!("attachment unavailable"))?;
+            self.start_download(
+                file.id,
+                Download::Media {
+                    chat_id,
+                    message_id,
+                },
+            )
+            .await
+        }
+        .await;
+        if result.is_err() {
+            self.bridge.emit(crate::client::LiveEvent::MediaFailed {
+                chat_id,
+                message_id,
+            });
+        }
+        result
     }
 
     async fn request_full_photo(&self, chat_id: ChatId, message_id: MsgId) -> Result<()> {
@@ -2445,6 +2469,7 @@ pub fn map_message(message: &TdMessage) -> Message {
         media_duration,
         media_dimensions,
         media_path: preview_file(&message.content)
+            .or_else(|| attachment_file(&message.content))
             .and_then(cached_path)
             .map(PathBuf::from),
         media_image: None,
@@ -2795,6 +2820,13 @@ fn preview_file(content: &MessageContent) -> Option<&TdFile> {
     match content {
         MessageContent::MessagePhoto(photo) => preview_photo(&photo.photo.sizes),
         MessageContent::MessageSticker(sticker) => sticker_preview(&sticker.sticker),
+        _ => None,
+    }
+}
+
+/// Full attachments are only downloaded in response to an explicit click.
+fn attachment_file(content: &MessageContent) -> Option<&TdFile> {
+    match content {
         MessageContent::MessageAnimation(animation) => Some(&animation.animation.animation),
         MessageContent::MessageVideo(video) => Some(&video.video.video),
         MessageContent::MessageDocument(document) => Some(&document.document.document),
@@ -2809,7 +2841,7 @@ fn preview_file(content: &MessageContent) -> Option<&TdFile> {
 fn full_file(content: &MessageContent) -> Option<&TdFile> {
     match content {
         MessageContent::MessagePhoto(photo) => largest_photo(&photo.photo).map(|size| &size.photo),
-        other => preview_file(other),
+        _ => None,
     }
 }
 
@@ -3437,7 +3469,8 @@ mod tests {
         assert_eq!(kind, Some(MediaKind::Voice));
         assert_eq!(duration, 42);
         assert_eq!(dims, None);
-        assert_eq!(super::preview_file(&voice).map(|f| f.id), Some(11));
+        assert!(super::preview_file(&voice).is_none());
+        assert_eq!(super::attachment_file(&voice).map(|f| f.id), Some(11));
         assert!(matches!(
             preview_of(&voice),
             Preview::Media {
@@ -3462,7 +3495,8 @@ mod tests {
         let (_, kind, dims, duration) = super::message_media_full(&note);
         assert_eq!(kind, Some(MediaKind::VideoNote));
         assert_eq!((dims, duration), (Some((30, 30)), 7));
-        assert_eq!(super::preview_file(&note).map(|f| f.id), Some(12));
+        assert!(super::preview_file(&note).is_none());
+        assert_eq!(super::attachment_file(&note).map(|f| f.id), Some(12));
 
         let audio = tdlib_rs::enums::MessageContent::MessageAudio(t::MessageAudio {
             audio: t::Audio {
@@ -3482,7 +3516,8 @@ mod tests {
         assert_eq!(kind, Some(MediaKind::Audio));
         assert_eq!(duration, 180);
         assert_eq!(text, "Song — Band", "uncaptioned audio carries its title");
-        assert_eq!(super::preview_file(&audio).map(|f| f.id), Some(13));
+        assert!(super::preview_file(&audio).is_none());
+        assert_eq!(super::attachment_file(&audio).map(|f| f.id), Some(13));
         // The sidebar names the track when there is no caption.
         assert!(matches!(
             preview_of(&audio),
@@ -3703,6 +3738,9 @@ mod tests {
         let (text, kind, _, _) = super::message_media_full(&document);
         assert_eq!(kind, Some(MediaKind::File));
         assert_eq!(text, "report.pdf");
+        assert!(super::preview_file(&document).is_none());
+        assert!(super::full_file(&document).is_none());
+        assert!(super::attachment_file(&document).is_some());
         assert!(matches!(
             preview_of(&document),
             Preview::Media { caption, .. } if caption == "report.pdf"

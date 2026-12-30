@@ -334,6 +334,14 @@ pub trait TgClient: Send + Sync + 'static {
         chat_id: ChatId,
         message_ids: Vec<MsgId>,
     ) -> impl Future<Output = anyhow::Result<()>> + Send;
+    /// Fetch an attachment explicitly chosen in the feed.
+    fn request_attachment(
+        &self,
+        chat_id: ChatId,
+        message_id: MsgId,
+    ) -> impl Future<Output = anyhow::Result<()>> + Send {
+        self.request_media(chat_id, vec![message_id])
+    }
     fn request_full_photo(
         &self,
         chat_id: ChatId,

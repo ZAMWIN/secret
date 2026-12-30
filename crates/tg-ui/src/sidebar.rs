@@ -42,7 +42,7 @@ pub fn view<'a>(
     viewport: f32,
 ) -> Element<'a, Message> {
     let tokens = ThemeTokens::default();
-    // Search is an inset pill (owner 7.5.3 night screenshots): muted
+    // Search is an inset pill: muted
     // fill, fully rounded ends, transparent input inside. The
     // main-menu button lives at the rail's top, not beside search.
     let search = container(
@@ -222,7 +222,7 @@ fn dialog_row(
     // bot glyph before the name.
     let ticks = preview_tick(chat.preview_outgoing, chat.preview_read);
     // layout_core's width estimate prices '✓' at ~0, which overlapped
-    // the date in owner screenshots — fixed metrics at 13px instead.
+    // the date. Reserve fixed widths at 13px.
     let ticks_width = match ticks {
         Some("✓✓") => 16,
         Some(_) => 8,
@@ -246,7 +246,7 @@ fn dialog_row(
         tokens.unread_badge
     };
     // On the selected (accent-blue) row tdesktop lightens date and
-    // preview instead of the usual muted grey (owner-6 screenshot).
+    // preview instead of the usual muted grey.
     let subdued = if selected {
         iced::Color {
             a: 0.78,
@@ -650,8 +650,6 @@ mod tests {
 
     #[test]
     fn dialog_row_builds_selected_unread_and_muted() {
-        // Owner 7.5.3 screenshots: the selected chat paints the accent
-        // row; unread chats paint the pill badge; muted chats grey it.
         let tokens = ThemeTokens::default();
         let mut selected_unread = chat(7);
         selected_unread.unread = 12;

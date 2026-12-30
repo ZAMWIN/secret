@@ -3,10 +3,7 @@
 //! Windows-gated like `taskbar.rs`: a hidden message-only window on
 //! its own thread owns the `Shell_NotifyIconW` registration; tray
 //! clicks bridge back into the iced loop through a tokio mpsc
-//! consumed by the shell subscription. All Win32 calls carry
-//! `// SAFETY:` notes per AUDIT A12. Manual-pending live on the
-//! owner's machine (test DC): tray state cannot be exercised by
-//! mock smoke.
+//! consumed by the shell subscription. Mock mode skips registration.
 
 /// Iced stream of tray events for the shell subscription; pends
 /// forever when no tray was installed (mock/non-Windows).

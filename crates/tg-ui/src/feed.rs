@@ -13,7 +13,7 @@ use iced::widget::{
 };
 use iced::{ContentFit, Element, Fill, Task};
 use tg_app::model::{
-    AvatarTarget, ChatKind, MediaKind, Message, MessageDetail, PhotoPreview, RasterImage, SendState,
+    AvatarTarget, ChatKind, MediaKind, MediaLoad, Message, MessageDetail, RasterImage, SendState,
 };
 use tg_app::state::State;
 use tg_app::text::SpanKind;
@@ -28,7 +28,7 @@ const FEED_AVATAR_SIZE: u32 = 34;
 const FEED_AVATAR_GUTTER: f32 = 40.0;
 const MEDIA_ROW_HEIGHT: f32 = 80.0;
 /// Horizontal padding around each row; the right edge keeps own bubbles
-/// off the window edge (owner test-DC screenshot pass, FINISH-1 item 3).
+/// off the window edge.
 const ROW_SIDE_PADDING: f32 = 12.0;
 const ROW_RIGHT_PADDING: f32 = 20.0;
 const MEDIA_OVERSCAN_ROWS: usize = 8;
@@ -40,7 +40,7 @@ fn sender_label(name: &str) -> String {
 }
 
 struct FeedOptions<'a> {
-    photo_previews: &'a HashMap<i64, PhotoPreview>,
+    media_loads: &'a HashMap<i64, MediaLoad>,
     poll_selection: Option<(i64, i64, Vec<i32>)>,
     chat_width: u32,
     scale: u16,
@@ -52,7 +52,7 @@ struct FeedOptions<'a> {
 }
 
 struct BubbleOptions<'a> {
-    photo_preview: Option<PhotoPreview>,
+    media_load: Option<MediaLoad>,
     selected: Option<&'a [i32]>,
     show_sender: bool,
     show_avatar: bool,
@@ -170,7 +170,9 @@ fn estimate_row_heights(messages: &[Message], chat_width: u32, scale: u16) -> Ve
             let text_width =
                 bubble_text_width(bubble_width_for(&message.text, chat_width, scale)).max(40);
             if let Some(kind) = message.media {
-                height += if kind.is_image() {
+                height += if kind.has_inline_preview()
+                    || (kind == MediaKind::Gif && message.media_image.is_some())
+                {
                     let width = if kind == MediaKind::Sticker {
                         chat_width.saturating_sub(60).max(120)
                     } else {
@@ -425,7 +427,7 @@ fn footer_items(
     show_views: bool,
 ) -> Row<'static, UiMessage> {
     // Footer date colours split by direction (tdesktop msgInDateFg /
-    // msgOutDateFg; owner night screenshot).
+    // msgOutDateFg).
     let date_color = if standalone_sticker(message) {
         tokens.text
     } else if message.outgoing {
@@ -486,11 +488,8 @@ pub fn view(
     let media_candidates: Vec<_> = messages
         .iter()
         .map(|message| {
-            (message.id > 0
-                && message.media.is_some()
-                && message.media_pending()
-                && !state.photo_previews.contains_key(&message.id))
-            .then_some(message.id)
+            (message.needs_preview() && !state.media_loads.contains_key(&message.id))
+                .then_some(message.id)
         })
         .collect();
     let avatar_candidates: Vec<_> = messages
@@ -519,7 +518,7 @@ pub fn view(
             build_rows(
                 messages,
                 FeedOptions {
-                    photo_previews: &state.photo_previews,
+                    media_loads: &state.media_loads,
                     poll_selection: poll_selection.clone(),
                     chat_width,
                     scale,
@@ -579,7 +578,7 @@ fn grouped_pair(first: &Message, second: &Message) -> bool {
 
 fn build_rows(messages: &[Message], options: FeedOptions<'_>) -> Element<'static, UiMessage> {
     let FeedOptions {
-        photo_previews,
+        media_loads,
         poll_selection,
         chat_width,
         scale,
@@ -673,7 +672,7 @@ fn build_rows(messages: &[Message], options: FeedOptions<'_>) -> Element<'static
             message,
             &tokens,
             BubbleOptions {
-                photo_preview: photo_previews.get(&message.id).copied(),
+                media_load: media_loads.get(&message.id).copied(),
                 selected: poll_selection
                     .as_ref()
                     .filter(|(chat, id, _)| *chat == message.chat_id && *id == message.id)
@@ -736,8 +735,6 @@ pub fn day_label(timestamp: i64) -> String {
 }
 
 fn day_pill(timestamp: i64, tokens: &ThemeTokens) -> Element<'static, UiMessage> {
-    // Centred pill hugging the label (owner-6: «December 12»), not a
-    // full-width bar.
     let pill = container(
         text(day_label(timestamp))
             .size(12)
@@ -872,13 +869,40 @@ fn media_tile_label(message: &Message) -> String {
     }
 }
 
-/// Labeled tile for media the image widget cannot decode. While the file
-/// is still downloading it reads as loading; once local, the surrounding
-/// button opens it in the system player.
+fn attachment_control(
+    message: &Message,
+    status: Option<MediaLoad>,
+) -> (&'static str, Option<UiMessage>) {
+    if let Some(path) = &message.media_path {
+        return if crate::links::is_openable_media_path(path) {
+            ("Open", Some(UiMessage::OpenPath(path.clone())))
+        } else {
+            ("Downloaded", None)
+        };
+    }
+    if message.id <= 0 {
+        return ("", None);
+    }
+    let label = match status {
+        Some(MediaLoad::Loading(_)) => return ("Downloading…", None),
+        Some(MediaLoad::Failed) => "Retry download",
+        None => "Download",
+    };
+    (
+        label,
+        Some(UiMessage::Action(tg_app::UserAction::DownloadAttachment {
+            chat: message.chat_id,
+            message_id: message.id,
+        })),
+    )
+}
+
+/// A download gesture never opens the resulting file.
 fn media_tile(
     message: &Message,
     kind: MediaKind,
     width: u32,
+    status: Option<MediaLoad>,
     tokens: &ThemeTokens,
 ) -> Element<'static, UiMessage> {
     let play = match kind {
@@ -886,11 +910,7 @@ fn media_tile(
         MediaKind::VideoNote => "📹",
         _ => "▶",
     };
-    let state = if message.media_path.is_some() {
-        "open in player"
-    } else {
-        "loading…"
-    };
+    let (state, action) = attachment_control(message, status);
     let label = crate::sidebar::ellipsis(&media_tile_label(message), 42);
     let content = row![
         text(play).size(18).color(tokens.text),
@@ -902,10 +922,11 @@ fn media_tile(
     ]
     .spacing(8)
     .align_y(iced::alignment::Vertical::Center);
-    container(content)
+    button(content)
         .padding([8, 10])
         .width(width)
-        .style(ThemeTokens::panel(tokens.header_bg))
+        .on_press_maybe(action)
+        .style(ThemeTokens::flat_button(tokens.header_bg, tokens.text))
         .into()
 }
 
@@ -920,7 +941,7 @@ fn bubble(
     options: BubbleOptions<'_>,
 ) -> Element<'static, UiMessage> {
     let BubbleOptions {
-        photo_preview,
+        media_load,
         selected,
         show_sender,
         show_avatar,
@@ -1026,86 +1047,92 @@ fn bubble(
     }
     if let Some(kind) = message.media {
         let (media_width, media_height) = preview_size(message, kind, text_width);
-        let media: Element<'static, UiMessage> = if !kind.is_image() {
-            // Video, voice, audio and documents cannot go through the
-            // image widget: a labeled tile that opens the downloaded
-            // file in the system player on click.
-            let tile = media_tile(message, kind, text_width, tokens);
-            match &message.media_path {
-                Some(path) if crate::links::is_openable_media_path(path) => button(tile)
-                    .on_press(UiMessage::OpenPath(path.clone()))
-                    .style(ThemeTokens::flat_button(tokens.chat_bg, tokens.text))
-                    .into(),
-                _ => tile,
-            }
-        } else if let Some(raster) = &message.media_image {
-            // Image kinds render only from the decoded raster: a path
-            // handle to a not-yet-valid file panics tiny-skia.
-            let preview = image(crate::avatar::handle_plain(raster))
-                .width(media_width)
-                .height(media_height)
-                .content_fit(ContentFit::Contain)
-                .border_radius(8.0);
-            if kind == MediaKind::Photo {
-                button(preview)
+        let media: Element<'static, UiMessage> =
+            if !kind.is_image() || (kind == MediaKind::Gif && message.media_image.is_none()) {
+                media_tile(message, kind, text_width, media_load, tokens)
+            } else if let Some(raster) = &message.media_image {
+                // Image kinds render only from the decoded raster: a path
+                // handle to a not-yet-valid file panics tiny-skia.
+                let preview = image(crate::avatar::handle_plain(raster))
+                    .width(media_width)
+                    .height(media_height)
+                    .content_fit(ContentFit::Contain)
+                    .border_radius(8.0);
+                if kind == MediaKind::Photo {
+                    button(preview)
+                        .on_press(UiMessage::OpenPhoto {
+                            chat: message.chat_id,
+                            id: message.id,
+                        })
+                        .style(ThemeTokens::flat_button(tokens.chat_bg, tokens.text))
+                        .into()
+                } else if kind == MediaKind::Gif {
+                    // Static first frame inline; the system viewer animates.
+                    match &message.media_path {
+                        Some(path) => button(preview)
+                            .on_press(UiMessage::OpenPath(path.clone()))
+                            .style(ThemeTokens::flat_button(tokens.chat_bg, tokens.text))
+                            .into(),
+                        None => preview.into(),
+                    }
+                } else {
+                    preview.into()
+                }
+            } else if kind == MediaKind::Sticker {
+                let (label, font_size) = sticker_fallback(message);
+                container(
+                    text(label.to_owned())
+                        .size(font_size)
+                        .color(tokens.text)
+                        .shaping(iced::widget::text::Shaping::Advanced),
+                )
+                .center_x(media_width)
+                .center_y(media_height)
+                .into()
+            } else if kind == MediaKind::Photo && message.id > 0 {
+                let load = button(text(preview_label(media_load)).size(12))
+                    .style(ThemeTokens::flat_button(tokens.header_bg, tokens.link))
+                    .on_press_maybe(
+                        (!matches!(media_load, Some(MediaLoad::Loading(_)))).then_some(
+                            UiMessage::Action(tg_app::UserAction::LoadPhotoPreview {
+                                chat: message.chat_id,
+                                message_id: message.id,
+                            }),
+                        ),
+                    );
+                let open = button(text("Open photo").size(12))
                     .on_press(UiMessage::OpenPhoto {
                         chat: message.chat_id,
                         id: message.id,
                     })
-                    .style(ThemeTokens::flat_button(tokens.chat_bg, tokens.text))
-                    .into()
-            } else if kind == MediaKind::Gif {
-                // Static first frame inline; the system viewer animates.
-                match &message.media_path {
-                    Some(path) => button(preview)
-                        .on_press(UiMessage::OpenPath(path.clone()))
-                        .style(ThemeTokens::flat_button(tokens.chat_bg, tokens.text))
-                        .into(),
-                    None => preview.into(),
+                    .style(ThemeTokens::flat_button(tokens.header_bg, tokens.text));
+                let placeholder = container(column![load, open].align_x(iced::Center).spacing(4))
+                    .center_x(media_width.max(120))
+                    .center_y(media_height.max(68))
+                    .style(ThemeTokens::panel(tokens.header_bg));
+                if media_load.is_none() {
+                    // Variable row heights can put a visible photo outside the scroll estimate.
+                    let (chat, id) = (message.chat_id, message.id);
+                    iced::widget::sensor(placeholder)
+                        .key((chat, id))
+                        .anticipate(210.0)
+                        .on_show(move |_| {
+                            UiMessage::Action(tg_app::UserAction::RequestMedia {
+                                chat,
+                                message_ids: vec![id],
+                            })
+                        })
+                        .into()
+                } else {
+                    placeholder.into()
                 }
             } else {
-                preview.into()
-            }
-        } else if kind == MediaKind::Sticker {
-            let (label, font_size) = sticker_fallback(message);
-            container(
-                text(label.to_owned())
-                    .size(font_size)
-                    .color(tokens.text)
-                    .shaping(iced::widget::text::Shaping::Advanced),
-            )
-            .center_x(media_width)
-            .center_y(media_height)
-            .into()
-        } else if kind == MediaKind::Photo && message.id > 0 {
-            let load = button(text(preview_label(photo_preview)).size(12))
-                .style(ThemeTokens::flat_button(tokens.header_bg, tokens.link))
-                .on_press_maybe(
-                    (!matches!(photo_preview, Some(PhotoPreview::Loading(_)))).then_some(
-                        UiMessage::Action(tg_app::UserAction::LoadPhotoPreview {
-                            chat: message.chat_id,
-                            message_id: message.id,
-                        }),
-                    ),
-                );
-            let open = button(text("Open photo").size(12))
-                .on_press(UiMessage::OpenPhoto {
-                    chat: message.chat_id,
-                    id: message.id,
-                })
-                .style(ThemeTokens::flat_button(tokens.header_bg, tokens.text));
-            container(column![load, open].align_x(iced::Center).spacing(4))
-                .center_x(media_width.max(120))
-                .center_y(media_height.max(68))
-                .style(ThemeTokens::panel(tokens.header_bg))
-                .into()
-        } else {
-            container(text(kind.label()).size(12).color(tokens.muted))
-                .center_x(media_width)
-                .center_y(media_height)
-                .style(ThemeTokens::panel(tokens.header_bg))
-                .into()
-        };
+                container(text(kind.label()).size(12).color(tokens.muted))
+                    .center_x(media_width)
+                    .center_y(media_height)
+                    .style(ThemeTokens::panel(tokens.header_bg))
+                    .into()
+            };
         body = if standalone && message.outgoing {
             body.push(container(media).align_right(Fill))
         } else {
@@ -1293,11 +1320,11 @@ fn avatar_widget(
         .into()
 }
 
-fn preview_label(status: Option<PhotoPreview>) -> &'static str {
+fn preview_label(status: Option<MediaLoad>) -> &'static str {
     match status {
         None => "Load preview",
-        Some(PhotoPreview::Loading(_)) => "Photo loading…",
-        Some(PhotoPreview::Failed) => "Retry preview",
+        Some(MediaLoad::Loading(_)) => "Photo loading…",
+        Some(MediaLoad::Failed) => "Retry preview",
     }
 }
 
@@ -1374,11 +1401,40 @@ mod tests {
     use super::*;
 
     #[test]
+    fn attachment_tiles_require_a_click_and_keep_the_opener_allowlist() {
+        let mut row = sample_message();
+        row.id = 7;
+        row.media = Some(MediaKind::File);
+        assert!(matches!(
+            attachment_control(&row, None),
+            (
+                "Download",
+                Some(UiMessage::Action(tg_app::UserAction::DownloadAttachment {
+                    message_id: 7,
+                    ..
+                }))
+            )
+        ));
+        assert!(
+            attachment_control(&row, Some(MediaLoad::Loading(std::time::Instant::now())))
+                .1
+                .is_none()
+        );
+        row.media_path = Some("setup.msi".into());
+        assert!(attachment_control(&row, None).1.is_none());
+        row.media_path = Some("example.pdf".into());
+        assert!(matches!(
+            attachment_control(&row, None).1,
+            Some(UiMessage::OpenPath(_))
+        ));
+    }
+
+    #[test]
     fn photo_progress_requires_an_active_request() {
         assert_eq!(preview_label(None), "Load preview");
-        assert_eq!(preview_label(Some(PhotoPreview::Failed)), "Retry preview");
+        assert_eq!(preview_label(Some(MediaLoad::Failed)), "Retry preview");
         assert_eq!(
-            preview_label(Some(PhotoPreview::Loading(std::time::Instant::now()))),
+            preview_label(Some(MediaLoad::Loading(std::time::Instant::now()))),
             "Photo loading…"
         );
     }
@@ -1765,7 +1821,7 @@ mod tests {
             message.text = "a fairly long plain message that wraps onto a second line here".into();
             message.rich_text = rich_text;
             let options = BubbleOptions {
-                photo_preview: None,
+                media_load: None,
                 selected: None,
                 show_sender: true,
                 show_avatar: true,

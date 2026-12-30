@@ -120,10 +120,10 @@ pub enum Delta {
         target: AvatarTarget,
         image: Arc<RasterImage>,
     },
-    PhotoPreviews {
+    MediaLoads {
         chat_id: ChatId,
         ids: Vec<MsgId>,
-        status: crate::model::PhotoPreview,
+        status: crate::model::MediaLoad,
     },
     /// A high-resolution photo is ready for the open lightbox, if still selected.
     FullPhotoReady {

@@ -102,7 +102,7 @@ pub fn view(state: &State, min_height: u16) -> Element<'_, Message> {
         ));
     }
 
-    // Flat bottom bar (owner night screenshot): ghost attach at the
+    // Flat bottom bar: ghost attach at the
     // left edge of the bar, transparent field, ghost emoji, and the
     // mic/send slot — round accent send only when there is text to
     // send, ghost mic otherwise (voice recording is Phase B).
@@ -147,7 +147,7 @@ pub fn view(state: &State, min_height: u16) -> Element<'_, Message> {
         input,
         // Hand-drawn outline smiley SVG: the ☺ glyph rendered as a
         // colour emoji through the Windows color-font fallback even
-        // with U+FE0E (owner screenshot check).
+        // with U+FE0E.
         button(
             container(icons::icon("smile", 22).style(move |_, _| svg::Style {
                 color: Some(tokens.muted)
@@ -394,8 +394,6 @@ mod tests {
 
     #[test]
     fn composer_builds_mic_slot_empty_and_send_slot_with_text() {
-        // Owner night screenshot: ghost mic when empty, round accent
-        // send when there is text (send_action gates on the draft).
         let mut state = State::new();
         state.selected = Some(10);
         let _ = view(&state, 52);

@@ -83,6 +83,12 @@ pub enum MediaKind {
 }
 
 impl MediaKind {
+    /// Only still images have an automatic feed preview. Other kinds need a click.
+    #[must_use]
+    pub const fn has_inline_preview(self) -> bool {
+        matches!(self, Self::Photo | Self::Sticker)
+    }
+
     /// English label used in previews and bubbles.
     #[must_use]
     pub const fn label(self) -> &'static str {
@@ -407,9 +413,9 @@ pub struct MenuRights {
     pub revoke: bool,
 }
 
-/// Inline photo request in the selected chat. Ready photos carry a raster.
+/// Outstanding inline photo or explicit attachment request in the selected chat.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PhotoPreview {
+pub enum MediaLoad {
     Loading(std::time::Instant),
     Failed,
 }
@@ -563,6 +569,12 @@ impl Message {
             MessageDetail::Sticker { preview, .. } => Some(preview),
             _ => None,
         }
+    }
+
+    /// Whether the feed may request this row without a user gesture.
+    #[must_use]
+    pub fn needs_preview(&self) -> bool {
+        self.id > 0 && self.media.is_some_and(MediaKind::has_inline_preview) && self.media_pending()
     }
 
     /// Whether this row still needs a file or a decoded image.

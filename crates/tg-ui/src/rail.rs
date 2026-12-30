@@ -1,7 +1,7 @@
 //! Folder navigation rail (72 px by default, tdesktop
 //! `windowFiltersWidth`).
 //!
-//! Main-menu button at the top (owner 7.5.3 screenshots), then icon plus
+//! Main-menu button at the top, then icon plus
 //! caption cells with a muted active highlight (`sideBarBgActive`), and an
 //! `Edit` button at the bottom. The rail side comes from `LayoutConfig`.
 
@@ -21,8 +21,6 @@ pub fn view<'a>(state: &'a State, config: &'a LayoutConfig) -> Element<'a, Messa
     let tokens = ThemeTokens::default();
     let mut rail = Column::new().width(Fill);
 
-    // Main menu toggle sits at the rail's top in tdesktop 7.5.3
-    // (owner night screenshots), not in the sidebar or chat header.
     rail = rail.push(
         button(
             container(icons::icon("menu", 20).style(move |_, _| svg::Style {

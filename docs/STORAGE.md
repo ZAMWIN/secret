@@ -4,6 +4,15 @@
 sets a target for scheduled cleanup. The directory can stay above that
 target because TDLib skips some file types and protects recent files.
 
+## Downloads
+
+Opening a chat, scrolling, jumping, resyncing and receiving messages can
+request only photo previews and still stickers. Turning off automatic
+previews keeps cached images available. Documents, video, voice notes,
+audio and animations require **Download**. Opening a downloaded file takes
+a separate click and is restricted to supported file types. TDLib owns
+the files and its database; never delete individual files behind its back.
+
 ## Scheduled and manual cleanup (STOR-2)
 
 | Setting | Behaviour |

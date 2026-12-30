@@ -1,7 +1,4 @@
 //! Offline smoke for the Iced shell: build state and views without a window.
-//!
-//! This is the only automated "process starts" equivalent. The visual check
-//! is performed by the owner in the morning.
 
 use tg_ui::shell;
 

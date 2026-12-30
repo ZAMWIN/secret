@@ -34,7 +34,7 @@ pub const MAX_HISTORY_CHATS: usize = 32;
 #[derive(Debug, Clone)]
 pub struct State {
     /// Request status for the current feed, independent of the lightbox.
-    pub photo_previews: HashMap<MsgId, crate::model::PhotoPreview>,
+    pub media_loads: HashMap<MsgId, crate::model::MediaLoad>,
     pub chats: Vec<Chat>,
     pub messages: BTreeMap<ChatId, Vec<Message>>,
     /// Recently deleted ids per chat; see [`TOMBSTONE_CAP`].
@@ -97,7 +97,7 @@ impl Default for State {
     fn default() -> Self {
         Self {
             login: LoginStep::Phone,
-            photo_previews: HashMap::new(),
+            media_loads: HashMap::new(),
             status: Status::Online,
             settings: Settings::default(),
             active_folder: 0,
@@ -234,13 +234,13 @@ impl State {
                     }
                 }
             },
-            Delta::PhotoPreviews {
+            Delta::MediaLoads {
                 chat_id,
                 ids,
                 status,
             } => {
                 if self.selected == Some(chat_id) {
-                    self.photo_previews
+                    self.media_loads
                         .extend(ids.into_iter().map(|id| (id, status)));
                 }
             }
@@ -272,7 +272,7 @@ impl State {
                     *feed = messages;
                     trim_history(feed, true, self.history_cap);
                 }
-                self.prune_photo_previews(chat_id);
+                self.prune_media_loads(chat_id);
             }
             Delta::MessagesAppend { chat_id, messages } => {
                 let mut messages = messages;
@@ -286,16 +286,13 @@ impl State {
                 feed.dedup_by_key(|message| message.id);
                 // Appending newer rows keeps the newest end of the window.
                 trim_history(feed, true, self.history_cap);
-                self.prune_photo_previews(chat_id);
+                self.prune_media_loads(chat_id);
             }
             Delta::PageLoadFailed { .. } => {}
             Delta::MessageUpsert(message) => {
                 let chat_id = message.chat_id;
-                if self.selected == Some(message.chat_id)
-                    && (message.media_image.is_some()
-                        || message.media != Some(crate::model::MediaKind::Photo))
-                {
-                    self.photo_previews.remove(&message.id);
+                if self.selected == Some(message.chat_id) && !needs_media_load(&message) {
+                    self.media_loads.remove(&message.id);
                 }
                 let tombstoned = message.id > 0 && self.is_tombstoned(message.chat_id, message.id);
                 self.touch_history(message.chat_id);
@@ -307,13 +304,13 @@ impl State {
                 }
                 trim_history(feed, true, self.history_cap);
                 if feed.len() == self.history_cap {
-                    self.prune_photo_previews(chat_id);
+                    self.prune_media_loads(chat_id);
                 }
             }
             Delta::MessagesRemoved { scope, ids } => {
                 if self.selected.is_some_and(|chat| scope.matches(chat)) {
                     for id in &ids {
-                        self.photo_previews.remove(id);
+                        self.media_loads.remove(id);
                     }
                 }
                 self.record_tombstones(scope, &ids);
@@ -351,7 +348,7 @@ impl State {
             }
             Delta::Selected(id) => {
                 self.emoji_open = false;
-                self.photo_previews.clear();
+                self.media_loads.clear();
                 self.selected = id;
                 self.selection_epoch = self.selection_epoch.wrapping_add(1);
             }
@@ -365,7 +362,7 @@ impl State {
             }
             Delta::CacheCleared => {
                 self.sticker_images.clear();
-                self.photo_previews.clear();
+                self.media_loads.clear();
                 for feed in self.messages.values_mut() {
                     for message in feed.iter_mut() {
                         message.media_path = None;
@@ -512,15 +509,12 @@ impl State {
     }
 
     /// Drop request state for rows evicted by history paging.
-    fn prune_photo_previews(&mut self, chat: ChatId) {
-        if self.selected == Some(chat) && !self.photo_previews.is_empty() {
+    fn prune_media_loads(&mut self, chat: ChatId) {
+        if self.selected == Some(chat) && !self.media_loads.is_empty() {
             if let Some(rows) = self.messages.get(&chat) {
-                self.photo_previews.retain(|id, _| {
-                    rows.iter().any(|row| {
-                        row.id == *id
-                            && row.media == Some(crate::model::MediaKind::Photo)
-                            && row.media_image.is_none()
-                    })
+                self.media_loads.retain(|id, _| {
+                    rows.iter()
+                        .any(|row| row.id == *id && needs_media_load(row))
                 });
             }
         }
@@ -870,6 +864,14 @@ fn matches_folder(chat: &Chat, folder: &Folder) -> bool {
         || (folder.bots && chat.is_bot)
         || (folder.groups && chat.kind == crate::model::ChatKind::Group)
         || (folder.broadcasts && chat.kind == crate::model::ChatKind::Channel)
+}
+
+fn needs_media_load(row: &Message) -> bool {
+    match row.media {
+        Some(crate::model::MediaKind::Photo) => row.media_image.is_none(),
+        Some(crate::model::MediaKind::Sticker) | None => false,
+        Some(_) => row.media_path.is_none(),
+    }
 }
 
 fn reconcile_history(feed: &mut Vec<Message>, page: &mut [Message], replace: bool) {

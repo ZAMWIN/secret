@@ -124,7 +124,7 @@ then applied through the normal edited-message path.
 
 | Call | Purpose |
 | --- | --- |
-| `download_file` | Media preview, full photo, avatar. Register the pending download in the live bridge *before* requesting, so a fast completion update is not lost; priority 1, synchronous flag off here. The worker `auto_download_media` gate decides *whether* to request; TDLib is never told about the preference. |
+| `download_file` | Feed preview, explicit attachment, full photo, avatar. Register the pending download in the live bridge *before* requesting, so a fast completion update is not lost; priority 1, synchronous flag off here. The worker `auto_download_media` gate applies to automatic previews. |
 | `optimize_storage` | Manual `clear_cache` requests `size=1`. Periodic `TgClient::optimize_storage` passes `storage_plan` with the selected size in bytes and both `ttl_seconds` and `immunity_delay` in seconds. See [cache policy](STORAGE.md) for TDLib 1.8.61 sources and exemptions. |
 
 One `updateFile` can satisfy several messages. Register each distinct
@@ -132,12 +132,17 @@ One `updateFile` can satisfy several messages. Register each distinct
 `updateFile` both consume the same pending batch. Re-registering the target
 on the response would duplicate a preview if the update arrived first.
 Cached stickers and photos bypass `download_file` through `LiveBridge::expect`.
+`preview_file` accepts only these two types. Recheck after `get_message`:
+an edited message can now be a document. Only `request_attachment` may
+download `attachment_file`; `full_file` is reserved for photos. See the
+[download policy](STORAGE.md#downloads).
 For inline photos prefer a completed local size. For remote sizes reserve the
 largest for the viewer if another size reaches 320 px. Aim for 720 px among
 the remaining sizes. With auto-download off, decode cached rows locally;
 only an explicit load or retry can start a remote preview. Failed lookups,
 starts and stopped transfers release the loading indicator. Missing events
-become retryable on the first maintenance tick after 30 seconds.
+become retryable on the first maintenance tick after 30 seconds for inline
+photos or 30 minutes for explicitly requested attachments.
 
 On a failed `download_file` start, remove only the matching target. Keep
 processing the remaining preview or avatar requests. The preview budget
