@@ -542,7 +542,7 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
                 Delta::ScrollTo {
                     chat_id,
                     message_id,
-                } if Some(*chat_id) == selected => Some(*message_id),
+                } if Some(*chat_id) == selected => Some((*chat_id, *message_id)),
                 _ => None,
             };
             let reset_feed = matches!(&delta, Delta::Selected(id) if *id != selected);
@@ -606,7 +606,22 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
                 Delta::MessageUpsert(message) => Some(message.chat_id) == selected,
                 Delta::Reactions { chat_id, .. } => Some(*chat_id) == selected,
                 Delta::MessageViews { chat_id, .. } => Some(*chat_id) == selected,
-                Delta::AvatarReady { .. } | Delta::CacheCleared => true,
+                Delta::AvatarReady {
+                    target: tg_app::AvatarTarget::Chat(id),
+                    ..
+                } => Some(*id) == selected,
+                Delta::AvatarReady {
+                    target: tg_app::AvatarTarget::Sender(id),
+                    ..
+                } => {
+                    app.state.settings.show_sender_avatars
+                        && app
+                            .state
+                            .open_messages()
+                            .iter()
+                            .any(|row| row.sender_id == *id)
+                }
+                Delta::CacheCleared => true,
                 Delta::MessagesRemoved { scope, ids } => {
                     selected.is_some_and(|chat| scope.matches(chat))
                         && app
@@ -774,19 +789,8 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
                     request_visible_sidebar_avatars(app);
                 }
                 task
-            } else if let Some(message_id) = scroll_target {
-                let chat_width = app
-                    .window_width
-                    .saturating_sub(u32::from(app.config.rail_width))
-                    .saturating_sub(u32::from(
-                        app.config.clamp_sidebar(app.config.sidebar_width),
-                    ));
-                feed::scroll_to_message(
-                    &app.state,
-                    message_id,
-                    chat_width,
-                    app.preferences.font_percent,
-                )
+            } else if let Some((chat, message_id)) = scroll_target {
+                feed::scroll_to_message(chat, message_id)
             } else {
                 if request_sidebar_avatars {
                     request_visible_sidebar_avatars(app);
@@ -1661,8 +1665,7 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             app.state.settings.theme = theme;
             app.dirty_preferences = true;
             crate::theme::set_active_theme(theme == persist::ThemePref::Light);
-            // The feed rows are built behind iced `lazy` keyed on the
-            // revision; without a bump they keep the old palette.
+            // Refresh the cached feed window with the new palette.
             app.feed_revision = app.feed_revision.wrapping_add(1);
             Task::none()
         }
@@ -7380,6 +7383,27 @@ mod tests {
         let initial = app.feed_revision;
         let _ = update(&mut app, Message::Delta(Delta::CacheCleared));
         assert_ne!(app.feed_revision, initial);
+    }
+
+    #[test]
+    fn sidebar_avatar_does_not_rebuild_a_different_chat() {
+        let mut app = App::default();
+        app.state.selected = Some(10);
+        let initial = app.feed_revision;
+        for id in [11, 10] {
+            let _ = update(
+                &mut app,
+                Message::Delta(Delta::AvatarReady {
+                    target: tg_app::AvatarTarget::Chat(id),
+                    image: Arc::new(tg_app::model::RasterImage {
+                        width: 1,
+                        height: 1,
+                        rgba: Arc::from([0, 0, 0, 255]),
+                    }),
+                }),
+            );
+            assert_eq!(app.feed_revision != initial, id == 10);
+        }
     }
 
     #[test]

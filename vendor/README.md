@@ -134,7 +134,7 @@ once the pointer moves across message-menu rows (reproduced with the
 scripted GUI probe, recorded in `docs/PROGRESS.md` 2026-12-17). The
 shadow pixmap of every quad (bubbles, cards) was drawn without a clip
 mask, so each partial-damage redraw blended the shadow additively over
-the previous frame until it saturated to black. Two changes, both
+the previous frame until it saturated to black. Local changes are
 marked `Local patch` in the source; incremental damage is kept:
 
 1. `src/engine.rs` `draw_quad()`: clip the shadow pixmap with the layer
@@ -144,6 +144,12 @@ marked `Local patch` in the source; incremental damage is kept:
    include the shadow halo (`offset`/`blur_radius`) so clipped shadows
    are redrawn in full instead of leaving stale edges; unit test
    `quad_damage_includes_shadow_bounds` pins the halo.
+3. `src/window/compositor.rs` `present()`: after Iced groups damage, combine
+   six or more rectangles if their bounding box covers at most 2.5 times
+   their summed area. This bounds extra painting and avoids repeated layer
+   traversal and mask construction during [feed scrolling](../docs/MEMORY.md#windows-feed-comparison).
+   Sparse updates keep their own clips. Run `cargo test -p iced_tiny_skia --lib`
+   separately to cover all three patches.
 
 An earlier full-frame-redraw variant in `present()` also fixed the
 corruption but roughly doubled CPU per hover step (9.45 → 15.0 ms/step,

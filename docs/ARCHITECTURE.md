@@ -173,7 +173,7 @@ same per-file pattern. Candidate for revisit — not decided by agents.
   call cannot wedge the serial worker; mutating calls use
   `td_core::call_mutating` without a clock.
 - **Theme:** the active theme is thread-local (`set_active_theme`);
-  toggling bumps `feed_revision` so `lazy`-built feed rows rebuild with
+  toggling bumps `feed_revision` so the cached feed window rebuilds with
   the new palette. Day `chat_bg` is a flat pixel — no wallpaper.
 - **Icons:** [editable sources](../assets/app-icons/README.md) supply embedded
   SVGs and the generated `assets/icons-td/` PNGs. Each PNG variant shares one

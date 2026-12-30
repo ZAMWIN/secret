@@ -380,3 +380,6 @@
 
 - 2026-12-31 01:21 +04:00 - [Feed preview budget](decisions/DECISIONS.md#feed-preview-budget-2026-12-31). Auto: MockTg reproduced retention of cold pixels and excessive speculative paging. Replayed the deltas in a second State, checked shared buffers, recency, cross-chat displacement, failed sends, release and re-request.
   Manual-pending - scroll through several media chats and back, including cached photos and stickers with auto-download disabled.
+
+- 2026-12-31 02:08 +04:00 - [Measured feed window](decisions/DECISIONS.md#measured-feed-window-2026-12-31). Auto: Iced laid out 501 children before windowing. Headless tiny-skia fixtures check bounded layout, full extent, chat changes, prepending, font and width changes, and jumps across photos and tall link cards. An unrelated sidebar avatar no longer invalidates the feed. The software renderer regression reproduced fragmented redraws; dense damage now merges while sparse changes retain their clips. At 125% scale the merged redraw matched a full frame pixel for pixel. [Windows mock comparison](MEMORY.md#windows-feed-comparison).
+  Manual-pending - verify live scroll, jumps, paging and preview arrival on both renderers, including popup hover on tiny-skia. Measure release GUI Private Working Set after scrolling on the default renderer. Repeat the Linux workload on its native host.

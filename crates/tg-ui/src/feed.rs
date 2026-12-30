@@ -8,8 +8,8 @@ use std::sync::Arc;
 use chrono::{Local, Offset as _, TimeZone as _};
 use iced::widget::text::Wrapping;
 use iced::widget::{
-    button, column, container, image, lazy, mouse_area, operation, rich_text, row, scrollable,
-    span, stack, text, Column, Row, Space,
+    button, column, container, image, mouse_area, operation, rich_text, row, scrollable, span,
+    stack, text, Column, Row, Space,
 };
 use iced::{ContentFit, Element, Fill, Task};
 use tg_app::model::{
@@ -22,16 +22,16 @@ use crate::message::{ContextTarget, Message as UiMessage};
 use crate::theme::{rgb, ThemeTokens};
 
 mod cards;
+mod viewport;
+mod window;
 
 const SCROLL_ID: &str = "chat-history";
 const FEED_AVATAR_SIZE: u32 = 34;
 const FEED_AVATAR_GUTTER: f32 = 40.0;
-const MEDIA_ROW_HEIGHT: f32 = 80.0;
 /// Horizontal padding around each row; the right edge keeps own bubbles
 /// off the window edge.
 const ROW_SIDE_PADDING: f32 = 12.0;
 const ROW_RIGHT_PADDING: f32 = 20.0;
-const MEDIA_OVERSCAN_ROWS: usize = 8;
 const MAX_MEDIA_HEIGHT: u32 = 420;
 const SENDER_LABEL_CHARS: usize = 16;
 
@@ -39,6 +39,7 @@ fn sender_label(name: &str) -> String {
     crate::sidebar::ellipsis(name, SENDER_LABEL_CHARS)
 }
 
+#[derive(Clone)]
 struct FeedOptions<'a> {
     account_name: Option<&'a str>,
     pinned: Option<&'a Message>,
@@ -80,45 +81,9 @@ pub(crate) fn latest() -> Task<UiMessage> {
     )
 }
 
-/// Bring an already-loaded message into view.
-///
-/// The scrollable is bottom-anchored, so the offset is the fraction of
-/// total content height *below* the target. Heights come from
-/// [`estimate_row_heights`], which mirrors `build_rows` (day pills,
-/// grouping padding, bubble padding, sender/reply/media/text/footer/
-/// reactions/signature), so tall media and long texts pull the target
-/// to the right place instead of counting rows uniformly. This replaced
-/// the index-fraction approximation (audit item 5 / FINISH-1 item 6).
-pub(crate) fn scroll_to_message(
-    state: &State,
-    message_id: i64,
-    chat_width: u32,
-    scale: u16,
-) -> Task<UiMessage> {
-    let messages = state.open_messages();
-    let Some(index) = messages.iter().position(|message| message.id == message_id) else {
-        return Task::none();
-    };
-    let heights = estimate_row_heights(messages, chat_width, scale);
-    let relative = height_relative_offset(&heights, index);
-    operation::snap_to(
-        SCROLL_ID,
-        operation::RelativeOffset {
-            x: None,
-            y: Some(relative),
-        },
-    )
-}
-
-/// Bottom-anchored relative offset for `index`: share of total height
-/// strictly below the target row (0 at the newest row, 1 at the oldest).
-fn height_relative_offset(heights: &[f32], index: usize) -> f32 {
-    let total: f32 = heights.iter().sum();
-    if total <= 0.0 || heights.is_empty() {
-        return 0.0;
-    }
-    let below: f32 = heights.iter().skip(index + 1).sum();
-    (below / total).clamp(0.0, 1.0)
+/// Resolve a jump against the current widget's measurements, including docked profiles.
+pub(crate) fn scroll_to_message(chat: i64, message_id: i64) -> Task<UiMessage> {
+    iced::advanced::widget::operate(window::Jump::new(chat, message_id))
 }
 
 // Height estimates mirroring `build_rows`/`bubble` at the current font
@@ -133,10 +98,7 @@ const ROW_FOOTER: f32 = 16.0;
 const ROW_REACTIONS: f32 = 22.0;
 const ROW_SIGNATURE: f32 = 15.0;
 
-/// Estimated rendered height of every row `build_rows` would emit for
-/// these messages, in order (day pill rows included as separate rows of
-/// the preceding message's slot is NOT done — a day break adds its pill
-/// height to that message's row, which is what the offset math needs).
+/// Initial heights for unmeasured rows, including each day's pill in its first row.
 fn estimate_row_heights(messages: &[Message], chat_width: u32, scale: u16) -> Vec<f32> {
     let times: Vec<_> = messages
         .iter()
@@ -551,7 +513,7 @@ const fn send_mark(state: SendState) -> &'static str {
     }
 }
 
-/// Keep the full native layout on wheel events; Iced draws only visible rows.
+/// Build a measured window inside the native bottom-anchored scrollable.
 pub fn view(
     state: &State,
     revision: u64,
@@ -567,60 +529,43 @@ pub fn view(
     let chat_avatar = selected_chat.and_then(|chat| chat.avatar.clone());
     let chat_kind = selected_chat.map(|chat| chat.kind);
     let sender_avatars = state.sender_avatars.clone();
-    let media_candidates: Vec<_> = messages
-        .iter()
-        .map(|message| {
-            ((message.needs_preview() || message.media_image.is_some())
-                && !state.media_loads.contains_key(&message.id))
-            .then_some(message.id)
-        })
-        .collect();
-    let avatar_candidates: Vec<_> = messages
-        .iter()
-        .map(|message| {
-            (state.settings.show_sender_avatars
-                && chat_kind == Some(ChatKind::Group)
-                && !message.outgoing
-                && message.sender_id != message.chat_id
-                && !sender_avatars.contains_key(&message.sender_id))
-            .then_some(message.sender_id)
-        })
-        .collect();
     let selected = state.selected;
-    let rows = lazy(
-        (
-            state.selected,
-            (revision, state.preview_revision()),
+    let mut key = DefaultHasher::new();
+    (
+        state.selected,
+        (revision, state.preview_revision()),
+        chat_kind.map(|kind| kind as u8),
+        chat_width,
+        scale,
+        state.settings.show_views,
+        state.settings.show_sender_avatars,
+        state.me.as_ref().map(|me| me.name.as_str()),
+        state
+            .pinned_message
+            .as_ref()
+            .map(|m| (m.chat_id, m.id, m.text.as_str())),
+        &poll_selection,
+    )
+        .hash(&mut key);
+    let heights = std::rc::Rc::new(RefCell::new(Vec::new()));
+    let rows = Element::new(window::Rows {
+        heights: heights.clone(),
+        messages,
+        key: key.finish(),
+        options: FeedOptions {
+            account_name: state.me.as_ref().map(|me| me.name.as_str()),
+            pinned: state.pinned_message.as_ref(),
+            media_loads: &state.media_loads,
+            poll_selection,
             chat_width,
             scale,
-            state.settings.show_views,
-            state.settings.show_sender_avatars,
-            state.me.as_ref().map(|me| me.name.as_str()),
-            state
-                .pinned_message
-                .as_ref()
-                .map(|m| (m.chat_id, m.id, m.text.as_str())),
-            poll_selection.clone(),
-        ),
-        move |_| {
-            build_rows(
-                messages,
-                FeedOptions {
-                    account_name: state.me.as_ref().map(|me| me.name.as_str()),
-                    pinned: state.pinned_message.as_ref(),
-                    media_loads: &state.media_loads,
-                    poll_selection: poll_selection.clone(),
-                    chat_width,
-                    scale,
-                    chat_avatar: chat_avatar.clone(),
-                    chat_kind,
-                    sender_avatars: sender_avatars.clone(),
-                    show_views: state.settings.show_views,
-                    show_sender_avatars: state.settings.show_sender_avatars,
-                },
-            )
+            chat_avatar,
+            chat_kind,
+            sender_avatars,
+            show_views: state.settings.show_views,
+            show_sender_avatars: state.settings.show_sender_avatars,
         },
-    );
+    });
     container(
         scrollable(rows)
             .id(SCROLL_ID)
@@ -632,24 +577,36 @@ pub fn view(
                 let progress = from_top_progress(viewport.relative_offset().y);
                 let at_top = progress <= 0.02;
                 let at_bottom = progress >= 0.98;
+                let area = viewport::Viewport {
+                    bottom: viewport.absolute_offset().y,
+                    height: viewport.bounds().height,
+                };
+                let heights = heights.borrow();
+                let near = area.rows(&heights, 300.);
                 UiMessage::FeedScrolled {
                     chat: selected,
-                    message_ids: visible_media_requests(
-                        &media_candidates,
-                        progress,
-                        viewport.bounds().height,
-                    )
-                    .into_iter()
-                    .take(8)
-                    .collect(),
-                    avatar_targets: visible_media_requests(
-                        &avatar_candidates,
-                        progress,
-                        viewport.bounds().height,
-                    )
-                    .into_iter()
-                    .map(AvatarTarget::Sender)
-                    .collect(),
+                    message_ids: area
+                        .media_rows(&heights)
+                        .filter_map(|index| {
+                            let m = &messages[index];
+                            ((m.needs_preview() || m.media_image.is_some())
+                                && !state.media_loads.contains_key(&m.id))
+                            .then_some(m.id)
+                        })
+                        .take(8)
+                        .collect(),
+                    avatar_targets: messages[near]
+                        .iter()
+                        .filter_map(|m| {
+                            (state.settings.show_sender_avatars
+                                && chat_kind == Some(ChatKind::Group)
+                                && !m.outgoing
+                                && m.sender_id != m.chat_id
+                                && !state.sender_avatars.contains_key(&m.sender_id))
+                            .then_some(AvatarTarget::Sender(m.sender_id))
+                        })
+                        .take(32)
+                        .collect(),
                     at_top,
                     at_bottom,
                 }
@@ -669,7 +626,11 @@ fn grouped_pair(first: &Message, second: &Message) -> bool {
         && second.date.saturating_sub(first.date) < 300
 }
 
-fn build_rows(messages: &[Message], options: FeedOptions<'_>) -> Element<'static, UiMessage> {
+fn build_rows(
+    messages: &[Message],
+    options: FeedOptions<'_>,
+    range: std::ops::Range<usize>,
+) -> Element<'static, UiMessage> {
     let FeedOptions {
         account_name,
         pinned,
@@ -684,25 +645,28 @@ fn build_rows(messages: &[Message], options: FeedOptions<'_>) -> Element<'static
         show_sender_avatars,
     } = options;
     let tokens = ThemeTokens::default();
-    let times: Vec<_> = messages
+    let first = range.start.saturating_sub(1);
+    let times: Vec<_> = messages[first..(range.end + 1).min(messages.len())]
         .iter()
         .map(|message| Local.timestamp_opt(message.date, 0).single())
         .collect();
-    let day = |index: usize| times[index].map(|time| time.date_naive());
-    let mut feed = Column::new().width(Fill);
-    let by_id: HashMap<_, _> = messages.iter().map(|m| ((m.chat_id, m.id), m)).collect();
-    for (index, message) in messages.iter().enumerate() {
+    let day = |index: usize| times[index - first].map(|time| time.date_naive());
+    let mut rows = iced::widget::keyed::Column::new().width(Fill);
+    for index in range {
+        let message = &messages[index];
+        let key = (message.chat_id, message.id);
+        let mut feed = Column::new().width(Fill);
         let original = |id| {
-            by_id
-                .get(&(message.chat_id, id))
-                .copied()
+            messages
+                .iter()
+                .find(|m| m.id == id && m.chat_id == message.chat_id)
                 .or_else(|| pinned.filter(|p| p.chat_id == message.chat_id && p.id == id))
         };
         if day(index).is_some() && (index == 0 || day(index) != day(index - 1)) {
             feed = feed.push(day_pill(messages[index].date, &tokens));
         }
         if let Some(MessageDetail::Pin { target }) = message.detail.as_deref() {
-            let time = times[index]
+            let time = times[index - first]
                 .map(|t| t.format("%H:%M").to_string())
                 .unwrap_or_default();
             let inset = chat_kind == Some(ChatKind::Group) && show_sender_avatars;
@@ -714,10 +678,12 @@ fn build_rows(messages: &[Message], options: FeedOptions<'_>) -> Element<'static
                 inset,
                 &tokens,
             ));
+            rows = rows.push(key, feed);
             continue;
         }
         if message.is_service() {
             feed = feed.push(cards::service(message, &tokens, scale));
+            rows = rows.push(key, feed);
             continue;
         }
         let same_group = |left: usize, right: usize| {
@@ -725,7 +691,7 @@ fn build_rows(messages: &[Message], options: FeedOptions<'_>) -> Element<'static
         };
         let grouped = index > 0 && same_group(index - 1, index);
         let group_last = index + 1 == messages.len() || !same_group(index, index + 1);
-        let mut clock = times[index]
+        let mut clock = times[index - first]
             .map(|time| {
                 if chat_kind == Some(ChatKind::Channel) {
                     // Channel posts carry the full date in their footer.
@@ -738,7 +704,7 @@ fn build_rows(messages: &[Message], options: FeedOptions<'_>) -> Element<'static
         if chat_kind == Some(ChatKind::Channel)
             && footer_width(message, &clock, scale, show_views) + 26 > chat_width.saturating_sub(82)
         {
-            clock = times[index]
+            clock = times[index - first]
                 .map(|t| t.format("%H:%M").to_string())
                 .unwrap_or_default();
         }
@@ -834,8 +800,9 @@ fn build_rows(messages: &[Message], options: FeedOptions<'_>) -> Element<'static
                     }),
             );
         }
+        rows = rows.push(key, feed);
     }
-    feed.into()
+    rows.into()
 }
 
 /// Local day-separator label, matching tdesktop's `langDayOfMonthFull`.
@@ -1530,35 +1497,52 @@ fn media_size(kind: MediaKind, dimensions: Option<(u32, u32)>, available_width: 
     )
 }
 
-fn visible_media_requests(
-    candidates: &[Option<i64>],
-    progress_from_top: f32,
-    viewport_height: f32,
-) -> Vec<i64> {
-    if candidates.is_empty() {
-        return Vec::new();
-    }
-    let visible_rows = (viewport_height.max(1.0) / MEDIA_ROW_HEIGHT).ceil() as usize;
-    let max_start = candidates.len().saturating_sub(visible_rows);
-    let progress = if progress_from_top.is_finite() {
-        progress_from_top.clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    let start = (progress * max_start as f32).round() as usize;
-    let start = start.saturating_sub(MEDIA_OVERSCAN_ROWS);
-    let end = (start + visible_rows + MEDIA_OVERSCAN_ROWS * 2).min(candidates.len());
-    candidates[start..end]
-        .iter()
-        .flatten()
-        .copied()
-        .take(32)
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_feed_only_lays_out_the_window_and_keeps_the_full_scroll_extent() {
+        use iced::advanced::{layout, renderer::Headless, widget::Tree};
+        let renderer = iced::futures::executor::block_on(iced::Renderer::new(
+            iced::Font::DEFAULT,
+            iced::Pixels(16.),
+            Some("tiny-skia"),
+        ))
+        .expect("tiny-skia");
+        let mut state = State::new();
+        state.selected = Some(10);
+        state.messages.insert(
+            10,
+            (1..=500)
+                .map(|id| {
+                    let mut row = sample_message();
+                    row.chat_id = 10;
+                    row.id = id;
+                    row.text = "variable rows ".repeat(1 + id as usize % 7);
+                    row
+                })
+                .collect(),
+        );
+        let mut feed = view(&state, 1, 620, 100, None);
+        let mut tree = Tree::new(feed.as_widget());
+        let limits = layout::Limits::new(iced::Size::ZERO, iced::Size::new(620., 540.));
+        let node = feed.as_widget_mut().layout(&mut tree, &renderer, &limits);
+        fn widest(node: &layout::Node) -> usize {
+            node.children()
+                .iter()
+                .map(widest)
+                .max()
+                .unwrap_or(0)
+                .max(node.children().len())
+        }
+        assert!(node.children()[0].children()[0].size().height > 15_000.);
+        assert!(
+            (5..80).contains(&widest(&node)),
+            "widest column: {}",
+            widest(&node)
+        );
+    }
 
     #[test]
     fn short_reactions_and_tall_photos_reserve_the_footer_without_wide_gaps() {
@@ -1693,14 +1677,17 @@ mod tests {
 
     #[test]
     fn visible_requests_follow_the_scroll_from_the_top() {
-        let candidates: Vec<Option<i64>> = (0..100).map(Some).collect();
-        let top = visible_media_requests(&candidates, 0.0, 100.0);
-        let bottom = visible_media_requests(&candidates, 1.0, 100.0);
-        assert!(top.iter().all(|id| *id < 20));
-        assert!(bottom.iter().all(|id| *id > 80));
-        assert!(visible_media_requests(&candidates, f32::NAN, 100.0)
-            .iter()
-            .all(|id| *id < 20));
+        let rows = |bottom| {
+            viewport::Viewport {
+                bottom,
+                height: 100.,
+            }
+            .media_rows(&[80.; 100])
+        };
+        assert_eq!(rows(7900.).next(), Some(0));
+        assert!(rows(7900.).all(|id| id < 20));
+        assert!(rows(0.).all(|id| id > 80));
+        assert!(rows(f32::NAN).all(|id| id < 20));
     }
 
     #[test]
@@ -1725,7 +1712,7 @@ mod tests {
         let _ = message_body(&message, 14.0, 300, &tokens);
     }
 
-    fn sample_message() -> Message {
+    pub(super) fn sample_message() -> Message {
         Message {
             id: 1,
             chat_id: 10,
@@ -1760,14 +1747,12 @@ mod tests {
 
     #[test]
     fn height_offset_weights_tall_rows() {
-        // Uniform heights degenerate to the old index fraction.
-        assert!((height_relative_offset(&[10.0, 10.0, 10.0], 2) - 0.0).abs() < f32::EPSILON);
-        assert!((height_relative_offset(&[10.0, 10.0, 10.0], 0) - 2.0 / 3.0).abs() < 1e-6);
-        // A tall row below pulls the offset down vs. counting rows.
-        let offset = height_relative_offset(&[10.0, 10.0, 100.0], 1);
-        assert!((offset - 100.0 / 120.0).abs() < 1e-6, "got {offset}");
-        assert_eq!(height_relative_offset(&[], 0), 0.0);
-        assert_eq!(height_relative_offset(&[0.0, 0.0], 0), 0.0);
+        let heights = [10., 10., 100.];
+        assert_eq!(viewport::jump_offset(&heights, 1, 10.), 100.);
+        assert_eq!(viewport::jump_offset(&heights, 1, 30.), 90.);
+        assert_eq!(viewport::jump_offset(&heights, 0, 10.), 110.);
+        assert_eq!(viewport::jump_offset(&heights, 2, 100.), 0.);
+        assert_eq!(viewport::jump_offset(&[], 0, 10.), 0.);
     }
 
     #[test]
@@ -1985,11 +1970,17 @@ mod tests {
 
     #[test]
     fn visible_media_window_tracks_the_scrolled_message_region() {
-        let candidates: Vec<_> = (0..100)
-            .map(|index| (index % 10 == 0).then_some(index))
-            .collect();
-        let top = visible_media_requests(&candidates, 0.0, 160.0);
-        let bottom = visible_media_requests(&candidates, 1.0, 160.0);
+        let candidates = |bottom| {
+            viewport::Viewport {
+                bottom,
+                height: 160.,
+            }
+            .media_rows(&[32.; 100])
+            .filter(|i| i % 10 == 0)
+            .collect::<Vec<_>>()
+        };
+        let top = candidates(3040.);
+        let bottom = candidates(0.);
 
         assert!(top.contains(&0));
         assert!(!top.contains(&90));

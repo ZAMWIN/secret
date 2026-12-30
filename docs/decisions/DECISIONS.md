@@ -32,7 +32,7 @@
 | A/Iced S11 | Working-set measurement | Pure-RSS estimate from the allocator; Win32 API | Use `K32GetProcessMemoryInfo` behind `cfg(windows)`. This single documented `unsafe` Win32 call is the only exception to the no-unsafe target; all other new code is safe Rust. |
 | A/Iced S4 | Feed virtualisation | Full 10k-row build; exact measured heights | Height cache keyed by `(id,width,scale)` plus an index window with three-row overscan. Heights are estimated once from wrapped line counts. A real renderer pass is required for pixel-exact row heights (Manual-pending). |
 | A/Iced S0 | Real-account wiring in phase A | Wire grammers directly into the new worker during the night run | Keep the proven adapter behaviour in the frozen Slint tree and run the Iced shell against `MockTg` for the whole automated acceptance. The owner verifies visuals in the morning; live-account wiring is an explicit phase A limitation recorded in `../FINAL_REPORT.md`, never a silent stub. |
-| Scroll fix | Keep a stable scroll extent for dialogs and variable-height bubbles | Estimated bubble heights with spacer rows; measured layout | Virtualize fixed-height dialogs with spacers that account for every row. Let Iced measure the open history and reuse its rows between changes; the bottom anchor preserves position when older pages are prepended and resets to the latest message when switching chats. |
+| Scroll fix | Keep a stable scroll extent for dialogs and variable-height bubbles | Estimated bubble heights with spacer rows; measured layout | Virtualize fixed-height dialogs with spacers that account for every row. Use a [measured feed window](#measured-feed-window-2026-12-31) with a bottom anchor for history. |
 | FP3-4 | Prevent real-world Unicode dialog labels from wrapping | Character-count truncation; renderer-specific font measurement | Keep rows at the shared layout-core height (68 px then; 62 px since the 2026-12-13 design port), disable wrapping and truncate to a width budget. Iced view construction has no active renderer measurement, so widths use a Unicode-aware estimate and require visual confirmation (Manual-pending). |
 | FP3-2/3 | Connect live media and profile photos to Iced without leaking protocol types or stalling startup | Pass Grammers messages through app models; decode in the UI; eagerly fetch every dialog avatar | Keep opaque download handles in the `tg-core` boundary, cap raw handles at 1,000 FIFO entries, normalize previews off-thread, and request a bounded overscan window from feed scrolling. Reuse the shared on-disk LRU and preserve media aspect ratio. Request chat and group-sender avatars only for visible rows/messages, cache sender references in a bounded FIFO, and cap concurrent avatar downloads at three. Cool down failed preview retries for 30 seconds; retain initials as fallback. Full-size lightbox promotion remains separate work. |
 | Photo viewer | Let people inspect received photos without allocating unbounded decoded images or blocking the UI | Render the raw full-size file directly; download only the feed thumbnail | Open a layered dark viewer immediately with the feed preview, download the highest Telegram photo size in the background, and decode off-thread to the existing 1,440 px Lightbox class with bounded input/allocation and queue slots. Escape, close control, and backdrop dismiss it. |
@@ -184,6 +184,21 @@ ids and send tokens by chat to filter stale pending or failed copies.
 The bridge keeps full mapped success messages in its existing early-ACK
 queue. A separate window of 64 deleted ids for ten seconds handles a
 deletion before registration without displacing early acknowledgements.
+
+## Measured feed window (2026-12-31)
+
+Keep Iced's native bottom anchor and scrollbar. Build a keyed window with
+540 logical pixels of overscan and refill at 180. Use estimates outside it;
+reuse measured heights across history revisions by message ID and estimate
+until width, font scale or chat changes. Keep group neighbours and quote
+lookup in the full history. Measure the jump target and its lower neighbours
+before setting an absolute offset. The scroll extent can change as unseen
+rows are measured. Only relevant avatar deliveries invalidate the window.
+
+For tiny-skia, [combine dense damage](../../vendor/README.md#local-patch)
+to avoid replaying the same layers for many rectangles on a scroll. Keep
+incremental drawing for sparse damage and ordinary hover changes. The
+thresholds reflect the [Windows mock workload](../MEMORY.md#windows-feed-comparison).
 
 ## Feed preview budget (2026-12-31)
 

@@ -11,6 +11,8 @@ Iced shell and rendering of app snapshots; converts UI input into `UserAction`.
 - `src/controls.rs`
 - `src/feed.rs`
 - `src/feed/cards.rs` — structured message rows and poll selections.
+- `src/feed/viewport.rs` — bottom-relative row ranges, preview priority and jump offsets.
+- `src/feed/window.rs` — Iced row measurement and reuse. `window/jump.rs` measures the destination before a jump; `window/tests.rs` exercises native scrolling headlessly.
 - `src/graphics.rs` — renderer and wgpu API selection, startup fallback and active compositor diagnostics.
 - `src/icons.rs`
 - `src/links.rs`

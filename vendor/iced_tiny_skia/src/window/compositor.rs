@@ -194,10 +194,11 @@ pub fn present(
         surface.layer_stack.push_front(renderer.layers().to_vec());
         surface.background_color = background_color;
 
-        let damage = damage::group(
+        let mut damage = damage::group(
             damage,
             Rectangle::with_size(viewport.logical_size()),
         );
+        merge_scroll_damage(&mut damage);
 
         let mut pixels = tiny_skia::PixmapMut::from_bytes(
             bytemuck::cast_slice_mut(&mut buffer),
@@ -217,6 +218,20 @@ pub fn present(
 
     on_pre_present();
     buffer.present().map_err(|_| compositor::SurfaceError::Lost)
+}
+
+// Local patch (see vendor/README.md): each rectangle replays layers and
+// rebuilds clip masks. Combine dense damage while preserving sparse updates.
+fn merge_scroll_damage(damage: &mut Vec<Rectangle>) {
+    if damage.len() < 6 {
+        return;
+    }
+    let bounds = damage.iter().fold(damage[0], |a, b| a.union(b));
+    let area: f32 = damage.iter().map(Rectangle::area).sum();
+    if bounds.area() <= 2.5 * area {
+        damage.clear();
+        damage.push(bounds);
+    }
 }
 
 pub fn screenshot(
@@ -265,4 +280,99 @@ pub fn screenshot(
             acc
         },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn grouped_scroll_damage_is_painted_once_but_sparse_updates_stay_local() {
+        let bars: Vec<_> = (0..12)
+            .map(|i| Rectangle {
+                x: if i % 2 == 0 { 0.0 } else { 470.0 },
+                y: i as f32 * 50.0,
+                width: 460.0,
+                height: 50.0,
+            })
+            .collect();
+        let mut damage = bars.clone();
+        merge_scroll_damage(&mut damage);
+        assert_eq!(damage, [Rectangle::with_size(Size::new(930.0, 600.0))]);
+
+        let mut sparse = bars.clone();
+        for r in &mut sparse {
+            r.width = 10.0;
+            r.height = 10.0;
+        }
+        let original = sparse.clone();
+        merge_scroll_damage(&mut sparse);
+        assert_eq!(sparse, original);
+        let mut hover = bars[..2].to_vec();
+        merge_scroll_damage(&mut hover);
+        assert_eq!(hover, bars[..2]);
+    }
+
+    #[test]
+    fn merged_redraw_matches_full_frame_over_a_scaled_background() {
+        use crate::core::renderer::{Quad, Renderer as _};
+        use crate::core::{Font, Pixels};
+
+        let viewport = Viewport::with_physical_size(Size::new(360, 240), 1.25);
+        let full = Rectangle::with_size(viewport.logical_size());
+        let mut renderer = Renderer::new(Font::DEFAULT, Pixels(16.0));
+        let mut clip = tiny_skia::Mask::new(360, 240).expect("clip mask");
+        let mut frame = tiny_skia::Pixmap::new(360, 240).expect("frame");
+        let mut damage = Vec::new();
+        for color in [Color::WHITE, Color::BLACK] {
+            renderer.reset(full);
+            renderer.fill_quad(
+                Quad {
+                    bounds: full,
+                    ..Quad::default()
+                },
+                Color::from_rgba(0.5, 0.2, 0.1, 0.5),
+            );
+            damage.clear();
+            for i in 0..8 {
+                let bounds = Rectangle {
+                    x: 8.0 + (i % 2) as f32 * 40.0,
+                    y: 4.0 + i as f32 * 24.0,
+                    width: 200.0,
+                    height: 16.0,
+                };
+                renderer.fill_quad(
+                    Quad {
+                        bounds,
+                        ..Quad::default()
+                    },
+                    color,
+                );
+                damage.push(bounds.expand(1.0));
+            }
+            if color == Color::WHITE {
+                damage = vec![full];
+            } else {
+                merge_scroll_damage(&mut damage);
+                assert_eq!(damage.len(), 1);
+            }
+            renderer.draw(
+                &mut frame.as_mut(),
+                &mut clip,
+                &viewport,
+                &damage,
+                Color::BLACK,
+            );
+        }
+        let mut reference =
+            tiny_skia::Pixmap::new(360, 240).expect("reference");
+        renderer.draw(
+            &mut reference.as_mut(),
+            &mut clip,
+            &viewport,
+            &[full],
+            Color::BLACK,
+        );
+        assert!(frame.data() == reference.data());
+    }
 }

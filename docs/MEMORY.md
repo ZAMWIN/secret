@@ -1,20 +1,20 @@
-# MEMORY — memory investigation (MEM-1, 2026-12-11)
+# MEMORY — memory investigation
 
-Instrumentation-only pass: no behaviour changes. The GUI counters below are
-opt-in (`TG_RS_PERF=1`); everything else is from reading code plus one
-sizes-only directory measurement. Claims not re-verified here are marked
-**Unverified**. Later measurements (2026-12-11, PROGRESS.md) are recorded
-in §4 as facts of record; this pass ran no new measurements.
+The [Windows feed comparison](#windows-feed-comparison) covers the 2026-12-31
+debug mock runs. The original MEM-1 investigation (2026-12-11) added opt-in
+GUI counters (`TG_RS_PERF=1`), inspected code and measured directory sizes.
+Section 4 records historical release samples and the current budget protocol.
 
 ## 0. Metric vocabulary (canonical — use these names exactly)
 
-Three different numbers are routinely conflated; never mix them:
+Use separate labels for the following measurements:
 
 | Metric | Source | What it is | What it is not |
 | --- | --- | --- | --- |
 | Headless `--mem-report` loaded working-set | `tg-rs --mem-report` output | Working set of the offline workload process (mock data ingested into `State`, no window, no renderer, no tdjson) | GUI memory of any renderer; live RSS |
 | Working Set / WS | Task Manager, `Get-Process`.WorkingSet64 | Resident pages (private + shared) at sample time | Private commit; headless figure |
-| Private Working Set (`PrivateMemorySize64`; contract: WMI `Win32_PerfFormattedData_PerfProc_Process.WorkingSetPrivate`) | Perf counters / process API | Private committed resident memory — the preferred budget metric | Working Set (can exceed WS when the OS trims shared pages; negative WS−Private has been observed and means “trimmed”, not “free”) |
+| Private Working Set | WMI `Win32_PerfFormattedData_PerfProc_Process.WorkingSetPrivate` | Private resident pages; release budget metric | Private commit or total WS |
+| Private commit | `Get-Process`.PrivateMemorySize64 | Private committed bytes, including nonresident pages | Private Working Set |
 
 Every recorded measurement must carry: binary (debug/release), renderer
 (wgpu default/DX12/Vulkan, tiny-skia), backend (mock/TDLib/grammers),
@@ -187,15 +187,9 @@ much of `files` is currently memory-mapped or cached by tdjson.
 
 ## 4. Measurement protocol
 
-Metric: **Private Working Set** (`PrivateMemorySize64`; contract: WMI
-`WorkingSetPrivate`), cross-checked against Working Set. Lower is better.
-(The earlier “WS − Private” idea produced negative values on this machine
-when the OS trimmed shared pages — see the footnote in the results table —
-so the budget metric is Private alone; WS−Private is secondary only.)
-The numeric budget is settled (§0 above): **≤200 MB Private Working
-Set after scrolling** (owner-confirmed 2026-12-12). Under the old wgpu
-default it was failing; under the tiny-skia default (ADR 0011) it is
-reachable, but the after-scroll sample is still Manual-pending.
+Use WMI `WorkingSetPrivate` for the release budget in §0. Record elapsed
+time and renderer for each sample. The release after-scroll check is
+Manual-pending.
 
 Scenarios (release build; run each until counters settle, then sample):
 
@@ -212,14 +206,13 @@ PowerShell sampling (attach by process name; `tg-rs` binary name may
 vary — adjust):
 
 ```powershell
-$p = Get-Process tg-rs
-$ws = $p.WorkingSet64 / 1MB
-$priv = $p.PrivateMemorySize64 / 1MB
-"WS={0:N1} MiB  Private={1:N1} MiB  WS-Private={2:N1} MiB" -f $ws, $priv, ($ws - $priv)
-# repeat every 5 s for a minute:
-while ($true) {
-  $p.Refresh()
-  "{0} WS-Private={1:N1} MiB" -f (Get-Date -Format HH:mm:ss), (($p.WorkingSet64 - $p.PrivateMemorySize64)/1MB)
+$p = @(Get-Process tg-rs -ErrorAction Stop)
+if ($p.Count -ne 1) { throw 'Expected one running client' }
+foreach ($sample in 1..12) {
+  $w = Get-CimInstance Win32_PerfFormattedData_PerfProc_Process `
+    -Filter "IDProcess=$($p[0].Id)" -Property WorkingSetPrivate
+  if (!$w.WorkingSetPrivate) { throw 'No resident counter' }
+  "{0:N1}s Private WS={1:N1} MB" -f ((Get-Date)-$p[0].StartTime).TotalSeconds, ($w.WorkingSetPrivate/1e6)
   Start-Sleep 5
 }
 ```
@@ -228,9 +221,9 @@ With `TG_RS_PERF=1` set before launch, also capture the `perf_snapshot`
 log lines at the same timestamps so WS movements can be tied to
 dialog/history/avatar counts.
 
-Results (fill in per run; empty = not yet measured):
+Historical samples from the previous `Get-Process` protocol:
 
-| Date | Scenario | WS (MiB) | Private (MiB) | WS−Private (MiB) | Notes |
+| Date | Scenario | WS (MiB) | Private commit (MiB) | WS−commit (MiB) | Notes |
 | --- | --- | --- | --- | --- | --- |
 | 2026-12-11 | mock GUI release idle (wgpu) | 199 | 248 | −49* | 18 s sample, single process |
 | 2026-12-11 | tiny-skia mock idle | 33 | 16 | 17 | 18 s and 38 s samples, window title confirmed present |
@@ -239,10 +232,8 @@ Results (fill in per run; empty = not yet measured):
 | 2026-12-11 | grammers backend (real, login/auto state) | 253 | 303 | −50* | `TG_BACKEND=grammers`, 18 s sample |
 | | real, chat open (explicit) | | | | bootstrap auto-opens the first chat; the row above covers it |
 
-*Negative WS−Private values mean shared pages are counted in Private
-but trimmed from WS by the OS at sample time; the budget metric going
-forward is Private alone (see the [December 11 report](history/STATUS-2026-12-11.md) §6) — record WS−Private only
-as a secondary column until the methodology is settled.
+\* WS minus private commit can be negative because some committed pages
+are nonresident. The difference cannot measure shared memory.
 
 ### Currently known numbers
 
@@ -250,19 +241,12 @@ as a secondary column until the methodology is settled.
   loaded working set ([December 11 report](history/STATUS-2026-12-11.md) §6). This excludes wgpu/iced rendering
   entirely, so the gap to the GUI figure is renderer + TDLib + live data.
 - Release GUI, idle cold start, session auto-load, samples at 20/45/75 s,
-  **no scrolling** ([December 11 report](history/STATUS-2026-12-11.md) §6): Private Working Set
-  **309–310 MB**, Working Set **280 MB**, single process. WS−Private was
-  not recorded for that run; re-measure with the protocol above.
+  **no scrolling** ([December 11 report](history/STATUS-2026-12-11.md) §6): private commit
+  **309–310 MiB**, Working Set **280 MiB**, single process.
 - Step decomposition (same day, same release binary, `PrivateMemorySize64`):
-  mock+wgpu idle **248 MB** → the wgpu/renderer floor dominates;
-  mock+tiny-skia **16 MB** → wgpu stack ≈ 230 MB on this machine
-  (old Intel driver + multi-adapter enumeration are suspects,
-  **unverified**); grammers real **303 MB** vs TDLib real **310 MB**
-  → adapter delta ≈ 7 MB, i.e. TDLib is not the memory problem; the
-  renderer floor dominates, not the adapter. A ≤200 MB Private budget
-  is unreachable with the wgpu default on this machine and trivially
-  met under tiny-skia, so the renderer default — not data structures —
-  is the decision that matters (taken in ADR 0011).
+  mock+wgpu idle **248 MiB**, mock+tiny-skia **16 MiB**, grammers real
+  **303 MiB**, TDLib real **310 MiB**. These historical commit figures
+  informed ADR 0011. They cannot establish the resident budget.
 - Working Set experiments (2026-12-11, release GUI, `Get-Process`
   Working Set; fact of record from PROGRESS): mock wgpu **197 MB**,
   mock DX12 **132 MB**, mock Vulkan **181 MB**, mock tiny-skia **33 MB**;
@@ -277,8 +261,8 @@ as a secondary column until the methodology is settled.
 - Whether default MSAAx4 antialiasing allocates extra render targets for
   this app (code default exists; allocation not measured).
 - How much of the 3.2 GiB TDLib `files` directory is resident/mapped.
-- After-scroll GUI memory (scenario 5) — no sample yet; the 309–310 MB
-  figure is idle-only.
+- Live release GUI Private Working Set after scrolling (scenario 5).
+  The historical 309–310 MiB measures private commit at idle.
 - In-flight download counts — not instrumented (not reachable from shell
   `State`; see §1).
 
@@ -300,11 +284,9 @@ same workload. Heaptrack figures are separate from resident memory and the
 Windows budget in §0. Keep the capacity and lag recovery described in
 [Architecture](ARCHITECTURE.md#invariants-verified-in-code-2026-12-13).
 
-The tester also reported delays opening and scrolling chats. The
-[`feed`](../crates/tg-ui/src/feed.rs) draws visible rows and rebuilds widgets
-for the loaded history when its cache key changes. Chat selection and
-[avatar updates](../crates/tg-ui/src/shell.rs) can trigger this work. These
-are CPU profiling leads; the report does not link the delays to the buffer.
+The tester also reported delays opening and scrolling chats. At the time,
+chat selection and avatar updates could rebuild the entire loaded history.
+The report does not link the delays to the buffer.
 
 Follow-up, 2026-12-28: the tester estimated 10–20 s to launch the `tg-rs`
 debug GUI with wgpu and TDLib on Arch/Hyprland. Under Heaptrack the supplied
@@ -315,12 +297,8 @@ log was unavailable. These approximate intervals do not establish exclusive
 costs or typical startup time. Compare unprofiled launches with wgpu API Auto,
 explicit Vulkan and explicit OpenGL; record the actual renderer and API.
 
-Opening a chat still stalls with wgpu. The tester suggests building only
-visible rows and preparing the rest in the background. Measure history fetch,
-widget construction, layout and first paint separately before deciding.
-If construction dominates, evaluate a visible range with a small margin and
-background preparation of data only. Keep Iced widgets on the UI thread and
-check scroll position as variable-height rows, previews and older pages arrive.
+The [measured feed window](decisions/DECISIONS.md#measured-feed-window-2026-12-31)
+keeps widget construction on the UI thread. Linux results remain Manual-pending.
 
 Manual-pending: compare tiny-skia and wgpu on the same build and chat.
 Profile chat opening separately from scrolling already-loaded history;
@@ -394,8 +372,8 @@ Source checks at the time of the report (before [shared image pixels](decisions/
 
 Manual-pending — compare repeated scrolling over the same media with new
 media, then leave the chat and check which raster and handle references
-survive eviction. Evaluate sharing unmasked pixels and a byte-based LRU
-budget if approved. The tester's 30–50 MB suggestion is experimental.
+survive eviction. The [preview budget](decisions/DECISIONS.md#feed-preview-budget-2026-12-31)
+is experimental.
 Preserve the update buffer and lag recovery during image tests.
 
 Manual-pending — when profiling resumes, record the build, renderer/API,
@@ -403,3 +381,74 @@ backend and profiler status. Compare Linux RSS, PSS and private dirty pages
 at startup, after a repeatable chat and media workload, and after 1 and 5
 minutes idle. Repeat in the same process to check whether usage plateaus
 or keeps growing. Keep only aggregate values and elapsed times.
+
+## Windows feed comparison
+
+2026-12-31 +04:00. Temporary `feed_probe` debug GUI, native Iced shell at
+940×660, `--mock`, one process per renderer and revision, no profiler. The
+probe supplied synthetic deltas from a MockTg template and forwarded scroll
+events. It excluded network, history fetch, decode, disk I/O and a live worker.
+Each of five chats had 500 variable-length messages including 32 distinct
+512×384 RGBA photos. Two passes each used 16 equal scrollbar jumps from the
+latest row to the oldest and back in chat five. After a 2.2 s pause at each
+checkpoint, the harness sampled WMI by process. The counter refresh can lag
+short intervals. Clearing deselected the chat and applied `CacheCleared`.
+
+The baseline was `bb990f8`. Intermediate runs isolated shared pixels and
+the preview budget (`8fc65b3`), then the feed window before the software
+redraw change. The last run includes all three changes. History RGBA after
+five chats and after each pass went from 125,829,120 to 41,680,896 bytes;
+all runs reached zero history RGBA after clearing. These counts exclude
+renderer allocations and the rest of the process.
+
+Private Working Set, decimal MB @ seconds since process start:
+
+| Renderer / change | Startup | First chat | Five chats | Pass 1 | Pass 2 | Clear |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| tiny-skia baseline | 105.6 @ 5.0 | 110.0 @ 7.6 | 360.2 @ 12.5 | 315.9 @ 24.2 | 315.9 @ 36.2 | 316.6 @ 39.7 |
+| tiny-skia pixels + budget | 84.6 @ 7.3 | 84.6 @ 7.6 | 131.9 @ 12.6 | 107.0 @ 24.7 | 107.0 @ 36.9 | 47.9 @ 40.4 |
+| tiny-skia + window | 45.9 @ 5.1 | 45.9 @ 7.3 | 66.8 @ 11.9 | 67.4 @ 23.3 | 67.5 @ 35.0 | 21.2 @ 38.4 |
+| tiny-skia final | 45.7 @ 7.4 | 45.7 @ 7.7 | 65.7 @ 11.7 | 67.0 @ 16.9 | 67.6 @ 21.9 | 21.1 @ 25.4 |
+| wgpu Vulkan baseline | 133.1 @ 6.8 | 199.9 @ 10.3 | 410.1 @ 14.0 | 410.7 @ 18.4 | 410.8 @ 22.9 | 410.9 @ 26.3 |
+| wgpu Vulkan pixels + budget | 116.0 @ 5.6 | 158.4 @ 9.2 | 191.3 @ 12.8 | 192.0 @ 17.3 | 192.1 @ 21.7 | 169.2 @ 25.1 |
+| wgpu Vulkan + window | 116.9 @ 6.4 | 143.8 @ 9.8 | 163.0 @ 13.4 | 163.9 @ 17.9 | 163.9 @ 22.3 | 122.9 @ 25.7 |
+| wgpu Vulkan final | 117.4 @ 6.9 | 144.4 @ 10.3 | 164.2 @ 14.0 | 165.0 @ 18.3 | 165.0 @ 22.8 | 123.2 @ 26.2 |
+
+Timing definitions: `apply` covers selection and history deltas after fixture
+creation. `tree` averages five fresh `Tree::new(shell::view(...))` calls.
+Windowed rows are built during layout, so tree time alone omits that cost.
+`open` and each `pass` measure action to second `window::frames` event,
+including event handling and renderer scheduling. They do not measure FPS
+or network latency. Use medians for five opens and each set of 16 jumps.
+
+| Renderer / change | Apply µs | Tree µs | Open ms | Pass 1 ms | Pass 2 ms | Slowest jump ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| tiny-skia baseline | 58 | 6,102 | 325.3 | 561.9 | 535.9 | 847.7 |
+| tiny-skia pixels + budget | 3,224 | 5,882 | 372.2 | 579.4 | 544.7 | 848.9 |
+| tiny-skia + window | 3,253 | 50 | 241.3 | 526.4 | 522.7 | 834.3 |
+| tiny-skia final | 3,331 | 58 | 117.8 | 114.4 | 100.4 | 136.0 |
+| wgpu Vulkan baseline | 44 | 5,852 | 56.3 | 33.0 | 33.3 | 35.1 |
+| wgpu Vulkan pixels + budget | 100 | 7,359 | 58.0 | 33.4 | 32.3 | 51.9 |
+| wgpu Vulkan + window | 3,033 | 74 | 24.9 | 33.7 | 33.4 | 50.3 |
+| wgpu Vulkan final | 3,385 | 120 | 18.4 | 33.7 | 33.4 | 50.3 |
+
+In a separate `feed_probe --mock --layout` debug run with headless tiny-skia,
+one synthetic chat and 620×540 layout limits, median feed construction **plus
+first layout** fell from 48.51 ms at `8fc65b3` to 4.36 ms. Repeat layout of
+the same tree fell from 1.26 ms to 0.033 ms. Each median uses five fresh
+trees after one warm-up (first cold build + layout: 159.64 vs 56.70 ms).
+
+A separate temporary timer around tiny-skia `Renderer::draw` in the windowed
+debug mock run showed 12–46 damage rectangles on fragmented jumps and
+350–851 ms of painting. Single-rectangle jumps took 51–70 ms. Each rectangle
+replayed layers and rebuilt clip masks. This motivated the [dense redraw
+change](../vendor/README.md#local-patch). The timer was removed before the
+final comparison.
+
+After the second pass, private resident memory was down 79% on tiny-skia
+and 60% on Vulkan. The trade-off was higher bulk delta application time
+(about 3.3 ms median in the final runs). Scroll callbacks rose from 36 to
+62 per run as measurements refined the scroll extent. Vulkan median jump
+latency barely changed and its slowest jump increased. This short run cannot
+establish a long-term plateau. Manual-pending: the §0 release budget and
+live TDLib performance on Windows and Linux.
