@@ -1,0 +1,24 @@
+/DLL /NOLOGO /MACHINE:X64 /OPT:REF,ICF /SUBSYSTEM:WINDOWS,5.02 /OSVERSION:5.2
+/ENTRY:DllMainCRTStartupForYY_Thunks
+/alternatename:YY_ThunksOriginalDllMainCRTStartup=_DllMainCRTStartup
+/LIBPATH:ltl\TargetPlatform\5.2.3790.0\lib\x64 /LIBPATH:td\tdlib\lib
+/OUT:payload\tdjson.dll /IMPLIB:tdjson.lib /NODEFAULTLIB:libcmt
+yy\objs\x64\YY_Thunks_for_WinXP.obj idn.obj
+tdjson_static.lib tdjson_private.lib tdclient.lib tdcore.lib tdapi.lib tdactor.lib
+tddb.lib tde2e.lib tdmtproto.lib tdnet.lib tdsqlite.lib tdutils.lib
+libcrypto.lib libssl.lib zlib.lib ws2_32.lib advapi32.lib crypt32.lib
+mswsock.lib psapi.lib user32.lib kernel32.lib
+/EXPORT:td_create_client_id
+/EXPORT:td_execute
+/EXPORT:td_json_client_create
+/EXPORT:td_json_client_destroy
+/EXPORT:td_json_client_execute
+/EXPORT:td_json_client_receive
+/EXPORT:td_json_client_send
+/EXPORT:td_receive
+/EXPORT:td_send
+/EXPORT:td_set_log_fatal_error_callback
+/EXPORT:td_set_log_file_path
+/EXPORT:td_set_log_max_file_size
+/EXPORT:td_set_log_message_callback
+/EXPORT:td_set_log_verbosity_level

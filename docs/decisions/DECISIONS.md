@@ -185,6 +185,18 @@ The bridge keeps full mapped success messages in its existing early-ACK
 queue. A separate window of 64 deleted ids for ten seconds handles a
 deletion before registration without displacing early acknowledgements.
 
+## Experimental Windows XP x64 package (2026-12-30)
+
+Keep NT 5.2 compatibility in the [packaging tools](../../tools/xp/build.ps1).
+Link the client and pinned TDLib archives with YY-Thunks and VC-LTL. Ship
+runtime DLLs alongside the client. Route the two COM allocator imports from
+windows-rs to their original ole32 exports in the unsigned package copy.
+Reject any additional combase imports. No system file replacement. Use ASCII
+or Punycode hosts when the OS lacks IDN conversion. The NSIS installer runs
+under WOW64 and offers an offline demo. Static import checks cover loader
+dependencies; VM testing is still required for dynamically resolved APIs,
+threading, fonts, rendering and network behavior.
+
 ## Sign-in shortcuts (2026-12-30)
 
 Use the existing proxy editor once TDLib has accepted its parameters. Keep
