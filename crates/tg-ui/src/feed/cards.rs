@@ -17,6 +17,16 @@ mod tests {
         assert_eq!(first, [0, 1, 3]);
         assert_eq!(toggle(&first, 1), [0, 3]);
     }
+
+    #[test]
+    fn pin_shows_actor_excerpt_and_time_without_inventing_missing_content() {
+        assert_eq!(
+            pin_label("Ada", Some("First\n  line"), "14:05"),
+            "Ada pinned: First line · 14:05"
+        );
+        assert_eq!(pin_label("", None, "14:05"), "Message pinned · 14:05");
+        assert_eq!(pin_label("Ada", None, ""), "Ada pinned a message");
+    }
 }
 
 fn toggle(selected: &[i32], id: i32) -> Vec<i32> {
@@ -36,9 +46,70 @@ pub(super) fn estimated_height(detail: &MessageDetail, line: f32) -> f32 {
         MessageDetail::Checklist { tasks, .. } => tasks.len() + 1,
         MessageDetail::Link { .. } => 4,
         MessageDetail::Info { body } => body.lines().count(),
-        MessageDetail::Service | MessageDetail::Sticker { .. } => 0,
+        MessageDetail::Service | MessageDetail::Pin { .. } | MessageDetail::Sticker { .. } => 0,
     };
     (line + 7.0) * rows as f32
+}
+
+fn pin_label(actor: &str, excerpt: Option<&str>, clock: &str) -> String {
+    let mut label = match (actor.is_empty(), excerpt) {
+        (true, _) => "Message pinned".to_owned(),
+        (false, Some(_)) => format!("{actor} pinned"),
+        (false, None) => format!("{actor} pinned a message"),
+    };
+    if let Some(text) = excerpt {
+        label.push_str(": ");
+        label.push_str(&crate::sidebar::ellipsis(
+            &text.split_whitespace().collect::<Vec<_>>().join(" "),
+            64,
+        ));
+    }
+    if !clock.is_empty() {
+        label.push_str(" · ");
+        label.push_str(clock);
+    }
+    label
+}
+
+pub(super) fn pin(
+    message: &Message,
+    target: i64,
+    original: Option<&Message>,
+    clock: &str,
+    inset: bool,
+    tokens: &ThemeTokens,
+) -> Element<'static, UiMessage> {
+    let excerpt = original.and_then(|m| {
+        if m.text.trim().is_empty() || super::is_media_placeholder(m.media, &m.text) {
+            m.media.map(tg_app::model::MediaKind::label)
+        } else {
+            Some(m.text.as_str())
+        }
+    });
+    let label = pin_label(&message.sender_name, excerpt, clock);
+    let pill = button(text(label).size(12).color(tokens.text))
+        .padding([5, 10])
+        .style(ThemeTokens::flat_button(tokens.date_pill_bg, tokens.text))
+        .on_press_maybe(
+            (target > 0).then_some(UiMessage::Action(UserAction::JumpTo {
+                chat: message.chat_id,
+                id: target,
+            })),
+        );
+    container(container(pill).max_width(430))
+        .padding(iced::Padding {
+            left: super::ROW_SIDE_PADDING
+                + if inset {
+                    super::FEED_AVATAR_GUTTER
+                } else {
+                    0.0
+                },
+            right: super::ROW_RIGHT_PADDING,
+            top: 6.0,
+            bottom: 6.0,
+        })
+        .width(Fill)
+        .into()
 }
 
 pub(super) fn service(
@@ -155,7 +226,7 @@ pub(super) fn view(
         MessageDetail::Info { body: note } => {
             body = body.push(text(note.clone()).size(size).color(tokens.link))
         }
-        MessageDetail::Service | MessageDetail::Sticker { .. } => {}
+        MessageDetail::Service | MessageDetail::Pin { .. } | MessageDetail::Sticker { .. } => {}
     }
     container(body).padding([6, 0]).into()
 }
@@ -218,14 +289,24 @@ fn poll(
         let mut line = row![
             text(glyph).size(size).color(color),
             text(option.text.clone())
+                .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
                 .width(Fill)
                 .size(size)
                 .color(tokens.text)
         ]
         .spacing(7);
+        if let Some(count) = option.voters {
+            line = line.push(
+                text(super::compact_count(i64::from(count)))
+                    .size(size * 0.85)
+                    .color(tokens.muted),
+            );
+        }
         if let Some(value) = option.percent {
             line = line.push(
                 text(format!("{value}%"))
+                    .width(size * 2.8)
+                    .align_x(iced::Right)
                     .size(size * 0.9)
                     .color(tokens.muted),
             );

@@ -4013,7 +4013,7 @@ mod tests {
         }
         let rows = worker.state.open_messages();
         assert!(
-            matches!(rows[5].detail.as_deref(), Some(MessageDetail::Poll(p)) if p.options[1].chosen && !p.options[0].chosen)
+            matches!(rows[5].detail.as_deref(), Some(MessageDetail::Poll(p)) if p.options[1].chosen && !p.options[0].chosen && p.options[1].voters == Some(1) && p.options[0].voters == Some(0))
         );
         assert!(
             matches!(rows[6].detail.as_deref(), Some(MessageDetail::Checklist { tasks, .. }) if tasks[1].done && tasks[1].id == 42)

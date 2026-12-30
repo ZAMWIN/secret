@@ -2404,6 +2404,7 @@ fn message_detail(content: &MessageContent) -> Option<crate::model::MessageDetai
                         text: o.text.text.clone(),
                         chosen: o.is_chosen,
                         percent: show.then_some(o.vote_percentage.clamp(0, 100)),
+                        voters: show.then_some(o.voter_count.max(0)),
                     })
                     .collect(),
                 voters: p.total_voter_count,
@@ -2442,6 +2443,9 @@ fn message_detail(content: &MessageContent) -> Option<crate::model::MessageDetai
             &m.game.text.text
         }),
         MessagePaidMedia(m) => info(&format!("{} Stars", m.star_count)),
+        MessagePinMessage(m) => Some(Detail::Pin {
+            target: m.message_id,
+        }),
         MessageVideoChatScheduled(_)
         | MessageVideoChatStarted(_)
         | MessageVideoChatEnded(_)
@@ -2459,7 +2463,6 @@ fn message_detail(content: &MessageContent) -> Option<crate::model::MessageDetai
         | MessageChatDeleteMember(_)
         | MessageChatUpgradeTo(_)
         | MessageChatUpgradeFrom(_)
-        | MessagePinMessage(_)
         | MessageScreenshotTaken
         | MessageChatSetBackground(_)
         | MessageChatSetTheme(_)
@@ -2508,7 +2511,15 @@ pub fn map_message(message: &TdMessage) -> Message {
         date: i64::from(message.date),
         outgoing: message.is_outgoing,
         state,
-        reply: message.reply_to.as_ref().and_then(map_reply),
+        reply: message.reply_to.as_ref().and_then(|source| {
+            let mut reply = map_reply(source)?;
+            if matches!(source, tdlib_rs::enums::MessageReplyTo::Message(m) if m.chat_id != 0 && m.chat_id != message.chat_id) {
+                // Message ids are local to a chat. Preserve the supplied quote only.
+                reply.id = 0;
+                reply.sender = "Another chat".into();
+            }
+            Some(reply)
+        }),
         media,
         media_duration,
         media_dimensions,
@@ -3663,6 +3674,12 @@ mod tests {
         let mapped = super::map_reply(&reply_to(Some(quote), Some(text_content.clone())));
         assert_eq!(mapped.expect("reply").snippet, "quoted words");
 
+        let mut raw = wire_message();
+        raw.chat_id = 11;
+        raw.reply_to = Some(reply_to(None, Some(text_content.clone())));
+        let external = super::map_message(&raw).reply.unwrap();
+        assert_eq!(external.id, 0, "never jump to a colliding local id");
+        assert_eq!(external.snippet, "answered text");
         let mapped = super::map_reply(&reply_to(None, Some(text_content)));
         assert_eq!(mapped.expect("reply").snippet, "answered text");
 
@@ -4028,6 +4045,7 @@ mod tests {
                         entities: vec![],
                     },
                     vote_percentage: 50,
+                    voter_count: 1,
                     ..Default::default()
                 })
                 .collect(),
@@ -4049,6 +4067,7 @@ mod tests {
             };
             assert_eq!(card.options[1].text, "Tomorrow");
             assert_eq!(card.options[1].percent, closed.then_some(50));
+            assert_eq!(card.options[1].voters, closed.then_some(1));
             assert_eq!(card.can_submit(&[0, 1]), !closed);
             assert!(!card.can_submit(&[2]));
             assert!(!card.can_submit(&[0, 0]));
@@ -4088,6 +4107,11 @@ mod tests {
             super::message_detail(&e::MessageContent::MessageScreenshotTaken),
             Some(MessageDetail::Service)
         ));
+        let pin = e::MessageContent::MessagePinMessage(t::MessagePinMessage { message_id: 42 });
+        assert_eq!(
+            super::message_detail(&pin),
+            Some(MessageDetail::Pin { target: 42 })
+        );
     }
 
     #[test]

@@ -53,6 +53,12 @@ pub fn open_path(path: &std::path::Path) -> anyhow::Result<()> {
     if !is_openable_media_path(path) {
         anyhow::bail!("refusing to open this file type");
     }
+    #[cfg(target_os = "linux")]
+    {
+        let absolute = std::path::absolute(path)?;
+        imp::launch(absolute.as_os_str())
+    }
+    #[cfg(not(target_os = "linux"))]
     imp::open(&path.to_string_lossy())
 }
 
@@ -78,19 +84,52 @@ mod imp {
     }
 }
 
-/// External links and media are unsupported outside Windows.
-#[cfg(not(windows))]
+#[cfg(any(target_os = "linux", test))]
+fn desktop_opener(target: &std::ffi::OsStr) -> std::process::Command {
+    use std::process::{Command, Stdio};
+    let mut command = Command::new("xdg-open");
+    command
+        .arg(target)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    command
+}
+
+#[cfg(target_os = "linux")]
+mod imp {
+    pub fn open(url: &str) -> anyhow::Result<()> {
+        launch(std::ffi::OsStr::new(url))
+    }
+
+    pub(super) fn launch(target: &std::ffi::OsStr) -> anyhow::Result<()> {
+        let status = super::desktop_opener(target).status()?;
+        anyhow::ensure!(status.success(), "the desktop could not open the item");
+        Ok(())
+    }
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 mod imp {
     use anyhow::{bail, Result};
 
     pub fn open(_url: &str) -> Result<()> {
-        bail!("opening links is only implemented on Windows")
+        bail!("opening links is unavailable on this platform")
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::is_web_link;
+
+    #[test]
+    fn linux_opener_receives_a_single_absolute_argument() {
+        use std::path::Path;
+        let path = Path::new("/tmp/sample file;name.pdf");
+        let command = super::desktop_opener(path.as_os_str());
+        assert_eq!(command.get_program(), "xdg-open");
+        assert_eq!(command.get_args().collect::<Vec<_>>(), [path.as_os_str()]);
+    }
 
     #[test]
     fn only_media_and_document_paths_open_externally() {

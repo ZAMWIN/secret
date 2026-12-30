@@ -466,6 +466,7 @@ fn team_history() -> Vec<Message> {
                         text: text.into(),
                         chosen: false,
                         percent: None,
+                        voters: None,
                     })
                     .collect(),
                 voters: 0,
@@ -1043,6 +1044,7 @@ impl TgClient for MockTg {
         for (index, option) in poll.options.iter_mut().enumerate() {
             option.chosen = options.contains(&i32::try_from(index)?);
             option.percent = Some(if option.chosen { 100 } else { 0 });
+            option.voters = Some(i32::from(option.chosen));
         }
         self.emit(LiveEvent::Edited(row.clone()));
         Ok(())

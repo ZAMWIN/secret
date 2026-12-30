@@ -4517,10 +4517,13 @@ fn profile_value<'a>(
         .on_action(move |action| Message::ProfileSelect(chat, index, action));
     row![
         container(editor).width(Fill),
-        button(crate::icons::icon("copy", 15))
-            .on_press_with(move || Message::Copy(value.to_owned()))
-            .padding(4)
-            .style(Tokens::flat_button(tokens.window_bg, tokens.muted))
+        button(
+            crate::icons::td_icon("menu_copy__muted", 15)
+                .map_or_else(|| Element::from(text("Copy").size(12)), Element::from)
+        )
+        .on_press_with(move || Message::Copy(value.to_owned()))
+        .padding(4)
+        .style(Tokens::flat_button(tokens.window_bg, tokens.muted))
     ]
     .spacing(4)
     .width(Fill)

@@ -116,7 +116,11 @@ leaves the original message text available.
 
 `MessageDetail` carries structured rendering data without changing the compact
 `Message::text` used by previews and search. The UI renders link cards, poll
-and quiz options, checklist rows, and centered service events from that detail.
+and quiz options, checklist rows, and service events from that detail.
+Use `pollOption.voter_count` and `vote_percentage` only for closed or voted
+polls. `messagePinMessage.message_id` can be zero or refer to a deleted row.
+Look up excerpts and reply rasters by chat and message. A cross-chat quote
+keeps its payload with a zero local jump target.
 Poll selections are local UI state until `Vote`; server-confirmed content is
 then applied through the normal edited-message path.
 

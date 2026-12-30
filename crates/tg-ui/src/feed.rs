@@ -40,6 +40,8 @@ fn sender_label(name: &str) -> String {
 }
 
 struct FeedOptions<'a> {
+    account_name: Option<&'a str>,
+    pinned: Option<&'a Message>,
     media_loads: &'a HashMap<i64, MediaLoad>,
     poll_selection: Option<(i64, i64, Vec<i32>)>,
     chat_width: u32,
@@ -52,6 +54,7 @@ struct FeedOptions<'a> {
 }
 
 struct BubbleOptions<'a> {
+    quote: Option<QuotePreview<'a>>,
     media_load: Option<MediaLoad>,
     selected: Option<&'a [i32]>,
     show_sender: bool,
@@ -168,7 +171,7 @@ fn estimate_row_heights(messages: &[Message], chat_width: u32, scale: u16) -> Ve
                 height += ROW_REPLY_QUOTE;
             }
             let text_width =
-                bubble_text_width(bubble_width_for(&message.text, chat_width, scale)).max(40);
+                bubble_text_width(content_width(message, chat_width, scale, 64)).max(40);
             if let Some(kind) = message.media {
                 height += if kind.has_inline_preview()
                     || (kind == MediaKind::Gif && message.media_image.is_some())
@@ -289,6 +292,79 @@ const fn bubble_text_width(width: u32) -> u32 {
     width.saturating_sub(22)
 }
 
+/// Match the outer width to the visible content, including the fixed-size footer.
+fn content_width(message: &Message, chat_width: u32, scale: u16, footer: u32) -> u32 {
+    let cap = chat_width.saturating_sub(82);
+    let width = match message.media {
+        Some(kind @ (MediaKind::Photo | MediaKind::Sticker)) => {
+            let (width, _) = preview_size(message, kind, cap.saturating_sub(22));
+            let min = if kind == MediaKind::Photo && message.media_image.is_none() {
+                120
+            } else {
+                0
+            };
+            width.max(min) + 22
+        }
+        Some(_) => 340,
+        None if message.detail.is_some() => 340,
+        None => {
+            let geometry = cached_bubble_geometry(message, footer, chat_width, scale);
+            if geometry.width <= 160 && !message.text.contains('\n') {
+                let text = measure_text(&message.text, scale);
+                if single_emoji(&message.text) {
+                    86
+                } else if message.reactions.is_empty() && message.rich_text.is_none() {
+                    text.saturating_add(footer + layout_core::FOOTER_GAP + 28)
+                } else {
+                    text.saturating_add(30).max(82)
+                }
+            } else {
+                geometry.width
+            }
+        }
+    };
+    width
+        .max(footer + if standalone_sticker(message) { 40 } else { 26 })
+        .min(cap)
+}
+
+struct QuotePreview<'a> {
+    sender: String,
+    snippet: String,
+    image: Option<&'a Arc<RasterImage>>,
+}
+
+fn quote_preview<'a>(
+    reply: &tg_app::model::Reply,
+    original: Option<&'a Message>,
+    account: Option<&str>,
+) -> QuotePreview<'a> {
+    let author = original.map_or(reply.sender.as_str(), |m| m.sender_name.as_str());
+    let author = if original.is_some_and(|m| m.outgoing) && author == "Me" {
+        account.filter(|s| !s.is_empty()).unwrap_or(author)
+    } else if author.is_empty() {
+        &reply.sender
+    } else {
+        author
+    };
+    let snippet = if reply.sender == "Message" && reply.snippet == "Original message" {
+        original.map_or(reply.snippet.as_str(), |m| {
+            if m.text.is_empty() || is_media_placeholder(m.media, &m.text) {
+                m.media.map_or("Message", MediaKind::label)
+            } else {
+                &m.text
+            }
+        })
+    } else {
+        &reply.snippet
+    };
+    QuotePreview {
+        sender: sender_label(author),
+        snippet: crate::sidebar::ellipsis(&snippet.replace(['\n', '\r'], " "), 48),
+        image: original.and_then(|m| m.media_image.as_ref()),
+    }
+}
+
 fn is_media_placeholder(kind: Option<MediaKind>, text: &str) -> bool {
     kind.is_some() && matches!(text, "[Media]" | "[Sticker]")
 }
@@ -398,8 +474,9 @@ fn single_emoji(text: &str) -> bool {
 }
 
 /// Estimated rendered width of the footer elements for one message.
-fn footer_width(message: &Message, clock: &str, scale: u16, show_views: bool) -> u32 {
-    let font_px = (11u32.saturating_mul(u32::from(scale)) / 100).max(1) as u16;
+fn footer_width(message: &Message, clock: &str, _scale: u16, show_views: bool) -> u32 {
+    // Footer text uses fixed 10–12 px fonts at every body scale.
+    let font_px = 13;
     let mut parts: Vec<String> = Vec::new();
     if message.edited {
         parts.push("edited".into());
@@ -416,7 +493,7 @@ fn footer_width(message: &Message, clock: &str, scale: u16, show_views: bool) ->
         .map(|part| layout_core::text_width(part, font_px))
         .sum();
     let gaps = 4u32.saturating_mul(parts.len().saturating_sub(1) as u32);
-    text_width.saturating_add(gaps)
+    text_width.saturating_add(gaps + 8)
 }
 
 /// The compact footer elements, shared by the inline and own-line layouts.
@@ -440,13 +517,18 @@ fn footer_items(
         footer = footer.push(text("edited").size(10).color(date_color));
     }
     if show_views && message.views > 0 {
-        footer = footer.push(
-            text(format!("👁 {}", compact_count(message.views)))
+        footer = footer.push(crate::icons::icon("eye", 13)).push(
+            text(compact_count(message.views))
                 .size(11)
                 .color(date_color),
         );
     }
-    footer = footer.push(text(clock.to_owned()).size(11).color(date_color));
+    footer = footer.push(
+        text(clock.to_owned())
+            .size(11)
+            .wrapping(Wrapping::None)
+            .color(date_color),
+    );
     if message.outgoing {
         footer = footer.push(text(send_mark(message.state)).size(12).color(
             if message.state == SendState::Failed {
@@ -512,12 +594,19 @@ pub fn view(
             scale,
             state.settings.show_views,
             state.settings.show_sender_avatars,
+            state.me.as_ref().map(|me| me.name.as_str()),
+            state
+                .pinned_message
+                .as_ref()
+                .map(|m| (m.chat_id, m.id, m.text.as_str())),
             poll_selection.clone(),
         ),
         move |_| {
             build_rows(
                 messages,
                 FeedOptions {
+                    account_name: state.me.as_ref().map(|me| me.name.as_str()),
+                    pinned: state.pinned_message.as_ref(),
                     media_loads: &state.media_loads,
                     poll_selection: poll_selection.clone(),
                     chat_width,
@@ -578,6 +667,8 @@ fn grouped_pair(first: &Message, second: &Message) -> bool {
 
 fn build_rows(messages: &[Message], options: FeedOptions<'_>) -> Element<'static, UiMessage> {
     let FeedOptions {
+        account_name,
+        pinned,
         media_loads,
         poll_selection,
         chat_width,
@@ -595,9 +686,31 @@ fn build_rows(messages: &[Message], options: FeedOptions<'_>) -> Element<'static
         .collect();
     let day = |index: usize| times[index].map(|time| time.date_naive());
     let mut feed = Column::new().width(Fill);
+    let by_id: HashMap<_, _> = messages.iter().map(|m| ((m.chat_id, m.id), m)).collect();
     for (index, message) in messages.iter().enumerate() {
+        let original = |id| {
+            by_id
+                .get(&(message.chat_id, id))
+                .copied()
+                .or_else(|| pinned.filter(|p| p.chat_id == message.chat_id && p.id == id))
+        };
         if day(index).is_some() && (index == 0 || day(index) != day(index - 1)) {
             feed = feed.push(day_pill(messages[index].date, &tokens));
+        }
+        if let Some(MessageDetail::Pin { target }) = message.detail.as_deref() {
+            let time = times[index]
+                .map(|t| t.format("%H:%M").to_string())
+                .unwrap_or_default();
+            let inset = chat_kind == Some(ChatKind::Group) && show_sender_avatars;
+            feed = feed.push(cards::pin(
+                message,
+                *target,
+                original(*target),
+                &time,
+                inset,
+                &tokens,
+            ));
+            continue;
         }
         if message.is_service() {
             feed = feed.push(cards::service(message, &tokens, scale));
@@ -608,7 +721,7 @@ fn build_rows(messages: &[Message], options: FeedOptions<'_>) -> Element<'static
         };
         let grouped = index > 0 && same_group(index - 1, index);
         let group_last = index + 1 == messages.len() || !same_group(index, index + 1);
-        let clock = times[index]
+        let mut clock = times[index]
             .map(|time| {
                 if chat_kind == Some(ChatKind::Channel) {
                     // Channel posts carry the full date in their footer.
@@ -618,9 +731,14 @@ fn build_rows(messages: &[Message], options: FeedOptions<'_>) -> Element<'static
                 }
             })
             .unwrap_or_default();
+        if chat_kind == Some(ChatKind::Channel)
+            && footer_width(message, &clock, scale, show_views) + 26 > chat_width.saturating_sub(82)
+        {
+            clock = times[index]
+                .map(|t| t.format("%H:%M").to_string())
+                .unwrap_or_default();
+        }
         let footer_w = footer_width(message, &clock, scale, show_views);
-        let geometry = cached_bubble_geometry(message, footer_w, chat_width, scale);
-        let text_width = geometry.width;
         let show_sender = chat_kind == Some(ChatKind::Group);
         let sender_width = if show_sender && !grouped && !message.outgoing {
             let name = sender_label(&message.sender_name);
@@ -628,30 +746,18 @@ fn build_rows(messages: &[Message], options: FeedOptions<'_>) -> Element<'static
         } else {
             0
         };
-        let reply_width = message
+        let quote = message
             .reply
             .as_ref()
-            .map(|reply| {
-                let sender = sender_label(&reply.sender);
-                let snippet = crate::sidebar::ellipsis(&reply.snippet, 48);
-                bubble_width_for(&format!("↩ {sender}: {snippet}"), chat_width, scale)
-            })
-            .unwrap_or_default();
-        let media_width = message
-            .media
-            .map(|kind| preview_size(message, kind, chat_width.saturating_sub(60).max(120)).0 + 24)
-            .unwrap_or_default();
-        let bubble_width = text_width
-            .max(
-                if message.detail.is_some() && message.media != Some(MediaKind::Sticker) {
-                    chat_width.saturating_sub(90).min(340)
-                } else {
-                    0
-                },
-            )
-            .max(media_width)
+            .map(|r| quote_preview(r, original(r.id), account_name));
+        let reply_width = quote.as_ref().map_or(0, |q| {
+            let longest = measure_text(&q.sender, 90).max(measure_text(&q.snippet, 90));
+            longest + if q.image.is_some() { 76 } else { 42 }
+        });
+        let bubble_width = content_width(message, chat_width, scale, footer_w)
             .max(sender_width)
-            .max(reply_width);
+            .max(reply_width)
+            .min(chat_width.saturating_sub(82));
         // The footer sits on the last text line when the final bubble
         // (possibly widened by sender, reply or media) has room for it.
         // Rich text keeps its own-line footer: splitting entity spans
@@ -659,19 +765,20 @@ fn build_rows(messages: &[Message], options: FeedOptions<'_>) -> Element<'static
         let has_text =
             !message.text.is_empty() && !is_media_placeholder(message.media, &message.text);
         let footer_inline = has_text
+            && message.media.is_none()
+            && !single_emoji(&message.text)
             && message.detail.is_none()
             && message.rich_text.is_none()
             && message.reactions.is_empty()
-            && (geometry.footer_inline
-                || geometry
-                    .last_line_width
-                    .saturating_add(layout_core::FOOTER_GAP)
-                    .saturating_add(footer_w)
-                    <= bubble_text_width(bubble_width));
+            && cached_bubble_geometry(message, footer_w, chat_width, scale)
+                .last_line_width
+                .saturating_add(layout_core::FOOTER_GAP + footer_w)
+                <= bubble_text_width(bubble_width);
         let item = bubble(
             message,
             &tokens,
             BubbleOptions {
+                quote,
                 media_load: media_loads.get(&message.id).copied(),
                 selected: poll_selection
                     .as_ref()
@@ -834,8 +941,7 @@ fn inline_text_row(
     }
     let last_line = last.first().cloned().unwrap_or_default();
     let row = row![
-        text(last_line).size(size).color(tokens.text),
-        Space::new().width(Fill),
+        text(last_line).size(size).color(tokens.text).width(Fill),
         footer_items(message, clock, tokens, show_views),
     ]
     .align_y(iced::Bottom)
@@ -905,19 +1011,22 @@ fn media_tile(
     status: Option<MediaLoad>,
     tokens: &ThemeTokens,
 ) -> Element<'static, UiMessage> {
-    let play = match kind {
-        MediaKind::Voice | MediaKind::Audio => "🎙",
-        MediaKind::VideoNote => "📹",
-        _ => "▶",
+    let icon: Element<'static, UiMessage> = match tile_icon(kind) {
+        Some(name) => crate::icons::icon(name, 21).into(),
+        None => text("▶").size(18).color(tokens.text).into(),
     };
     let (state, action) = attachment_control(message, status);
-    let label = crate::sidebar::ellipsis(&media_tile_label(message), 42);
+    let label = media_tile_label(message);
     let content = row![
-        text(play).size(18).color(tokens.text),
+        icon,
         column![
-            text(label).size(12).color(tokens.text),
+            text(label)
+                .size(12)
+                .color(tokens.text)
+                .wrapping(Wrapping::WordOrGlyph),
             text(state).size(10).color(tokens.muted),
         ]
+        .width(Fill)
         .spacing(1),
     ]
     .spacing(8)
@@ -928,6 +1037,14 @@ fn media_tile(
         .on_press_maybe(action)
         .style(ThemeTokens::flat_button(tokens.header_bg, tokens.text))
         .into()
+}
+
+fn tile_icon(kind: MediaKind) -> Option<&'static str> {
+    match kind {
+        MediaKind::File => Some("file-down"),
+        MediaKind::Voice | MediaKind::Audio => Some("mic"),
+        _ => None,
+    }
 }
 
 fn standalone_sticker(message: &Message) -> bool {
@@ -941,6 +1058,7 @@ fn bubble(
     options: BubbleOptions<'_>,
 ) -> Element<'static, UiMessage> {
     let BubbleOptions {
+        quote,
         media_load,
         selected,
         show_sender,
@@ -977,9 +1095,15 @@ fn bubble(
                 .wrapping(Wrapping::None),
         );
     }
-    if let Some(reply) = &message.reply {
-        let sender = sender_label(&reply.sender);
-        let snippet = crate::sidebar::ellipsis(&reply.snippet, 48);
+    if let (
+        Some(reply),
+        Some(QuotePreview {
+            sender,
+            snippet,
+            image: thumbnail,
+        }),
+    ) = (&message.reply, quote)
+    {
         // tdesktop paints the quote with the bubble's service/date colours, not
         // the link colour: muted on the dark incoming bubble, light on the
         // blue outgoing one.
@@ -993,33 +1117,41 @@ fn bubble(
         } else {
             tokens.accent
         };
-        let inner_width = text_width.saturating_sub(15);
+        let inner_width = text_width.saturating_sub(if thumbnail.is_some() { 49 } else { 15 });
+        let mut line = row![container(Space::new())
+            .width(3)
+            .height(iced::Length::Fixed(30.0))
+            .style(ThemeTokens::panel(iced::Color {
+                a: 0.9,
+                ..quote_color
+            }))];
+        if let Some(raster) = thumbnail {
+            line = line.push(
+                image(crate::avatar::handle_plain(raster))
+                    .width(30)
+                    .height(30)
+                    .content_fit(ContentFit::Cover),
+            );
+        }
         let quote = container(
-            row![
-                container(Space::new())
-                    .width(3)
-                    .height(iced::Length::Fixed(30.0))
-                    .style(ThemeTokens::panel(iced::Color {
-                        a: 0.9,
-                        ..quote_color
-                    })),
+            line.push(
                 Column::new()
                     .spacing(0)
                     .push(
-                        text(format!("↩ {sender}"))
+                        text(sender)
                             .size(11)
                             .color(name_color)
                             .width(inner_width)
-                            .wrapping(Wrapping::None)
+                            .wrapping(Wrapping::None),
                     )
                     .push(
                         text(snippet)
                             .size(11)
                             .color(text_color)
                             .width(inner_width)
-                            .wrapping(Wrapping::None)
+                            .wrapping(Wrapping::None),
                     ),
-            ]
+            )
             .spacing(4),
         )
         .padding([2, 4])
@@ -1038,12 +1170,16 @@ fn bubble(
             },
             ..iced::widget::container::Style::default()
         });
-        body = body.push(mouse_area(quote).on_press(UiMessage::Action(
-            tg_app::UserAction::JumpTo {
-                chat: message.chat_id,
-                id: reply.id,
-            },
-        )));
+        body = if reply.id == 0 {
+            body.push(quote)
+        } else {
+            body.push(
+                mouse_area(quote).on_press(UiMessage::Action(tg_app::UserAction::JumpTo {
+                    chat: message.chat_id,
+                    id: reply.id,
+                })),
+            )
+        };
     }
     if let Some(kind) = message.media {
         let (media_width, media_height) = preview_size(message, kind, text_width);
@@ -1060,11 +1196,12 @@ fn bubble(
                     .border_radius(8.0);
                 if kind == MediaKind::Photo {
                     button(preview)
+                        .padding(0)
                         .on_press(UiMessage::OpenPhoto {
                             chat: message.chat_id,
                             id: message.id,
                         })
-                        .style(ThemeTokens::flat_button(tokens.chat_bg, tokens.text))
+                        .style(ThemeTokens::flat_button(background, tokens.text))
                         .into()
                 } else if kind == MediaKind::Gif {
                     // Static first frame inline; the system viewer animates.
@@ -1399,6 +1536,86 @@ fn visible_media_requests(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn short_reactions_and_tall_photos_reserve_the_footer_without_wide_gaps() {
+        let mut row = sample_message();
+        row.text = "ok".into();
+        row.outgoing = true;
+        row.reactions.push(tg_app::model::Reaction {
+            emoji: "❤️".into(),
+            count: 1,
+            chosen: false,
+        });
+        let width = content_width(&row, 700, 100, 60);
+        assert!((82..130).contains(&width));
+        row.media = Some(MediaKind::Photo);
+        row.media_dimensions = Some((200, 1000));
+        row.text = "Caption with many words ".repeat(8);
+        assert!((106..=165).contains(&content_width(&row, 700, 100, 60)));
+        assert!(content_width(&row, 700, 100, 190) >= 212);
+        row.media_dimensions = Some((1000, 200));
+        assert!(content_width(&row, 700, 100, 60) > 400);
+        row.media = None;
+        row.text.clear();
+        assert!(content_width(&row, 320, 85, 198) >= 220);
+        assert_eq!(
+            footer_width(&row, "12:34", 85, true),
+            footer_width(&row, "12:34", 100, true)
+        );
+    }
+
+    #[test]
+    fn reply_uses_loaded_original_and_preserves_partial_quotes() {
+        let mut original = sample_message();
+        original.outgoing = true;
+        original.sender_name = "Me".into();
+        original.media = Some(MediaKind::Photo);
+        original.text = "Full caption".into();
+        let reply = tg_app::model::Reply {
+            id: original.id,
+            sender: "Message".into(),
+            snippet: "Original message".into(),
+        };
+        let quote = quote_preview(&reply, Some(&original), Some("Taylor"));
+        assert_eq!(
+            (quote.sender.as_str(), quote.snippet.as_str()),
+            ("Taylor", "Full caption")
+        );
+        assert!(quote.image.is_none());
+        original.media_image = Some(Arc::new(RasterImage {
+            width: 1,
+            height: 1,
+            rgba: Arc::from([1, 2, 3, 255]),
+        }));
+        let partial = tg_app::model::Reply {
+            snippet: "caption".into(),
+            ..reply
+        };
+        let quote = quote_preview(&partial, Some(&original), Some("Taylor"));
+        assert_eq!(quote.snippet, "caption");
+        assert!(Arc::ptr_eq(
+            quote.image.unwrap(),
+            original.media_image.as_ref().unwrap()
+        ));
+        original.outgoing = false;
+        assert_eq!(
+            quote_preview(&partial, Some(&original), Some("Taylor")).sender,
+            "Me"
+        );
+    }
+
+    #[test]
+    fn document_tile_does_not_offer_playback_for_plugins() {
+        assert_eq!(tile_icon(MediaKind::File), Some("file-down"));
+        let mut row = sample_message();
+        row.media = Some(MediaKind::File);
+        row.media_path = Some("sample.plugin".into());
+        assert!(matches!(
+            attachment_control(&row, None),
+            ("Downloaded", None)
+        ));
+    }
 
     #[test]
     fn attachment_tiles_require_a_click_and_keep_the_opener_allowlist() {
@@ -1821,6 +2038,7 @@ mod tests {
             message.text = "a fairly long plain message that wraps onto a second line here".into();
             message.rich_text = rich_text;
             let options = BubbleOptions {
+                quote: None,
                 media_load: None,
                 selected: None,
                 show_sender: true,

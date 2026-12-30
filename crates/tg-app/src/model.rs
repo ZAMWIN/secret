@@ -357,6 +357,7 @@ pub struct FolderSpec {
 /// Reply reference shown above a bubble.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reply {
+    /// Zero for a quote from another chat with no local jump target.
     pub id: MsgId,
     pub sender: String,
     pub snippet: String,
@@ -434,6 +435,9 @@ pub enum StickerPreview {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MessageDetail {
     Service,
+    Pin {
+        target: MsgId,
+    },
     Sticker {
         emoji: String,
         preview: StickerPreview,
@@ -469,6 +473,7 @@ pub struct PollOption {
     pub text: String,
     pub chosen: bool,
     pub percent: Option<i32>,
+    pub voters: Option<i32>,
 }
 
 /// A regular poll or single-attempt quiz.
@@ -549,7 +554,10 @@ impl Message {
 
     /// Service events occupy a separate row between conversation groups.
     pub fn is_service(&self) -> bool {
-        matches!(self.detail.as_deref(), Some(MessageDetail::Service))
+        matches!(
+            self.detail.as_deref(),
+            Some(MessageDetail::Service | MessageDetail::Pin { .. })
+        )
     }
 
     /// Fallback glyph for stickers, kept out of the message caption.

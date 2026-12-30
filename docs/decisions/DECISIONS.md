@@ -185,6 +185,15 @@ The bridge keeps full mapped success messages in its existing early-ACK
 queue. A separate window of 64 deleted ids for ten seconds handles a
 deletion before registration without displacing early acknowledgements.
 
+## Feed layout (2026-12-30)
+
+Use the current feed and pinned snapshot for reply thumbnails and pin excerpts.
+This avoids extra downloads and keeps the same media policy as the original.
+Reserve space for fixed-size footer widgets independently of body scale. Keep
+the full date on day separators even when a narrow channel post shows only time.
+Documents use the extension allowlist. Linux hands one absolute file argument
+to `xdg-open` on a blocking thread after an explicit click.
+
 ## Profile panel (2026-12-30)
 
 Keep one higher-resolution portrait for the selected peer. A separate worker

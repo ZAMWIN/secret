@@ -368,3 +368,6 @@
 - 2026-12-30 23:29 +04:00 - Owner confirmed installation and first window on XP x64. Manual-pending - demo navigation, rendering, close and uninstall.
 - 2026-12-30 23:29 +04:00 - [Profile panel](decisions/DECISIONS.md#profile-panel-2026-12-30). Auto: MockTg checks a delayed portrait, sidebar isolation, close and peer changes. Iced fixtures cover read-only Unicode selection, links, stale actions and chat-specific controls.
   Manual-pending - compare profile and sidebar photos on scaled displays, copy part of a wrapped bio and check group and channel controls on narrow windows.
+
+- 2026-12-30 23:50 +04:00 - [Feed layout](decisions/DECISIONS.md#feed-layout-2026-12-30). Auto: geometry fixtures cover short reactions, portrait captions and channel footers. Added quote, pin, poll count, document action and desktop argument fixtures. Profile copy uses the embedded icon.
+  Manual-pending - compare live replies, captions, pin excerpts, poll results and document actions. Verify allowed media opens on Linux with a desktop handler installed.
