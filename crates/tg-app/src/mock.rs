@@ -63,6 +63,8 @@ struct MockData {
     optimize_calls: Vec<crate::persist::StorageLimit>,
     #[cfg(test)]
     fail_optimize: bool,
+    #[cfg(test)]
+    file_bytes: Option<i64>,
 }
 
 /// Deterministic Telegram stand-in used by every app-layer test.
@@ -132,6 +134,8 @@ impl MockTg {
                 optimize_calls: Vec::new(),
                 #[cfg(test)]
                 fail_optimize: false,
+                #[cfg(test)]
+                file_bytes: Some(0),
             })),
             live,
         }
@@ -237,6 +241,11 @@ impl MockTg {
     #[cfg(test)]
     pub(crate) fn media_requests(&self) -> Vec<(ChatId, Vec<MsgId>)> {
         self.lock().media_requests.clone()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_file_bytes(&self, bytes: Option<i64>) {
+        self.lock().file_bytes = bytes;
     }
 
     #[cfg(test)]
@@ -1276,6 +1285,15 @@ impl TgClient for MockTg {
 
     async fn clear_cache(&self) -> anyhow::Result<usize> {
         Ok(0)
+    }
+
+    #[cfg(test)]
+    async fn estimated_file_bytes(&self) -> anyhow::Result<Option<i64>> {
+        let bytes = self
+            .lock()
+            .file_bytes
+            .ok_or_else(|| anyhow::anyhow!("fixture estimate failed"))?;
+        Ok(Some(bytes))
     }
 
     async fn optimize_storage(&self, limit: crate::persist::StorageLimit) -> anyhow::Result<i64> {

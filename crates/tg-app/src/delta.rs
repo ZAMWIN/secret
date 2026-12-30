@@ -72,7 +72,7 @@ pub struct Settings {
     pub renderer: crate::persist::RendererPref,
     /// Selected wgpu API, applied with the renderer at startup.
     pub graphics_api: crate::persist::GraphicsApi,
-    /// `TDLib` files-directory cap enforced periodically.
+    /// Size target for eligible files during automatic TDLib cleanup.
     pub storage_limit: crate::persist::StorageLimit,
     /// Interface theme (dark night vs day-blue), applied at startup.
     pub theme: crate::persist::ThemePref,

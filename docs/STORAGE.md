@@ -1,7 +1,7 @@
 # TDLib cache policy
 
-**Settings → Advanced → Clear cache** requests immediate cleanup. The storage limit
-sets a target for scheduled cleanup. The directory can stay above that
+**Settings → Advanced → Clear cache** requests background cleanup. The storage limit
+sets a target for automatic cleanup. The directory can stay above that
 target because TDLib skips some file types and protects recent files.
 
 ## Downloads
@@ -18,9 +18,10 @@ the files and its database; never delete individual files behind its back.
 | Setting | Behaviour |
 | --- | --- |
 | Storage limit | 500 MiB, **1 GiB** (default), 2 GiB or 5 GiB. Older preferences without `storage_limit` load with 1 GiB. |
-| Schedule | The [worker](../crates/tg-app/src/worker.rs) waits 60 seconds after bootstrap, then six hours between runs. Each run reads the latest limit. Logout stops the timer. Failures log the error class and wait for the next run. |
+| Schedule | The [worker](../crates/tg-app/src/worker/storage.rs) schedules the first sweep 60 seconds after bootstrap. Every automatic sweep schedules another in six hours. The 15-second maintenance tick starts due work. Logout drops pending work. |
+| Size check | Every five minutes after the first sweep, compare TDLib's approximate file total to the current target. At or above the target, request an early sweep and pause size checks for one hour. A failed estimate leaves the scheduled sweep in place. |
 | Periodic cleanup | The [TDLib adapter](../crates/tg-app/src/td_real.rs) passes `storage_plan` to `optimizeStorage`: size in bytes, `ttl = 1209600` seconds (14 days), `count = -1` (TDLib default), `immunity_delay = 3600` seconds. |
-| Manual cleanup | `clear_cache` requests `size = 1`, `ttl = 0`, `count = 0` and `immunity_delay = 0`. |
+| Manual cleanup | `clear_cache` requests `size = 1`, `ttl = 0`, `count = 0` and `immunity_delay = 0`. Repeated clicks share one request. It runs after any active storage job and takes priority over a new automatic sweep. |
 | Exemptions | Both calls use empty file-type and chat filters. TDLib normally spares thumbnails, profile photos, stickers and wallpapers. The periodic call also protects new files for one hour. |
 
 **Age limit:** the [tdlib-rs build](https://github.com/FedericoBruzzone/tdlib-rs/blob/73f220ae28dfd612e1e6ca6f9adfb4b69d411477/.github/workflows/build-tdlib.yml#L8-L9)
@@ -31,15 +32,14 @@ compares the last access time in seconds with `now - ttl`. Size and count
 limits can remove eligible files sooner, once the one-hour protection ends.
 
 **At the size target:** TDLib filters out protected files, then removes
-eligible files in order of last access, oldest first. Choosing 2 GiB sets
-that target for the next scheduled run. Crossing it does not trigger a run
-immediately. `getStorageStatisticsFast` reports an approximate total across
-file types. It cannot tell how much is eligible for removal. The client
-keeps cleanup off the download path: several simultaneous downloads could
-otherwise start competing full scans.
+eligible files in order of last access, oldest first. For example, choosing
+2 GiB triggers an early sweep when the next estimate reaches 2 GiB. The
+estimate includes protected categories, so a sweep may free zero bytes.
+The [one-hour pause](decisions/DECISIONS.md#cache-size-checks-2026-12-30)
+limits repeated scans in that case. Downloads never wait for a sweep.
 
-Settings measures the size of `files/` when the panel opens. Whether TDLib
-also counts `db/` toward the target remains unverified. The database uses
+Settings measures the size of `files/` when the panel opens. The automatic
+check uses [TDLib's file estimate](tdlib-cookbook.md#files-and-cache). The database uses
 an empty encryption key; protect local data as described in the [setup guide](../README.md#sign-in).
 The frozen grammers cache has a separate 200 MiB limit.
 

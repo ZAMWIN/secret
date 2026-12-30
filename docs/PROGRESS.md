@@ -352,3 +352,6 @@
 
 - 2026-12-30 20:02 +04:00 - The Windows-to-Linux workspace check stopped building `aws-lc-sys` because the host lacks `x86_64-linux-gnu-gcc`. Temporary archive copies and the inspected ELF were removed.
   Manual-pending - the external tester will check the [native Arch build and launch](ROADMAP.md#arch-linux-and-hyprland-follow-up).
+
+- 2026-12-30 20:19 +04:00 - [Cache size checks](decisions/DECISIONS.md#cache-size-checks-2026-12-30): before the change a pending clear completed ahead of the next queued UI action. Auto: MockTg now handles that action first and coalesces repeated clicks. Synthetic time covers the 2 GiB threshold, a target change during estimation, one-hour pause, failed estimate, scheduled expiry, manual priority and logout. A typed fixture separates file bytes from database and log sizes. The temporary `--mock` Iced check passed caption focus and manual sticker previews on tiny-skia and wgpu Vulkan; the bottom 40 logical pixels stayed unchanged on both.
+  Manual-pending - compare aggregate file size and count around a threshold crossing and a manual clear. Check protected files, downloads and UI response while TDLib is cleaning up.

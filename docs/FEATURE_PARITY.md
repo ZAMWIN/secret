@@ -187,7 +187,7 @@ The Linux runtime check remains Manual-pending.
 | 🟡 Tray and startup | `tray.cpp`, `_other/startup_task_win.cpp` | Local | `tray.rs`, `shell.rs` restore the window; environment option for minimized startup. No startup registration UI. |
 | ❌ Independent chat windows | `window/` | Local | No separate conversation windows or saved window groups. |
 | 🔵 Proxy management and reconnect | `boxes/connection_box.cpp` | `addProxy`, `enableProxy`, `pingProxy` | `shell.rs`, `td_real.rs` expose routes, editor, delays and recovery. |
-| 🟡 Storage management | `settings/sections/settings_local_storage.cpp` | `optimizeStorage` | Settings shows cache size and a cleanup target. `storage_plan` applies a 14-day idle threshold with [exemptions](STORAGE.md). No per-chat controls. |
+| 🟡 Storage management | `settings/sections/settings_local_storage.cpp` | `getStorageStatisticsFast`, `optimizeStorage` | Settings shows cache size and a cleanup target. [Background cleanup](STORAGE.md) checks size and age. No per-chat controls. |
 | 🔵 About and diagnostics | `boxes/about_box.cpp` | `getOption` + local metadata | `shell.rs` displays versions, rendering, routing and storage summaries. |
 | ❌ Built-in updates | `core/update_checker.cpp` | Local | Packaging exists separately. No client update check, installer handoff or rollback flow. |
 

@@ -115,10 +115,9 @@ the seam for Worker/UI is the same `TgClient` trait.
   dialogs. The **200 MiB bound applies only to the frozen grammers cache**
   (`tg-rs/media`, `DISK_LIMIT` 200 MiB / `COMPLETED_LIMIT` 152 MiB). The
   TDLib `files/` directory is governed by the persisted `storage_limit`
-  preference and `storage_plan` (default 1 GiB target, immunity
-  3600 s, periodic `optimizeStorage`); empty file-type filters spare
-  thumbnails/profile photos/stickers/wallpapers, so `files/` can exceed
-  the cap between runs — that is the policy, not a violation. See
+  preference and `storage_plan`. The worker serializes estimates, automatic
+  cleanup and manual clears. Recent and exempt files can keep total usage
+  above the target even after a sweep. See
   [STORAGE.md](STORAGE.md). Decoded images are bounded by size class and
   row caps.
 - Automated tests use fixtures or the in-process mock only. Live account

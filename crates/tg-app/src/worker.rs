@@ -8,6 +8,7 @@
 //! match across modules would hide the priority guarantee this file proves.
 
 mod outgoing;
+mod storage;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
@@ -56,9 +57,7 @@ pub struct Worker<C: TgClient> {
     /// Background text sends; a `FLOOD_WAIT` must not freeze the loop.
     sends: mpsc::UnboundedReceiver<SendOutcome>,
     sends_tx: mpsc::UnboundedSender<SendOutcome>,
-    /// Periodic storage optimizer; cancelled on logout.
-    storage_task: Option<tokio::task::JoinHandle<()>>,
-    storage_limit_tx: tokio::sync::watch::Sender<crate::persist::StorageLimit>,
+    storage: storage::Maintenance,
     retry_media: HashMap<i64, RetryMedia>,
     outgoing: outgoing::Outgoing,
     thumbnails: tokio::task::JoinSet<(String, Option<Arc<RasterImage>>)>,
@@ -87,14 +86,6 @@ struct SearchOutcome {
     selection_epoch: u64,
     hits: Vec<crate::model::SearchHit>,
     errors: Vec<anyhow::Error>,
-}
-
-impl<C: TgClient> Drop for Worker<C> {
-    fn drop(&mut self) {
-        if let Some(task) = self.storage_task.take() {
-            task.abort();
-        }
-    }
 }
 
 /// Result of one background read request.
@@ -126,16 +117,6 @@ pub fn is_ignored_error(error: &anyhow::Error) -> bool {
     tg_core::tg::errors::is_ignored(error) || td_core::is_ignored(error)
 }
 
-/// One storage-optimization pass. Failures surface to the caller once;
-/// the periodic timer logs by class and waits for the next interval
-/// instead of retrying in a loop.
-async fn storage_step<C: TgClient>(
-    client: &C,
-    limit: crate::persist::StorageLimit,
-) -> anyhow::Result<i64> {
-    client.optimize_storage(limit).await
-}
-
 /// Error text safe for the UI: absolute filesystem paths redacted (A08).
 fn sanitized(error: &anyhow::Error) -> String {
     tg_core::tg::errors::sanitize_error_text(&format!("{error}"))
@@ -152,8 +133,6 @@ impl<C: TgClient> Worker<C> {
         let (reads_done_tx, reads_done) = mpsc::unbounded_channel();
         let (uploads_tx, uploads) = mpsc::unbounded_channel();
         let (sends_tx, sends) = mpsc::unbounded_channel();
-        let (storage_limit_tx, _) =
-            tokio::sync::watch::channel(crate::persist::StorageLimit::default());
         Self {
             client: Arc::new(client),
             state: State::new(),
@@ -168,8 +147,7 @@ impl<C: TgClient> Worker<C> {
             uploads_tx,
             sends,
             sends_tx,
-            storage_task: None,
-            storage_limit_tx,
+            storage: storage::Maintenance::default(),
             retry_media: HashMap::new(),
             outgoing: outgoing::Outgoing::default(),
             thumbnails: tokio::task::JoinSet::new(),
@@ -245,7 +223,11 @@ impl<C: TgClient> Worker<C> {
                     self.apply(Delta::ProxyChecked {id, check});
                     if self.recovery_pending && self.proxy_checks.is_empty() { self.recover_proxy().await; }
                 }
+                Some(result) = self.storage.jobs.join_next(), if !self.storage.jobs.is_empty() => {
+                    self.finish_storage(result, tokio::time::Instant::now());
+                }
                 _ = retry.tick() => {
+                    self.storage_tick(tokio::time::Instant::now());
                     self.expire_previews();
                     if self.state.login == LoginStep::LoggedIn
                         && !self.state.proxy_connected
@@ -295,6 +277,7 @@ impl<C: TgClient> Worker<C> {
             self.menu_tasks.abort_all();
         }
         if matches!(delta, Delta::SignedOut) {
+            self.storage = storage::Maintenance::default();
             self.proxy_checks = tokio::task::JoinSet::new();
             self.retry_media.clear();
         }
@@ -387,7 +370,6 @@ impl<C: TgClient> Worker<C> {
             }
             UserAction::SetStorageLimit(limit) => {
                 self.state.settings.storage_limit = limit;
-                self.storage_limit_tx.send_replace(limit);
             }
             UserAction::Edit { chat, id, text } => {
                 // A confirmed edit is must-reach: it targets the chat captured
@@ -824,20 +806,9 @@ impl<C: TgClient> Worker<C> {
                 Err(error) => self.report_error("Profile failed", &error),
             },
             UserAction::CloseProfile => self.apply(Delta::Profile(None)),
-            UserAction::ClearCache => match self.client.clear_cache().await {
-                Ok(count) => {
-                    self.apply(Delta::CacheCleared);
-                    self.apply(Delta::Toast(format!("Cache cleared: {count} files")));
-                }
-                Err(error) => self.report_error("Could not clear cache", &error),
-            },
+            UserAction::ClearCache => self.request_clear(),
             UserAction::Logout => match self.client.sign_out().await {
-                Ok(()) => {
-                    if let Some(task) = self.storage_task.take() {
-                        task.abort();
-                    }
-                    self.apply(Delta::SignedOut);
-                }
+                Ok(()) => self.apply(Delta::SignedOut),
                 Err(error) => self.report_error("Sign out failed", &error),
             },
             UserAction::LoginPhone(phone) => {
@@ -1004,36 +975,7 @@ impl<C: TgClient> Worker<C> {
         self.apply(Delta::Loading(false));
         tg_core::perf::mark_once("bootstrap_done");
         tg_core::perf::record("bootstrap_total", bootstrap_started);
-        // First optimization ~60 s after bootstrap, then every 6 h.
-        self.spawn_storage_timer();
-    }
-
-    /// Arm the periodic storage optimizer (idempotent; cancelled on logout).
-    fn spawn_storage_timer(&mut self) {
-        if self.storage_task.is_some() {
-            return;
-        }
-        let client = Arc::clone(&self.client);
-        let limit_rx = self.storage_limit_tx.subscribe();
-        self.storage_task = Some(tokio::spawn(async move {
-            let mut delay = std::time::Duration::from_secs(60);
-            loop {
-                tokio::time::sleep(delay).await;
-                delay = std::time::Duration::from_secs(6 * 3600);
-                let limit = *limit_rx.borrow();
-                match storage_step(&*client, limit).await {
-                    Ok(freed) => {
-                        tracing::info!(freed_bytes = freed, "storage optimization finished");
-                    }
-                    Err(error) => {
-                        tracing::warn!(
-                            class = crate::td_live::error_class(&error),
-                            "storage optimization failed"
-                        );
-                    }
-                }
-            }
-        }));
+        self.arm_storage();
     }
 
     async fn select_chat(&mut self, id: i64) {
@@ -2542,7 +2484,10 @@ mod tests {
         let limit = crate::persist::StorageLimit::Gib5;
         worker.handle(UserAction::SetStorageLimit(limit)).await;
         worker.bootstrap().await;
-        assert_eq!(*worker.storage_limit_tx.subscribe().borrow(), limit);
+        worker.storage_tick(worker.storage.periodic.expect("armed"));
+        let outcome = worker.storage.jobs.join_next().await.expect("startup");
+        worker.finish_storage(outcome, tokio::time::Instant::now());
+        assert_eq!(mock.optimize_calls(), [limit]);
     }
 
     fn unread_of(worker: &Worker<MockTg>, chat: i64) -> Option<u32> {
@@ -3340,7 +3285,8 @@ mod tests {
         });
 
         worker.handle(UserAction::ClearCache).await;
-
+        let outcome = worker.storage.jobs.join_next().await.expect("clear");
+        worker.finish_storage(outcome, tokio::time::Instant::now());
         assert!(worker.state.messages[&10][0].media_path.is_none());
         assert!(worker.state.messages[&10][0].media_image.is_none());
         let mut saw_cleared = false;
@@ -5317,7 +5263,7 @@ mod tests {
             mock.optimize_calls().is_empty(),
             "first run is ~60s after bootstrap"
         );
-        assert!(worker.storage_task.is_some(), "timer armed for later");
+        assert!(worker.storage.periodic.is_some(), "timer armed for later");
         assert_eq!(
             worker.state.me.as_ref().map(|me| me.username.as_str()),
             Some("mockme"),
@@ -5329,8 +5275,17 @@ mod tests {
     async fn storage_step_failure_is_reported_once() {
         let mock = MockTg::new();
         mock.fail_optimize();
-        let result = super::storage_step(&mock, crate::persist::StorageLimit::Gib1).await;
-        assert!(result.is_err());
+        let (_tx, rx) = mpsc::unbounded_channel();
+        let (out, _) = mpsc::unbounded_channel();
+        let mut worker = Worker::new(mock.clone(), mock.subscribe(), rx, out);
+        worker.arm_storage();
+        let now = worker.storage.periodic.expect("armed");
+        worker.storage_tick(now);
+        let result = worker.storage.jobs.join_next().await.expect("failed scan");
+        assert!(matches!(result, Ok(storage::Outcome::Optimized(Err(_)))));
+        worker.finish_storage(result, now);
+        worker.storage_tick(now);
+        assert!(worker.storage.jobs.is_empty());
         assert_eq!(
             mock.optimize_calls().len(),
             1,
@@ -5346,10 +5301,13 @@ mod tests {
         let (delta_tx, _deltas) = mpsc::unbounded_channel();
         let mut worker = Worker::new(mock, live, action_rx, delta_tx);
 
-        worker.spawn_storage_timer();
-        assert!(worker.storage_task.is_some());
+        worker.arm_storage();
+        assert!(worker.storage.periodic.is_some());
         worker.handle(UserAction::Logout).await;
-        assert!(worker.storage_task.is_none(), "timer cancelled on logout");
+        assert!(
+            worker.storage.periodic.is_none(),
+            "timer cancelled on logout"
+        );
     }
 
     #[tokio::test]

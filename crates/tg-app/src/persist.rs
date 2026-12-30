@@ -84,9 +84,8 @@ pub enum GraphicsApi {
     Gl,
 }
 
-/// Cap for `TDLib`'s managed files directory, enforced periodically by
-/// `optimizeStorage` (docs/STORAGE.md). The 200 MiB figure in older
-/// docs only ever bounded the frozen grammers cache.
+/// Cleanup target for eligible TDLib files. Recent and exempt files can
+/// keep total usage above this setting (docs/STORAGE.md).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum StorageLimit {
     #[serde(rename = "500mib")]

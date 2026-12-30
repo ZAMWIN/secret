@@ -31,8 +31,7 @@ pub enum UserAction {
     /// The shell's persisted auto-download preference, mirrored into the
     /// worker so preview downloads can be paused without a restart.
     SetAutoDownloadMedia(bool),
-    /// The shell's persisted storage cap, mirrored into the worker's
-    /// periodic optimizer.
+    /// Apply the saved size target to future cache checks and cleanup.
     SetStorageLimit(crate::persist::StorageLimit),
     /// Mute or unmute notifications for one chat.
     SetMuted {

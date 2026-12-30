@@ -485,7 +485,11 @@ pub trait TgClient: Send + Sync + 'static {
     fn profile(&self, chat_id: ChatId) -> impl Future<Output = anyhow::Result<Profile>> + Send;
     /// Delete cached attachments and avatars, returning the number of files.
     fn clear_cache(&self) -> impl Future<Output = anyhow::Result<usize>> + Send;
-    /// Trim the managed files cache to `limit`, returning freed bytes.
+    /// Approximate file bytes, when supported by the backend. Excludes the database.
+    fn estimated_file_bytes(&self) -> impl Future<Output = anyhow::Result<Option<i64>>> + Send {
+        std::future::ready(Ok(None))
+    }
+    /// Request cleanup of eligible files using `limit`, returning freed bytes.
     fn optimize_storage(
         &self,
         limit: crate::persist::StorageLimit,

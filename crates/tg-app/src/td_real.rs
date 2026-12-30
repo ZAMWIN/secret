@@ -1723,6 +1723,14 @@ impl TgClient for TdTg {
         Ok(())
     }
 
+    async fn estimated_file_bytes(&self) -> Result<Option<i64>> {
+        let tdlib_rs::enums::StorageStatisticsFast::StorageStatisticsFast(stats) = td_core::call(
+            tdlib_rs::functions::get_storage_statistics_fast(self.client.id()),
+        )
+        .await?;
+        Ok(estimated_file_bytes(&stats))
+    }
+
     async fn optimize_storage(&self, limit: crate::persist::StorageLimit) -> Result<i64> {
         let plan = storage_plan(limit);
         let stats = td_core::call_mutating(tdlib_rs::functions::optimize_storage(
@@ -2612,6 +2620,10 @@ fn muted_settings(
     settings.use_default_mute_for = false;
     settings.mute_for = mute_for_seconds(muted);
     settings
+}
+
+fn estimated_file_bytes(stats: &tdlib_rs::types::StorageStatisticsFast) -> Option<i64> {
+    (stats.files_size >= 0).then_some(stats.files_size)
 }
 
 /// Arguments for one periodic `optimizeStorage` run: the selected size
@@ -3870,6 +3882,20 @@ mod tests {
             preview_of(&document),
             Preview::Media { caption, .. } if caption == "report.pdf"
         ));
+    }
+
+    #[test]
+    fn storage_estimate_excludes_the_database_and_logs() {
+        let mut stats = tdlib_rs::types::StorageStatisticsFast {
+            files_size: 42,
+            file_count: 3,
+            database_size: 4_000_000_000,
+            language_pack_database_size: 20,
+            log_size: 60,
+        };
+        assert_eq!(super::estimated_file_bytes(&stats), Some(42));
+        stats.files_size = -1;
+        assert_eq!(super::estimated_file_bytes(&stats), None);
     }
 
     #[test]

@@ -185,6 +185,14 @@ The bridge keeps full mapped success messages in its existing early-ACK
 queue. A separate window of 64 deleted ids for ten seconds handles a
 deletion before registration without displacing early acknowledgements.
 
+## Cache size checks (2026-12-30)
+
+Use TDLib's approximate total between [scheduled sweeps](../STORAGE.md).
+Limit threshold-triggered sweeps to one per hour because protected files
+can keep the total high. The worker runs one storage job at a time:
+overlapping `optimizeStorage` calls can cancel each other. Queue a single
+manual clear behind an active job so other actions can still run.
+
 ## Feed downloads (2026-12-30)
 
 Reserve automatic requests for still previews. A whole attachment used to
