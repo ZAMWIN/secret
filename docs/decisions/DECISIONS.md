@@ -197,7 +197,9 @@ changes. Encode off the UI thread using the existing image crate. Create a
 unique upload file only on Send. Release it on a terminal result and keep
 the encoded bytes in the worker for a failed send's retry. Cleanup is best
 effort; a crash can leave a temporary file. Retry data does not survive a
-worker restart.
+worker restart. The optional caption belongs to the pending photo until
+confirmation. Keep it on the outgoing row for retry. Sending or cancelling
+a photo leaves the chat draft untouched.
 
 ## OWNER DECISION settled 2026-12-16
 

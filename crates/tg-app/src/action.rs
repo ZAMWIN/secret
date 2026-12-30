@@ -14,6 +14,7 @@ pub enum UserAction {
     SendPhoto {
         chat: ChatId,
         photo: crate::paste::Photo,
+        caption: String,
     },
     SelectFolder(i64),
     SetQuery {

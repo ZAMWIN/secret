@@ -367,6 +367,7 @@ pub fn new() -> App {
 
 struct PastedPhoto {
     chat: i64,
+    caption: String,
     photo: tg_app::paste::Photo,
     handle: image::Handle,
 }
@@ -952,15 +953,23 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
                     let handle = image::Handle::from_rgba(p.width, p.height, p.rgba.to_vec());
                     app.pasted_photo = Some(PastedPhoto {
                         chat,
+                        caption: String::new(),
                         photo,
                         handle,
                     });
+                    return operation::focus(iced::widget::Id::new("photo-caption"));
                 }
                 Ok(None) => {}
                 Err(reason) => {
                     app.notice = reason.into();
                     app.notice_since = Some(Instant::now());
                 }
+            }
+            Task::none()
+        }
+        Message::PhotoCaption(caption) => {
+            if let Some(pending) = &mut app.pasted_photo {
+                pending.caption = caption;
             }
             Task::none()
         }
@@ -981,6 +990,7 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
                 UserAction::SendPhoto {
                     chat,
                     photo: pending.photo.clone(),
+                    caption: pending.caption.trim().to_owned(),
                 },
             ) {
                 app.notice = "Not connected — photo kept".into();
@@ -2481,7 +2491,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let modal = if let Some(pending) = &app.pasted_photo {
         let preview = image(pending.handle.clone())
             .width(app.window_width.saturating_sub(72).min(460))
-            .height(app.window_height.saturating_sub(165).min(360))
+            .height(app.window_height.saturating_sub(215).min(360))
             .content_fit(ContentFit::Contain);
         let controls = row![
             Space::new().width(Fill),
@@ -2495,6 +2505,11 @@ pub fn view(app: &App) -> Element<'_, Message> {
             column![
                 text("Send photo").size(17).color(tokens.text),
                 preview,
+                text_input("Caption", &pending.caption)
+                    .id(iced::widget::Id::new("photo-caption"))
+                    .on_input(Message::PhotoCaption)
+                    .on_submit(Message::ConfirmPaste)
+                    .padding(8),
                 controls
             ]
             .spacing(12),
@@ -5390,6 +5405,7 @@ mod tests {
         };
         let _ = update(&mut app, result.clone());
         assert!(app.pasted_photo.is_some());
+        let _ = update(&mut app, Message::PhotoCaption("discard".into()));
         assert!(rx.try_recv().is_err());
         let _ = update(&mut app, Message::CancelPaste);
         assert_eq!(app.state.draft, "keep");
@@ -5405,11 +5421,23 @@ mod tests {
                 photo: Ok(Some(photo)),
             },
         );
+        assert!(app.pasted_photo.as_ref().expect("photo").caption.is_empty());
+        let _ = update(&mut app, Message::PhotoCaption(" Подпись 📷 ".into()));
+        let _ = view(&app);
+        app.actions = None;
+        let _ = update(&mut app, Message::ConfirmPaste);
+        assert_eq!(
+            app.pasted_photo.as_ref().expect("offline").caption,
+            " Подпись 📷 "
+        );
+        let (actions, mut rx) = mpsc::unbounded_channel();
+        app.actions = Some(Arc::new(actions));
         let _ = update(&mut app, Message::ConfirmPaste);
         let _ = update(&mut app, Message::ConfirmPaste);
+        assert_eq!(app.state.draft, "keep");
         assert!(matches!(
             rx.try_recv(),
-            Ok(UserAction::SendPhoto { chat: 10, .. })
+            Ok(UserAction::SendPhoto { chat: 10, caption, .. }) if caption == "Подпись 📷"
         ));
         assert!(rx.try_recv().is_err());
         let _ = update(&mut app, Message::ComposerPaste("keep".into()));

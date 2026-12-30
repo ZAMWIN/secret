@@ -1537,9 +1537,10 @@ impl TgClient for TdTg {
         chat: ChatId,
         path: PathBuf,
         (width, height): (i32, i32),
+        caption: String,
         token: i64,
     ) -> Result<Message> {
-        self.send_attachment(chat, token, photo_content(path, width, height))
+        self.send_attachment(chat, token, photo_content(path, width, height, caption))
             .await
     }
 
@@ -1762,7 +1763,12 @@ impl TgClient for TdTg {
     }
 }
 
-fn photo_content(path: PathBuf, width: i32, height: i32) -> tdlib_rs::enums::InputMessageContent {
+fn photo_content(
+    path: PathBuf,
+    width: i32,
+    height: i32,
+    caption: String,
+) -> tdlib_rs::enums::InputMessageContent {
     tdlib_rs::enums::InputMessageContent::InputMessagePhoto(tdlib_rs::types::InputMessagePhoto {
         photo: tdlib_rs::enums::InputFile::Local(tdlib_rs::types::InputFileLocal {
             path: path.to_string_lossy().into_owned(),
@@ -1771,7 +1777,7 @@ fn photo_content(path: PathBuf, width: i32, height: i32) -> tdlib_rs::enums::Inp
         added_sticker_file_ids: Vec::new(),
         width,
         height,
-        caption: None,
+        caption: (!caption.trim().is_empty()).then(|| outgoing_text(caption)),
         show_caption_above_media: false,
         self_destruct_type: None,
         has_spoiler: false,
@@ -3301,8 +3307,24 @@ mod tests {
     }
 
     #[test]
+    fn pasted_photo_carries_one_formatted_caption_below_the_image() {
+        let content = super::photo_content("fixture.png".into(), 2, 3, "📷 **тест**".into());
+        let tdlib_rs::enums::InputMessageContent::InputMessagePhoto(photo) = content else {
+            panic!("expected photo")
+        };
+        let caption = photo.caption.expect("photo caption");
+        assert_eq!(caption.text, "📷 тест");
+        assert_eq!(caption.entities.len(), 1);
+        assert_eq!(
+            (caption.entities[0].offset, caption.entities[0].length),
+            (3, 4)
+        );
+        assert!(!photo.show_caption_above_media);
+    }
+
+    #[test]
     fn clipboard_uses_a_photo_without_a_filename_caption() {
-        let content = super::photo_content("fixture.png".into(), 2, 3);
+        let content = super::photo_content("fixture.png".into(), 2, 3, String::new());
         let tdlib_rs::enums::InputMessageContent::InputMessagePhoto(photo) = content else {
             panic!("expected photo")
         };

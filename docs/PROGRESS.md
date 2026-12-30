@@ -340,3 +340,6 @@
 
 - 2026-12-30 18:54 +04:00 - [Windows tray](adr/0012-notifications-tray-start-minimized.md): target the hidden window on shutdown, release the icon on final close, and attach the click channel independently of initial visibility. Auto: simulated callback and close with a failed save followed by a successful retry.
   Manual-pending - start with the icon disabled, enable it, restore by click, toggle repeatedly and exit. Check that the icon disappears and tray threads stop.
+
+- 2026-12-30 19:06 +04:00 - [Clipboard captions](decisions/DECISIONS.md#clipboard-photos-2026-12-29): added fixtures for an empty field, formatted Unicode, cancellation, offline confirmation, double submit, both server echo orders and retry. The original chat draft stays separate.
+  Manual-pending - paste a screenshot, type a caption immediately, send by Enter and by button, and check delivery as a single photo. Verify cancellation and keyboard focus on Windows and Arch/Hyprland.

@@ -893,10 +893,10 @@ impl TgClient for MockTg {
         chat: ChatId,
         _path: std::path::PathBuf,
         _size: (i32, i32),
+        caption: String,
         _token: i64,
     ) -> anyhow::Result<Message> {
-        self.mock_upload(chat, MediaKind::Photo, String::new())
-            .await
+        self.mock_upload(chat, MediaKind::Photo, caption).await
     }
 
     async fn send_file(

@@ -190,7 +190,9 @@ See [outgoing message identity](decisions/DECISIONS.md#outgoing-message-identity
 
 For a confirmed clipboard photo, use `send_message` with the **1.8.61**
 `InputMessagePhoto` fields: `InputFile::Local` in `photo`, width and height
-on the same object, no caption. The newer nested `inputPhoto` shape in the
+on the same object. Send a nonblank caption through `outgoing_text` in the
+same photo message, with UTF-16 entity offsets. Leave `caption` absent for
+an empty field. The newer nested `inputPhoto` shape in the
 reference checkout is incompatible with this pin. Limit the PNG to 10 MB,
 the sum of dimensions to 10,000 px and the aspect ratio to 20:1. Keep the
 source available through a pending result until success, failure or removal.

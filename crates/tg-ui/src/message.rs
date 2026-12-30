@@ -75,6 +75,8 @@ pub enum Message {
         epoch: u64,
         photo: Result<Option<tg_app::paste::Photo>, &'static str>,
     },
+    /// Text for the pending image, independent of the chat draft.
+    PhotoCaption(String),
     ConfirmPaste,
     CancelPaste,
     /// Search field changed; debounced before `CommitSearch`.

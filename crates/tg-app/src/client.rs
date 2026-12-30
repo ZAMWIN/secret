@@ -383,6 +383,7 @@ pub trait TgClient: Send + Sync + 'static {
         _chat: ChatId,
         _path: PathBuf,
         _size: (i32, i32),
+        _caption: String,
         _token: i64,
     ) -> impl Future<Output = anyhow::Result<Message>> + Send {
         async { anyhow::bail!("photo uploads unavailable on this backend") }

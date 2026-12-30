@@ -416,8 +416,12 @@ impl<C: TgClient> Worker<C> {
                 }
             }
             UserAction::Attach { chat, path } => self.attach(chat, path),
-            UserAction::SendPhoto { chat, photo } => {
-                let mut placeholder = Self::attachment_row(chat, MediaKind::Photo, String::new());
+            UserAction::SendPhoto {
+                chat,
+                photo,
+                caption,
+            } => {
+                let mut placeholder = Self::attachment_row(chat, MediaKind::Photo, caption);
                 placeholder.media_dimensions = Some((photo.preview.width, photo.preview.height));
                 placeholder.media_image = Some(Arc::clone(&photo.preview));
                 self.upload_photo(placeholder, photo);
@@ -1581,6 +1585,7 @@ impl<C: TgClient> Worker<C> {
 
     fn upload_photo(&mut self, placeholder: Message, photo: crate::paste::Photo) {
         let chat = placeholder.chat_id;
+        let caption = placeholder.text.clone();
         let random_id = placeholder.random_id;
         self.retry_media
             .insert(random_id, RetryMedia::Photo(photo.clone(), None));
@@ -1593,7 +1598,7 @@ impl<C: TgClient> Worker<C> {
             let result = async {
                 let file = tokio::task::spawn_blocking(move || photo.write()).await??;
                 let sent = client
-                    .send_photo(chat, file.path.clone(), size, random_id)
+                    .send_photo(chat, file.path.clone(), size, caption, random_id)
                     .await?;
                 temporary = Some(file);
                 Ok(sent)
@@ -3315,8 +3320,13 @@ mod tests {
             worker.apply(Delta::Selected(Some(13)));
             let photo = crate::paste::Photo::from_rgba(2, 2, vec![123; 16]).expect("photo");
             worker
-                .handle(UserAction::SendPhoto { chat: 13, photo })
+                .handle(UserAction::SendPhoto {
+                    chat: 13,
+                    photo,
+                    caption: "Подпись 📷".into(),
+                })
                 .await;
+            assert_eq!(worker.state.open_messages()[0].text, "Подпись 📷");
             let outcome = worker.uploads.recv().await.expect("upload");
             let echo = worker.live.try_recv().expect("echo");
             if echo_first {
@@ -3327,6 +3337,7 @@ mod tests {
                 worker.live_event(echo).await;
             }
             assert_eq!(worker.state.open_messages().len(), 1);
+            assert_eq!(worker.state.open_messages()[0].text, "Подпись 📷");
             assert!(
                 worker.state.open_messages()[0].media_image.is_some(),
                 "echo_first={echo_first}"
@@ -3342,7 +3353,8 @@ mod tests {
         let mut worker = Worker::new(mock.clone(), mock.subscribe(), rx, out);
         worker.apply(Delta::Selected(Some(13)));
         let photo = crate::paste::Photo::from_rgba(2, 2, vec![123; 16]).expect("photo");
-        let pending = Worker::<MockTg>::attachment_row(13, MediaKind::Photo, String::new());
+        let pending =
+            Worker::<MockTg>::attachment_row(13, MediaKind::Photo, "retry caption".into());
         let random_id = pending.random_id;
         let id = pending.id;
         worker.apply(Delta::MessageUpsert(pending.clone()));
@@ -3372,6 +3384,10 @@ mod tests {
         }
         let outcome = worker.uploads.recv().await.expect("retry");
         assert!(outcome.temporary.is_some());
+        assert_eq!(
+            outcome.result.as_ref().expect("photo").text,
+            "retry caption"
+        );
         worker.finish_upload(outcome);
         assert!(worker.retry_media.is_empty());
         assert_eq!(worker.state.open_messages().len(), 1);
@@ -3391,7 +3407,11 @@ mod tests {
         worker.apply(Delta::Selected(Some(13)));
         let photo = crate::paste::Photo::from_rgba(2, 2, vec![123; 16]).expect("photo");
         worker
-            .handle(UserAction::SendPhoto { chat: 13, photo })
+            .handle(UserAction::SendPhoto {
+                chat: 13,
+                photo,
+                caption: String::new(),
+            })
             .await;
         let row = &worker.state.open_messages()[0];
         assert!(row.media_image.is_some());

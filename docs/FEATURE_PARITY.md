@@ -41,7 +41,7 @@ Playback dependencies still need an **OWNER DECISION** in the [decision registry
 | ❌ Voice and video transcription | `history/view/history_view_transcribe_button.cpp` | `recognizeSpeech` | No request or transcript view. |
 | 🔵 Send a document | `boxes/send_files_box.cpp` | `inputMessageDocument` | `shell.rs` file picker → `td_real.rs::send_file`; `worker.rs` preserves upload route on retry. |
 | 🟡 Receive and open documents | `history/view/media/history_view_document.cpp` | `messageDocument`, `downloadFile` | `links.rs` restricts external opening by extension. Missing a general Save As flow. |
-| ❌ Send as photo or video with caption | `boxes/send_files_box.cpp` | `inputMessagePhoto`, `inputMessageVideo` | Attachment route sends a document. No compression choice or media-specific send. |
+| 🟡 Send as photo or video with caption | `boxes/send_files_box.cpp` | `inputMessagePhoto`, `inputMessageVideo` | Pasted photos support preview, an optional caption and confirmation. File attachments still send as documents. Missing video send and compression choice. |
 | ❌ Albums and grouped layout | `history/view/media/history_view_media_grouped.cpp` | `sendMessageAlbum`, `message` | No multiple-file album preparation or grouping by media album ID. |
 | ❌ Edit media and apply spoilers | `editor/` | `editMessageMedia`, `editMessageCaption` | No crop, draw, trim, spoiler or replacement UI. |
 | ❌ Shared media and downloads | `info/media/`, `info/downloads/` | `searchChatMessages`, `searchFileDownloads` | No per-chat media gallery or central download manager. |
