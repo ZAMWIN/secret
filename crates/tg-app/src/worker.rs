@@ -66,6 +66,7 @@ pub struct Worker<C: TgClient> {
     cached_previews: VecDeque<(PathBuf, Vec<i64>)>,
     preview_decode: tokio::task::JoinSet<anyhow::Result<tg_core::tg::pixels::Pixels>>,
     search_task: tokio::task::JoinSet<SearchOutcome>,
+    profile_photo: tokio::task::JoinSet<Option<(i64, Arc<RasterImage>)>>,
     menu_tasks: tokio::task::JoinSet<()>,
     proxy_checks: tokio::task::JoinSet<(i32, crate::model::ProxyCheck)>,
     recovery_pending: bool,
@@ -158,6 +159,7 @@ impl<C: TgClient> Worker<C> {
             cached_previews: VecDeque::new(),
             preview_decode: tokio::task::JoinSet::new(),
             search_task: tokio::task::JoinSet::new(),
+            profile_photo: tokio::task::JoinSet::new(),
             menu_tasks: tokio::task::JoinSet::new(),
             proxy_checks: tokio::task::JoinSet::new(),
             recovery_pending: false,
@@ -213,6 +215,7 @@ impl<C: TgClient> Worker<C> {
                     }
                 }
                 Some(Ok(result)) = self.search_task.join_next(), if !self.search_task.is_empty() => self.finish_search(result),
+                Some(Ok(Some(photo))) = self.profile_photo.join_next(), if !self.profile_photo.is_empty() => self.finish_profile_photo(photo),
                 Some(result) = self.thumbnails.join_next(), if !self.thumbnails.is_empty() => {
                     if let Ok(result) = result { self.finish_thumbnail(result); } else { self.start_thumbnails(); }
                 }
@@ -270,6 +273,7 @@ impl<C: TgClient> Worker<C> {
             Delta::Selected(_) | Delta::SignedOut | Delta::CacheCleared
         ) {
             self.cached_previews.clear();
+            self.profile_photo = tokio::task::JoinSet::new();
             self.preview_decode = tokio::task::JoinSet::new();
         }
         if matches!(delta, Delta::Selected(_) | Delta::SignedOut) {
@@ -804,11 +808,28 @@ impl<C: TgClient> Worker<C> {
                     });
                 }
             }
-            UserAction::OpenProfile(chat) => match self.client.profile(chat).await {
-                Ok(profile) => self.apply(Delta::Profile(Some(profile))),
-                Err(error) => self.report_error("Profile failed", &error),
-            },
-            UserAction::CloseProfile => self.apply(Delta::Profile(None)),
+            UserAction::OpenProfile(chat) => {
+                if self.state.selected != Some(chat) {
+                    return;
+                }
+                self.profile_photo = tokio::task::JoinSet::new();
+                match self.client.profile(chat).await {
+                    Ok(profile) => {
+                        self.apply(Delta::Profile(Some(profile)));
+                        if self.state.chats.iter().any(|c| c.id == chat && c.has_photo) {
+                            let client = Arc::clone(&self.client);
+                            self.profile_photo.spawn(async move {
+                                client.profile_photo(chat).await.map(|image| (chat, image))
+                            });
+                        }
+                    }
+                    Err(error) => self.report_error("Profile failed", &error),
+                }
+            }
+            UserAction::CloseProfile => {
+                self.profile_photo = tokio::task::JoinSet::new();
+                self.apply(Delta::Profile(None));
+            }
             UserAction::ClearCache => self.request_clear(),
             UserAction::Logout => match self.client.sign_out().await {
                 Ok(()) => self.apply(Delta::SignedOut),
@@ -1025,6 +1046,18 @@ impl<C: TgClient> Worker<C> {
         match result {
             Ok(()) => self.proxy_route_changed(mode).await,
             Err(error) => self.proxy_op(Err(error)).await,
+        }
+    }
+
+    fn finish_profile_photo(&mut self, (chat, image): (i64, Arc<RasterImage>)) {
+        if self
+            .state
+            .profile
+            .as_ref()
+            .is_some_and(|p| p.chat_id == chat)
+            && self.state.selected == Some(chat)
+        {
+            self.apply(Delta::ProfilePhoto { chat, image });
         }
     }
 
@@ -3668,6 +3701,44 @@ mod tests {
         let feed = worker.state.messages.get(&10).expect("failed attachment");
         assert_eq!(feed.len(), 1);
         assert_eq!(feed[0].state, SendState::Failed);
+    }
+
+    #[tokio::test]
+    async fn profile_photo_is_scoped_to_the_open_peer_and_leaves_sidebar_small() {
+        let mock = MockTg::new();
+        let (_tx, rx) = mpsc::unbounded_channel();
+        let (out, _deltas) = mpsc::unbounded_channel();
+        let mut worker = Worker::new(mock.clone(), mock.subscribe(), rx, out);
+        worker.apply(Delta::Chats(mock.chats().await.unwrap()));
+        worker.handle(UserAction::SelectChat(11)).await;
+        worker.handle(UserAction::OpenProfile(11)).await;
+        let photo = worker
+            .profile_photo
+            .join_next()
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(photo.1.width >= 112);
+        worker.finish_profile_photo(photo.clone());
+        assert!(worker.state.profile_photo.is_some());
+        assert!(worker
+            .state
+            .chats
+            .iter()
+            .find(|c| c.id == 11)
+            .unwrap()
+            .avatar
+            .is_none());
+        worker.handle(UserAction::CloseProfile).await;
+        worker.finish_profile_photo(photo.clone());
+        assert!(worker.state.profile_photo.is_none());
+        worker.handle(UserAction::SelectChat(10)).await;
+        worker.handle(UserAction::OpenProfile(10)).await;
+        worker.finish_profile_photo(photo);
+        assert!(worker.state.profile_photo.is_none());
+        worker.handle(UserAction::CloseProfile).await;
+        assert!(worker.profile_photo.is_empty());
     }
 
     #[tokio::test]

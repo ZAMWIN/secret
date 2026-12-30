@@ -481,6 +481,14 @@ pub trait TgClient: Send + Sync + 'static {
         query: String,
     ) -> impl Future<Output = anyhow::Result<Vec<SearchHit>>> + Send;
     fn profile(&self, chat_id: ChatId) -> impl Future<Output = anyhow::Result<Profile>> + Send;
+
+    /// Higher resolution portrait for the open profile only.
+    fn profile_photo(
+        &self,
+        _chat: ChatId,
+    ) -> impl Future<Output = Option<Arc<RasterImage>>> + Send {
+        std::future::ready(None)
+    }
     /// Delete cached attachments and avatars, returning the number of files.
     fn clear_cache(&self) -> impl Future<Output = anyhow::Result<usize>> + Send;
     /// Approximate file bytes, when supported by the backend. Excludes the database.

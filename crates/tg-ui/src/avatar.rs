@@ -60,6 +60,24 @@ impl Cache {
 
 thread_local! {
     static CACHE: RefCell<Cache> = RefCell::new(Cache::default());
+    static PORTRAIT: RefCell<Option<Entry>> = const { RefCell::new(None) };
+}
+
+/// Keep the large profile image out of the sidebar LRU.
+pub(crate) fn portrait(image: &Arc<RasterImage>) -> image::Handle {
+    PORTRAIT.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        if let Some(entry) = slot.as_ref().filter(|e| Arc::ptr_eq(&e.image, image)) {
+            return entry.handle.clone();
+        }
+        let pixels = circular_mask(&image.rgba, image.width, image.height);
+        let handle = image::Handle::from_rgba(image.width, image.height, pixels);
+        *slot = Some(Entry {
+            image: Arc::clone(image),
+            handle: handle.clone(),
+        });
+        handle
+    })
 }
 
 /// Clear the corners of a square avatar so it renders round on every

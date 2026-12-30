@@ -207,6 +207,10 @@ pub enum Delta {
     /// The authenticated account signed out and its in-memory data is invalid.
     SignedOut,
     Profile(Option<Profile>),
+    ProfilePhoto {
+        chat: ChatId,
+        image: Arc<RasterImage>,
+    },
     /// The signed-in account (bootstrap `getMe` on the `TDLib` path).
     Me(Me),
     /// Registered proxies refreshed for the Settings proxy page.

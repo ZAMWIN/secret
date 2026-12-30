@@ -1209,6 +1209,26 @@ impl TgClient for MockTg {
             .unwrap_or_default())
     }
 
+    async fn profile_photo(
+        &self,
+        chat: ChatId,
+    ) -> Option<std::sync::Arc<crate::model::RasterImage>> {
+        if chat != 11 {
+            return None;
+        }
+        let mut rgba = Vec::with_capacity(224 * 224 * 4);
+        for y in 0..224u8 {
+            for x in 0..224u8 {
+                rgba.extend_from_slice(&[48 + x / 2, 70 + y / 2, 210, 255]);
+            }
+        }
+        Some(std::sync::Arc::new(crate::model::RasterImage {
+            width: 224,
+            height: 224,
+            rgba: rgba.into(),
+        }))
+    }
+
     async fn profile(&self, chat_id: ChatId) -> anyhow::Result<Profile> {
         let chat = self.lock().chats.iter().find(|c| c.id == chat_id).cloned();
         Ok(chat.map_or_else(

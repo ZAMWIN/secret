@@ -76,6 +76,7 @@ pub struct State {
     pub unread_total: u32,
     pub login: LoginStep,
     pub profile: Option<Profile>,
+    pub profile_photo: Option<Arc<RasterImage>>,
     /// Signed-in account from bootstrap `getMe` (None on grammers).
     pub me: Option<Me>,
     /// Currently pinned message of the selected chat (bar + menu state).
@@ -125,6 +126,7 @@ impl Default for State {
             presence: None,
             unread_total: 0,
             profile: None,
+            profile_photo: None,
             me: None,
             pinned_message: None,
             pinned_chat: None,
@@ -347,6 +349,7 @@ impl State {
                 }
             }
             Delta::Selected(id) => {
+                self.profile_photo = None;
                 self.emoji_open = false;
                 self.media_loads.clear();
                 self.selected = id;
@@ -361,6 +364,7 @@ impl State {
                 self.refresh_unread();
             }
             Delta::CacheCleared => {
+                self.profile_photo = None;
                 self.sticker_images.clear();
                 self.media_loads.clear();
                 for feed in self.messages.values_mut() {
@@ -433,7 +437,19 @@ impl State {
                 *self = Self::new();
                 self.settings = settings;
             }
-            Delta::Profile(profile) => self.profile = profile,
+            Delta::Profile(profile) => {
+                if profile.as_ref().map(|p| p.chat_id) != self.profile.as_ref().map(|p| p.chat_id) {
+                    self.profile_photo = None;
+                }
+                self.profile = profile;
+            }
+            Delta::ProfilePhoto { chat, image } => {
+                if self.selected == Some(chat)
+                    && self.profile.as_ref().is_some_and(|p| p.chat_id == chat)
+                {
+                    self.profile_photo = Some(image);
+                }
+            }
             Delta::Me(me) => {
                 // Bootstrap can publish the first page before getMe completes.
                 self.me = Some(me);

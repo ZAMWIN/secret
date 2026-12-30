@@ -157,6 +157,7 @@ pub struct App {
     about_open: bool,
     /// Right-docked profile panel visibility (data in State.profile).
     profile_open: bool,
+    profile_fields: Vec<TextContent>,
     /// Pinned bar dismissed for `(chat, message)` until the pin changes.
     pinned_bar_dismissed: Option<(i64, i64)>,
     /// Pending destructive confirmation (clear history / delete chat).
@@ -317,6 +318,7 @@ impl App {
             text_selection: None,
             about_open: false,
             profile_open: false,
+            profile_fields: Vec::new(),
             pinned_bar_dismissed: None,
             confirm: None,
             about_db_bytes: None,
@@ -542,6 +544,18 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
                 _ => None,
             };
             let reset_feed = matches!(&delta, Delta::Selected(id) if *id != selected);
+            match &delta {
+                Delta::Profile(Some(p)) if app.profile_open && Some(p.chat_id) == selected => {
+                    app.profile_fields = [&p.name, &p.username, &p.phone, &p.bio]
+                        .into_iter()
+                        .map(|s| TextContent::with_text(s))
+                        .collect();
+                }
+                Delta::Selected(_) | Delta::SignedOut | Delta::Profile(None) => {
+                    app.profile_fields.clear()
+                }
+                _ => {}
+            }
             if matches!(delta, Delta::Selected(_)) {
                 app.cancel_paste();
             }
@@ -838,6 +852,9 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
                 app.text_selection = None;
             }
             if let UserAction::OpenProfile(id) = &action {
+                if app.state.selected != Some(*id) {
+                    return Task::none();
+                }
                 app.profile_open = true;
                 if app
                     .state
@@ -1355,6 +1372,16 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
         }
         Message::CloseProfile => {
             app.profile_open = false;
+            app.profile_fields.clear();
+            send(app, UserAction::CloseProfile);
+            Task::none()
+        }
+        Message::ProfileSelect(chat, index, action) => {
+            if app.profile_open && app.state.selected == Some(chat) {
+                if let Some(field) = app.profile_fields.get_mut(index) {
+                    apply_readonly_action(field, action);
+                }
+            }
             Task::none()
         }
         Message::WindowFocus(focused) => {
@@ -1630,7 +1657,7 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::ProfileMessage => {
-            app.profile_open = false;
+            let _ = update(app, Message::CloseProfile);
             operation::focus(composer::input_id())
         }
         Message::SettingsBack => {
@@ -2224,6 +2251,8 @@ fn write_preferences(app: &mut App) -> Task<Message> {
 }
 
 fn reset_account(app: &mut App) {
+    app.profile_open = false;
+    app.profile_fields.clear();
     app.cancel_paste();
     let _ = update(app, Message::ProxyCancel);
     app.proxy_menu = None;
@@ -2337,7 +2366,9 @@ fn key_event(app: &mut App, event: keyboard::Event) -> Task<Message> {
         app.settings_open = false;
         app.about_open = false;
         app.drawer_open = false;
-        app.profile_open = false;
+        if app.profile_open {
+            let _ = update(app, Message::CloseProfile);
+        }
         app.confirm = None;
         app.forwarding = None;
         if app.state.editing.is_some() {
@@ -2409,13 +2440,14 @@ pub fn view(app: &App) -> Element<'_, Message> {
     }
     let tokens = ThemeTokens::default();
     let profile_visible = app.profile_open && app.state.selected.is_some();
-    let chat_width = app
+    let available = app
         .window_width
         .saturating_sub(u32::from(app.config.rail_width))
         .saturating_sub(u32::from(
             app.config.clamp_sidebar(app.config.sidebar_width),
-        ))
-        .saturating_sub(if profile_visible { 320 } else { 0 });
+        ));
+    let dock = profile_visible && available >= 640;
+    let chat_width = available.saturating_sub(if dock { 320 } else { 0 });
     let center = match app.state.selected {
         Some(_) => feed::view(
             &app.state,
@@ -2519,7 +2551,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         .width(Fill)
         .height(Fill)
         .style(Tokens::panel(tokens.chat_bg));
-    let chat_panel: Element<'_, Message> = if profile_visible {
+    let chat_panel: Element<'_, Message> = if dock {
         // Profile docks right of the chat and shrinks it (tdesktop
         // third column), instead of covering the feed.
         row![chat_inner, profile_panel(app, &tokens)]
@@ -2540,6 +2572,16 @@ pub fn view(app: &App) -> Element<'_, Message> {
         .height(Fill)
         .style(Tokens::panel(tokens.window_bg))
         .into();
+    let shell: Element<'_, Message> = if profile_visible && !dock {
+        stack![
+            shell,
+            mouse_area(Space::new().width(Fill).height(Fill)).on_press(Message::CloseProfile),
+            container(opaque(profile_panel(app, &tokens))).align_right(Fill)
+        ]
+        .into()
+    } else {
+        shell
+    };
     let viewport = iced::Size::new(app.window_width as f32, app.window_height as f32);
     let mut deletion = None;
     match app.menu {
@@ -4425,13 +4467,64 @@ fn confirm_card<'a>(app: &'a App, tokens: &ThemeTokens) -> Option<Element<'a, Me
 
 fn profile_photo(state: &State) -> Option<image::Handle> {
     let id = state.profile.as_ref()?.chat_id;
+    let chat = state
+        .chats
+        .iter()
+        .find(|chat| chat.id == id && state.selected == Some(id) && chat.has_photo)?;
+    state
+        .profile_photo
+        .as_ref()
+        .map(crate::avatar::portrait)
+        .or_else(|| chat.avatar.as_ref().map(crate::avatar::handle))
+}
+
+fn profile_peer_actions(state: &State) -> bool {
     state
         .chats
         .iter()
-        .find(|chat| chat.id == id && state.selected == Some(id))?
-        .avatar
-        .as_ref()
-        .map(crate::avatar::handle)
+        .any(|chat| Some(chat.id) == state.selected && chat.kind == ChatKind::Private)
+}
+
+fn profile_value<'a>(
+    app: &'a App,
+    index: usize,
+    value: &'a str,
+    tokens: &ThemeTokens,
+) -> Element<'a, Message> {
+    let (Some(chat), Some(field)) = (app.state.selected, app.profile_fields.get(index)) else {
+        return text(value).color(tokens.text).into();
+    };
+    let (fg, selection) = (tokens.text, tokens.accent.scale_alpha(0.45));
+    let editor = text_editor::TextEditor::new(field)
+        .font(iced::Font {
+            weight: if index == 0 {
+                iced::font::Weight::Semibold
+            } else {
+                iced::font::Weight::Normal
+            },
+            ..iced::Font::default()
+        })
+        .size(if index == 0 { 16 } else { 14 })
+        .padding(0)
+        .wrapping(Wrapping::WordOrGlyph)
+        .style(move |_, _| text_editor::Style {
+            background: Color::TRANSPARENT.into(),
+            border: iced::Border::default(),
+            placeholder: fg,
+            value: fg,
+            selection,
+        })
+        .on_action(move |action| Message::ProfileSelect(chat, index, action));
+    row![
+        container(editor).width(Fill),
+        button(crate::icons::icon("copy", 15))
+            .on_press_with(move || Message::Copy(value.to_owned()))
+            .padding(4)
+            .style(Tokens::flat_button(tokens.window_bg, tokens.muted))
+    ]
+    .spacing(4)
+    .width(Fill)
+    .into()
 }
 
 /// Right-docked profile column (tdesktop third column): peer data
@@ -4442,7 +4535,7 @@ fn profile_panel<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message>
         td_name: &'static str,
         fallback: &'static str,
         label: &'static str,
-        value: String,
+        value: Element<'a, Message>,
         tokens: &ThemeTokens,
     ) -> Element<'a, Message> {
         let glyph: Element<'a, Message> = crate::icons::td_icon(td_name, 18).map_or_else(
@@ -4451,11 +4544,7 @@ fn profile_panel<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message>
         );
         row![
             glyph,
-            column![
-                text(label).size(12).color(tokens.muted),
-                text(value).size(14).color(tokens.text),
-            ]
-            .spacing(1),
+            column![text(label).size(12).color(tokens.muted), value,].spacing(1),
         ]
         .spacing(12)
         .padding([4, 0])
@@ -4474,7 +4563,7 @@ fn profile_panel<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message>
         .profile
         .as_ref()
         .filter(|profile| Some(profile.chat_id) == app.state.selected);
-    let mut body = column![header_row].spacing(10).padding([8, 16]).width(Fill);
+    let mut body = Column::new().spacing(10).padding([8, 16]).width(Fill);
     let saved = app
         .state
         .saved_messages()
@@ -4492,12 +4581,9 @@ fn profile_panel<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message>
             let bookmark = container(crate::icons::td_icon("menu_saved_messages__light", 48))
                 .center(112)
                 .style(Tokens::avatar(tokens.accent));
-            body = body
-                .push(container(bookmark).center_x(Fill))
-                .push(
-                    container(text(chat.title.as_str()).size(16).color(tokens.text)).center_x(Fill),
-                )
-                .push(message_button());
+            body = body.push(container(bookmark).center_x(Fill)).push(
+                container(text(chat.title.as_str()).size(16).color(tokens.text)).center_x(Fill),
+            );
         }
         (None, Some(profile)) => {
             let avatar: Element<'_, Message> = match profile_photo(&app.state) {
@@ -4513,18 +4599,7 @@ fn profile_panel<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message>
             };
             body = body
                 .push(container(avatar).center_x(Fill))
-                .push(
-                    container(
-                        text(profile.name.clone())
-                            .font(iced::Font {
-                                weight: iced::font::Weight::Semibold,
-                                ..iced::Font::default()
-                            })
-                            .size(16)
-                            .color(tokens.text),
-                    )
-                    .center_x(Fill),
-                )
+                .push(profile_value(app, 0, &profile.name, tokens))
                 .push(
                     container(
                         text(if profile.online { "online" } else { "" })
@@ -4537,13 +4612,15 @@ fn profile_panel<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message>
                     )
                     .center_x(Fill),
                 );
-            body = body.push(message_button());
+            if profile_peer_actions(&app.state) {
+                body = body.push(message_button());
+            }
             if !profile.username.is_empty() {
                 body = body.push(info_row(
                     "settings_user__muted",
                     "circle-user",
                     "Username",
-                    profile.username.clone(),
+                    profile_value(app, 1, &profile.username, tokens),
                     tokens,
                 ));
             }
@@ -4552,12 +4629,18 @@ fn profile_panel<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message>
                     "menu_phone__muted",
                     "phone",
                     "Phone",
-                    profile.phone.clone(),
+                    profile_value(app, 2, &profile.phone, tokens),
                     tokens,
                 ));
             }
             if !profile.bio.is_empty() {
-                body = body.push(info_row("", "info", "Bio", profile.bio.clone(), tokens));
+                body = body.push(info_row(
+                    "",
+                    "info",
+                    "Bio",
+                    profile_value(app, 3, &profile.bio, tokens),
+                    tokens,
+                ));
             }
             // Per-chat notification and blocking controls.
             let chat_id = profile.chat_id;
@@ -4588,8 +4671,9 @@ fn profile_panel<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message>
                     .width(Fill)
                     .padding([4, 0])
                     .align_y(iced::alignment::Vertical::Center),
-                )
-                .push(
+                );
+            if profile_peer_actions(&app.state) {
+                body = body.push(
                     button(
                         text(if profile.blocked { "Unblock" } else { "Block" })
                             .size(14)
@@ -4607,25 +4691,29 @@ fn profile_panel<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message>
                     }))
                     .style(Tokens::flat_button(tokens.window_bg, tokens.text)),
                 );
+            }
         }
         (None, None) => {
             body = body.push(text("Loading profile…").size(13).color(tokens.muted));
         }
     }
     let (bg, edge) = (tokens.window_bg, tokens.divider);
-    container(body)
-        .width(320)
-        .height(Fill)
-        .style(move |_theme| container::Style {
-            background: Some(bg.into()),
-            border: iced::Border {
-                width: 1.0,
-                color: edge,
-                ..iced::Border::default()
-            },
-            ..container::Style::default()
-        })
-        .into()
+    container(column![
+        header_row.padding([4, 12]),
+        scrollable(body).height(Fill)
+    ])
+    .width(320)
+    .height(Fill)
+    .style(move |_theme| container::Style {
+        background: Some(bg.into()),
+        border: iced::Border {
+            width: 1.0,
+            color: edge,
+            ..iced::Border::default()
+        },
+        ..container::Style::default()
+    })
+    .into()
 }
 
 fn header<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message> {
@@ -6541,6 +6629,50 @@ mod tests {
         assert!(pinned_bar_visible(Some(1), Some(1), Some(9), Some((1, 8))));
         assert!(!pinned_bar_visible(None, Some(1), Some(9), None));
         assert!(!pinned_bar_visible(Some(1), None, None, None));
+    }
+
+    #[tokio::test]
+    async fn profile_fields_are_selectable_read_only_and_scoped_to_the_peer() {
+        use tg_app::client::TgClient;
+        let mock = MockTg::new();
+        let mut app = App::default();
+        app.state.chats = mock.chats().await.unwrap();
+        app.state.selected = Some(11);
+        let _ = update(&mut app, Message::Action(UserAction::OpenProfile(11)));
+        let mut profile = mock.profile(11).await.unwrap();
+        profile.bio = "Привет\nhttps://example.org".into();
+        let _ = update(&mut app, Message::Delta(Delta::Profile(Some(profile))));
+        assert!(!profile_peer_actions(&app.state));
+        let _ = update(
+            &mut app,
+            Message::ProfileSelect(11, 3, text_editor::Action::SelectAll),
+        );
+        let _ = update(
+            &mut app,
+            Message::ProfileSelect(
+                11,
+                3,
+                text_editor::Action::Edit(text_editor::Edit::Backspace),
+            ),
+        );
+        assert_eq!(
+            app.profile_fields[3].selection().as_deref(),
+            Some("Привет\nhttps://example.org")
+        );
+        let _ = update(&mut app, Message::CloseProfile);
+        assert!(app.profile_fields.is_empty());
+        app.state.selected = Some(10);
+        let _ = update(&mut app, Message::Action(UserAction::OpenProfile(10)));
+        let _ = update(
+            &mut app,
+            Message::Delta(Delta::Profile(Some(mock.profile(10).await.unwrap()))),
+        );
+        assert!(profile_peer_actions(&app.state));
+        let _ = update(
+            &mut app,
+            Message::ProfileSelect(11, 0, text_editor::Action::SelectAll),
+        );
+        assert!(app.profile_fields[0].selection().is_none());
     }
 
     #[tokio::test]

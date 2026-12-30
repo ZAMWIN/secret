@@ -1311,6 +1311,34 @@ impl TgClient for TdTg {
         self.search_hits(found.messages).await
     }
 
+    async fn profile_photo(&self, chat_id: ChatId) -> Option<Arc<RasterImage>> {
+        let client = self.client.id();
+        let tdlib_rs::enums::Chat::Chat(chat) =
+            td_core::call(tdlib_rs::functions::get_chat(chat_id, client))
+                .await
+                .ok()?;
+        let photo = chat.photo?;
+        let file = if cached_path(&photo.big).is_some() {
+            photo.big
+        } else {
+            let tdlib_rs::enums::File::File(file) = td_core::call(
+                tdlib_rs::functions::download_file(photo.big.id, 1, 0, 0, true, client),
+            )
+            .await
+            .ok()?;
+            file
+        };
+        // Twice the logical diameter for displays scaled up to 200%.
+        let pixels = tg_core::tg::pixels::load(PathBuf::from(cached_path(&file)?), 224)
+            .await
+            .ok()?;
+        Some(Arc::new(RasterImage {
+            width: pixels.width,
+            height: pixels.height,
+            rgba: Arc::from(pixels.bytes),
+        }))
+    }
+
     async fn profile(&self, chat_id: ChatId) -> Result<Profile> {
         let tdlib_rs::enums::Chat::Chat(chat) =
             td_core::call(tdlib_rs::functions::get_chat(chat_id, self.client.id())).await?;

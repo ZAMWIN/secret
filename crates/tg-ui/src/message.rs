@@ -288,6 +288,7 @@ pub enum Message {
     ToggleTrayIcon,
     /// Profile panel Message button: close dock, focus composer.
     ProfileMessage,
+    ProfileSelect(i64, usize, iced::widget::text_editor::Action),
     /// Window focus changed (balloon gating).
     WindowFocus(bool),
     /// The main window was created; used only for startup timing.

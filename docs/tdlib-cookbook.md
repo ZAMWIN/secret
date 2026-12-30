@@ -124,7 +124,7 @@ then applied through the normal edited-message path.
 
 | Call | Purpose |
 | --- | --- |
-| `download_file` | Feed preview, explicit attachment, full photo, avatar. Register the pending download in the live bridge *before* requesting, so a fast completion update is not lost; priority 1, synchronous flag off here. The worker `auto_download_media` gate applies to automatic previews. |
+| `download_file` | Feed preview, explicit attachment, full photo, avatar. Register the pending download in the live bridge *before* requesting, so a fast completion update is not lost; priority 1, synchronous flag off here. The worker `auto_download_media` gate applies to automatic previews. The open profile uses a separate cancellable task: `get_chat` → `photo.big`, cached or priority 1 synchronous via `td_core::call`, decoded to at most 224 px. |
 | `get_storage_statistics_fast` | `td_core::call` returns `StorageStatisticsFast`. Use only nonnegative `files_size` (bytes). The estimate excludes unknown file types. Keep database, language pack and log sizes separate. Compare with the latest preference when the result arrives. |
 | `optimize_storage` | Manual `clear_cache` requests `size=1`. Periodic `TgClient::optimize_storage` passes `storage_plan` with the selected size in bytes and both `ttl_seconds` and `immunity_delay` in seconds. See [cache policy](STORAGE.md) for TDLib 1.8.61 sources and exemptions. |
 

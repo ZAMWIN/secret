@@ -364,3 +364,7 @@
 
 - 2026-12-30 22:41 +04:00 - [Experimental XP x64 installer](decisions/DECISIONS.md#experimental-windows-xp-x64-package-2026-12-30). Auto: the import check rejected the ordinary client and caught two combase imports after relinking. The packaged release and three DLLs pass the NT 5.2 x64 export check; the NSIS bootstrapper and plugins pass the XP x86 check. Verified TDLib exports against the pinned DLL. On the modern Windows host, verified installed file hashes, demo shortcut, duplicate install guard, tiny-skia `--mock --smoke`, uninstall, preservation of unrelated data and the setup checksum.
   Manual-pending - install in an isolated XP Professional x64 SP2 VM, open Demo (offline), check text, chat navigation, resize, close and uninstall. Native XP runtime and networking remain unverified.
+
+- 2026-12-30 23:29 +04:00 - Owner confirmed installation and first window on XP x64. Manual-pending - demo navigation, rendering, close and uninstall.
+- 2026-12-30 23:29 +04:00 - [Profile panel](decisions/DECISIONS.md#profile-panel-2026-12-30). Auto: MockTg checks a delayed portrait, sidebar isolation, close and peer changes. Iced fixtures cover read-only Unicode selection, links, stale actions and chat-specific controls.
+  Manual-pending - compare profile and sidebar photos on scaled displays, copy part of a wrapped bio and check group and channel controls on narrow windows.

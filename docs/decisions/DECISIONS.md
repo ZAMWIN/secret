@@ -185,6 +185,14 @@ The bridge keeps full mapped success messages in its existing early-ACK
 queue. A separate window of 64 deleted ids for ten seconds handles a
 deletion before registration without displacing early acknowledgements.
 
+## Profile panel (2026-12-30)
+
+Keep one higher-resolution portrait for the selected peer. A separate worker
+task can finish after the text arrives. Close, selection and cache clearing
+discard the job. Keep the small avatar as fallback. Read-only editors allow
+partial selection and copying links without opening them. Use an overlay
+when docking would leave less than 320 logical pixels for the conversation.
+
 ## Experimental Windows XP x64 package (2026-12-30)
 
 Keep NT 5.2 compatibility in the [packaging tools](../../tools/xp/build.ps1).
