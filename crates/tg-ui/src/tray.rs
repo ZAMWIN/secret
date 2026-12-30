@@ -5,8 +5,7 @@
 //! clicks bridge back into the iced loop through a tokio mpsc
 //! consumed by the shell subscription. Mock mode skips registration.
 
-/// Iced stream of tray events for the shell subscription; pends
-/// forever when no tray was installed (mock/non-Windows).
+/// Subscribe once, including when the icon starts disabled.
 pub fn events_stream(
 ) -> std::pin::Pin<Box<dyn iced::futures::Stream<Item = crate::message::Message> + Send>> {
     match take_receiver() {
@@ -29,30 +28,29 @@ pub enum TrayEvent {
 #[cfg(windows)]
 pub struct TrayShared {
     hwnd: isize,
-    thread_id: u32,
     uid: u32,
 }
 
 #[cfg(not(windows))]
 pub struct TrayShared;
 
-#[cfg(windows)]
-pub type TrayReceiver = tokio::sync::mpsc::UnboundedReceiver<TrayEvent>;
+#[cfg(all(test, windows))]
+pub(crate) fn test_handle() -> std::sync::Arc<TrayShared> {
+    std::sync::Arc::new(TrayShared { hwnd: 0, uid: 0 })
+}
 
-#[cfg(not(windows))]
 pub type TrayReceiver = tokio::sync::mpsc::UnboundedReceiver<TrayEvent>;
 
 #[cfg(windows)]
 static EVENTS: std::sync::OnceLock<tokio::sync::mpsc::UnboundedSender<TrayEvent>> =
     std::sync::OnceLock::new();
 
-#[cfg(windows)]
-static RECEIVER: std::sync::Mutex<Option<TrayReceiver>> = std::sync::Mutex::new(None);
-
 /// Take the event receiver once (shell subscription start).
 #[cfg(windows)]
 pub fn take_receiver() -> Option<TrayReceiver> {
-    RECEIVER.lock().ok().and_then(|mut slot| slot.take())
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    EVENTS.set(tx).ok()?;
+    Some(rx)
 }
 
 #[cfg(not(windows))]
@@ -66,22 +64,13 @@ pub fn take_receiver() -> Option<TrayReceiver> {
 pub fn install() -> Option<std::sync::Arc<TrayShared>> {
     use std::sync::mpsc as std_mpsc;
 
-    let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<TrayEvent>();
-    let _ = EVENTS.set(tx);
-    if let Ok(mut slot) = RECEIVER.lock() {
-        *slot = Some(rx);
-    }
-    let (ready_tx, ready_rx) = std_mpsc::sync_channel::<Option<(isize, u32)>>(1);
+    let (ready_tx, ready_rx) = std_mpsc::sync_channel(1);
     std::thread::Builder::new()
         .name("tg-tray".into())
         .spawn(move || tray_thread(ready_tx))
         .ok()?;
-    let (hwnd, thread_id) = ready_rx.recv().ok()??;
-    Some(std::sync::Arc::new(TrayShared {
-        hwnd,
-        thread_id,
-        uid: 1,
-    }))
+    let hwnd = ready_rx.recv().ok()??;
+    Some(std::sync::Arc::new(TrayShared { hwnd, uid: 1 }))
 }
 
 #[cfg(not(windows))]
@@ -96,8 +85,6 @@ impl TrayShared {
         use windows::Win32::UI::Shell::{
             Shell_NotifyIconW, NIF_INFO, NIIF_INFO, NIM_MODIFY, NOTIFYICONDATAW,
         };
-        // SAFETY: hwnd was created by tray_thread and outlives the app;
-        // the struct is fully initialized below before the call.
         let mut data = NOTIFYICONDATAW {
             cbSize: u32::try_from(size_of::<NOTIFYICONDATAW>()).unwrap_or_default(),
             hWnd: windows::Win32::Foundation::HWND(self.hwnd as *mut _),
@@ -114,24 +101,29 @@ impl TrayShared {
             let _ = Shell_NotifyIconW(NIM_MODIFY, &raw const data);
         }
     }
+}
 
-    /// Remove the icon and stop the tray thread.
-    pub fn remove(&self) {
+#[cfg(windows)]
+impl Drop for TrayShared {
+    fn drop(&mut self) {
         use windows::Win32::UI::Shell::{Shell_NotifyIconW, NIM_DELETE, NOTIFYICONDATAW};
-        use windows::Win32::UI::WindowsAndMessaging::{PostThreadMessageW, WM_CLOSE};
+        use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE};
 
-        // SAFETY: same registered icon as install; struct initialized.
+        if self.hwnd == 0 {
+            return;
+        }
         let data = NOTIFYICONDATAW {
             cbSize: u32::try_from(size_of::<NOTIFYICONDATAW>()).unwrap_or_default(),
             hWnd: windows::Win32::Foundation::HWND(self.hwnd as *mut _),
             uID: self.uid,
             ..Default::default()
         };
-        // SAFETY: valid NOTIFYICONDATAW for NIM_DELETE (hWnd/uID only).
+        // SAFETY: the registered window owns this icon. WM_CLOSE carries no
+        // pointers and must target the window for DefWindowProcW to destroy it.
         unsafe {
             let _ = Shell_NotifyIconW(NIM_DELETE, &raw const data);
-            let _ = PostThreadMessageW(
-                self.thread_id,
+            let _ = PostMessageW(
+                Some(data.hWnd),
                 WM_CLOSE,
                 windows::Win32::Foundation::WPARAM(0),
                 windows::Win32::Foundation::LPARAM(0),
@@ -143,7 +135,6 @@ impl TrayShared {
 #[cfg(not(windows))]
 impl TrayShared {
     pub fn show_balloon(&self, _title: &str, _body: &str) {}
-    pub fn remove(&self) {}
 }
 
 #[cfg(windows)]
@@ -158,7 +149,7 @@ fn copy_wide(dst: &mut [u16], value: &str) {
 const TRAY_CALLBACK: u32 = 0x8001; // WM_APP + 1
 
 #[cfg(windows)]
-fn tray_thread(ready: std::sync::mpsc::SyncSender<Option<(isize, u32)>>) {
+fn tray_thread(ready: std::sync::mpsc::SyncSender<Option<isize>>) {
     use windows::core::PCWSTR;
     use windows::Win32::Foundation::HINSTANCE;
     use windows::Win32::Graphics::Gdi::{DeleteObject, HGDIOBJ};
@@ -174,7 +165,7 @@ fn tray_thread(ready: std::sync::mpsc::SyncSender<Option<(isize, u32)>>) {
 
     // SAFETY: wnd_proc is a plain extern fn with no captured state; it
     // only reads the message parameters and forwards clicks to the
-    // process-wide EVENTS sender initialized in install().
+    // process-wide EVENTS sender initialized by the Iced subscription.
     unsafe extern "system" fn wnd_proc(
         hwnd: windows::Win32::Foundation::HWND,
         msg: u32,
@@ -182,7 +173,7 @@ fn tray_thread(ready: std::sync::mpsc::SyncSender<Option<(isize, u32)>>) {
         lparam: windows::Win32::Foundation::LPARAM,
     ) -> windows::Win32::Foundation::LRESULT {
         // WM_APP (0x8000) + 1 callback; mouse messages in loword.
-        if msg == 0x8001 {
+        if msg == TRAY_CALLBACK {
             let mouse = u32::try_from(lparam.0 & 0xffff).unwrap_or_default();
             if mouse == 0x0202 || mouse == 0x0203 {
                 if let Some(sender) = EVENTS.get() {
@@ -254,24 +245,25 @@ fn tray_thread(ready: std::sync::mpsc::SyncSender<Option<(isize, u32)>>) {
     copy_wide(&mut data.szTip, "tg-rs");
     // SAFETY: data fully initialized for NIM_ADD on a live window.
     let added = unsafe { Shell_NotifyIconW(NIM_ADD, &raw const data).as_bool() };
-    if !added {
-        let _ = ready.send(None);
-        return;
-    }
-    // SAFETY: thread id of this very thread, for PostThreadMessageW.
-    let thread_id = unsafe { windows::Win32::System::Threading::GetCurrentThreadId() };
-    let _ = ready.send(Some((hwnd.0 as isize, thread_id)));
-
-    // SAFETY: standard Win32 pump for this thread's message window.
-    unsafe {
-        let mut msg = MSG::default();
-        while GetMessageW(&raw mut msg, None, 0, 0).as_bool() {
-            let _ = TranslateMessage(&raw const msg);
-            DispatchMessageW(&raw const msg);
+    if added {
+        if ready.send(Some(hwnd.0 as isize)).is_ok() {
+            // SAFETY: dispatch only messages received for this thread.
+            unsafe {
+                let mut msg = MSG::default();
+                while GetMessageW(&raw mut msg, None, 0, 0).0 > 0 {
+                    let _ = TranslateMessage(&raw const msg);
+                    DispatchMessageW(&raw const msg);
+                }
+            }
+        } else {
+            // SAFETY: registration succeeded but no handle took ownership.
+            unsafe {
+                let _ = Shell_NotifyIconW(windows::Win32::UI::Shell::NIM_DELETE, &raw const data);
+            }
         }
+    } else {
+        let _ = ready.send(None);
     }
-    // The icon outlived the loop only if the window died early; best
-    // effort cleanup of the GDI objects we created.
     // SAFETY: bitmaps were created by make_tray_icon on this thread
     // and are no longer referenced after the pump exits.
     unsafe {
@@ -428,6 +420,27 @@ fn make_tray_icon() -> Option<(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn tray_subscription_can_start_before_the_icon_is_enabled() {
+        // Simulate two callbacks without registering a shell icon.
+        let mut clicks = take_receiver().expect("subscription before first install");
+        for _ in 0..2 {
+            EVENTS
+                .get()
+                .expect("click sender")
+                .send(TrayEvent::Clicked)
+                .expect("subscriber");
+            assert_eq!(clicks.try_recv(), Ok(TrayEvent::Clicked));
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn last_handle_owns_tray_cleanup() {
+        assert!(std::mem::needs_drop::<TrayShared>());
+    }
 
     #[test]
     fn tray_icon_pixels_have_tile_plane_and_transparent_corners() {

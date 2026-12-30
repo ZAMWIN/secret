@@ -1532,8 +1532,8 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
                 if app.tray.is_none() && app.mode == Mode::Real {
                     app.tray = crate::tray::install();
                 }
-            } else if let Some(tray) = app.tray.take() {
-                tray.remove();
+            } else {
+                app.tray = None;
             }
             Task::none()
         }
@@ -2017,6 +2017,7 @@ fn finish_drafts(app: &mut App) -> Task<Message> {
         && !app.dirty_preferences
     {
         if let Some(id) = app.closing_window.take() {
+            app.tray = None;
             return iced::window::close(id);
         }
     }
@@ -5447,6 +5448,24 @@ mod tests {
         assert_eq!(app.state.draft, "other chat");
         let _ = update(&mut app, Message::Delta(Delta::Selected(Some(10))));
         assert_eq!(app.state.draft, "draft🙂");
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn tray_remains_until_the_window_is_ready_to_close() {
+        let mut app = App {
+            tray: Some(crate::tray::test_handle()),
+            writing_drafts: true,
+            ..App::default()
+        };
+        let id = iced::window::Id::unique();
+        let _ = update(&mut app, Message::CloseRequested(id));
+        assert!(app.tray.is_some());
+        let _ = update(&mut app, Message::DraftSaved(Some("disk error".into())));
+        assert!(app.tray.is_some());
+        let _ = update(&mut app, Message::CloseRequested(id));
+        let _ = update(&mut app, Message::DraftSaved(None));
+        assert!(app.tray.is_none());
     }
 
     #[test]

@@ -337,3 +337,6 @@
 
 - 2026-12-30 18:42 +04:00 - Auto: reproduced idle photos on resync and cached jumps. Mixed history filled all initial preview slots with attachments. Restricted automatic requests to still previews, added visibility notifications and tested explicit download, retry and restricted opening. Removed stale test and screenshot notes from source comments. See [download policy](STORAGE.md#downloads).
   Manual-pending - open and scroll mixed history, reconnect and jump without scrolling. Verify large documents stay remote until clicked, check preview settings, and open a supported download separately.
+
+- 2026-12-30 18:54 +04:00 - [Windows tray](adr/0012-notifications-tray-start-minimized.md): target the hidden window on shutdown, release the icon on final close, and attach the click channel independently of initial visibility. Auto: simulated callback and close with a failed save followed by a successful retry.
+  Manual-pending - start with the icon disabled, enable it, restore by click, toggle repeatedly and exit. Check that the icon disappears and tray threads stop.

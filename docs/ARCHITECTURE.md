@@ -179,7 +179,9 @@ same per-file pattern. Candidate for revisit — not decided by agents.
   clicks bridge via tokio mpsc into the shell (`TrayClicked`
   unminimizes). Install only in real mode outside tests;
   `show_tray_icon` preference installs/removes live; balloons skip
-  muted chats and the focused selected chat.
+  muted chats and the focused selected chat. The subscription survives
+  toggles. Release the icon on final close after pending saves finish
+  ([ADR 0012](adr/0012-notifications-tray-start-minimized.md)).
 - **QR sign-in:** the authentication link renders only as a QR image —
   never logged, never shown as text; the back path goes through Logout.
 - **Pinned messages:** pinned tdjson 1.8.61 has no live pin-update
