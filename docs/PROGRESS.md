@@ -346,3 +346,9 @@
 
 - 2026-12-30 19:30 +04:00 - Auto: the temporary `--mock` Iced window focused the caption, sent a single photo and restored composer focus with the draft intact on tiny-skia and wgpu Vulkan. Added [picker](decisions/DECISIONS.md#sticker-picker-files-2026-12-30) fixtures for stale paths, repeated emoji, one-time downloads, retries and scrolling. The [Desktop changelog review](FEATURE_PARITY.md#telegram-desktop-76-and-754) prompted a replay of two chats receiving messages during dialog load, including a duplicate. An early dialog page must wait for saved media settings.
   Manual-pending - verify incoming messages during login and after waking, cached and remote picker tiles with automatic downloads on and off, and original sticker delivery. Compare static and animated packs on both renderers.
+
+- 2026-12-30 19:55 +04:00 - [Linux debug launch](decisions/DECISIONS.md#linux-debug-launch-2026-12-30): two independent downloads matched the published [archive digest](TDLIB_RS_VENDOR.md#linux-x86-64-archive). Auto: checked the ELF dependencies and reproduced the missing library with a synthetic executable. Cargo metadata from a Linux-target fixture supplied the linker argument that passed clean and relocated launches. Hid unsupported tray settings. The local Linux environment has glibc 2.35 and lacks the required LLVM runtime libraries.
+  Manual-pending - on Arch, build from a clean cache, run the loader test and launch the debug binary directly with `--mock`. Check both settings pages, window accessibility and renderer selection after restart on Hyprland.
+
+- 2026-12-30 20:02 +04:00 - The Windows-to-Linux workspace check stopped building `aws-lc-sys` because the host lacks `x86_64-linux-gnu-gcc`. Temporary archive copies and the inspected ELF were removed.
+  Manual-pending - the external tester will check the [native Arch build and launch](ROADMAP.md#arch-linux-and-hyprland-follow-up).

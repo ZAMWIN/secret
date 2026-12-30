@@ -137,6 +137,17 @@ Preview and avatar requests are independent within a batch. Continue after
 a failed start, keep the existing request limits and report at most one
 error per batch. This avoids both missing later images and repeated toasts.
 
+## Linux debug launch (2026-12-30)
+
+Cargo supplies library search paths to child processes. A linker argument
+from a library build script does not reach a separate executable target.
+On Linux the root package depends directly on `td-core` for Cargo `links`
+metadata. The root build script sets the executable's `$ORIGIN`-relative
+RUNPATH to the [verified bundle](../TDLIB_RS_VENDOR.md#linux-x86-64-archive)
+in the same profile directory. Keep that tree together. A standalone package
+will need its own layout. Hide both tray switches until the platform has a
+tray implementation; keep existing preferences portable.
+
 ## Graphics API selection (2026-12-28)
 
 Owner direction: make the [wgpu API selectable](../ROADMAP.md#graphics-api-selection)

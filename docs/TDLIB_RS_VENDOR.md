@@ -17,12 +17,24 @@ NOTICE and ARCHITECTURE.md cross-link here instead of restating state.
   `[patch.crates-io]` in the root `Cargo.toml`. Not a public fork:
   nothing is published, no git dependency.
 - tdjson pinned at **1.8.61**, SHA-256-verified download
-  (`tdjson.sha256`, windows-x86_64 entry), cached under
-  `%LOCALAPPDATA%\tg-rs\td-cache`. Runtime version gate lives in
+  ([archive pins](../vendor/tdlib-rs/tdjson.sha256) for Windows and Linux
+  x86-64). Windows caches it under `%LOCALAPPDATA%\tg-rs\td-cache`. Runtime version gate lives in
   td-core (unchanged). Vitlav's 1.8.71 default download path is
   **not** enabled.
 - Licence MIT OR Apache-2.0 (upstream + vitlav content, same terms;
   texts in `vendor/tdlib-rs/LICENSE-*`).
+
+## Linux x86-64 archive
+
+The [v1.4.0 release](https://github.com/FedericoBruzzone/tdlib-rs/releases/tag/v1.4.0)
+publishes the digest for the [Linux zip](https://github.com/FedericoBruzzone/tdlib-rs/releases/download/v1.4.0/tdlib-1.8.61-linux-x86_64.zip).
+The two regular files `libtdjson.so` and `libtdjson.so.1.8.61` are identical.
+The ELF SONAME is `libtdjson.so.1.8.61`. The library needs glibc symbols
+through `GLIBC_2.38`, OpenSSL 3, zlib, `libc++.so.1`, `libc++abi.so.1`,
+`libunwind.so.1`, `libm.so.6`, `libgcc_s.so.1` and the x86-64 glibc loader.
+It has no RPATH or RUNPATH. The root build script sets the
+[executable RUNPATH](decisions/DECISIONS.md#linux-debug-launch-2026-12-30).
+[Direct launch on Arch](ROADMAP.md#arch-linux-and-hyprland-follow-up) is Manual-pending.
 
 ## Layout
 

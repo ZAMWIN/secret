@@ -1546,6 +1546,7 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             app.feed_revision = app.feed_revision.wrapping_add(1);
             Task::none()
         }
+        Message::ToggleTrayIcon if !cfg!(windows) => Task::none(),
         Message::ToggleTrayIcon => {
             let on = !app.preferences.show_tray_icon;
             app.preferences.show_tray_icon = on;
@@ -3162,7 +3163,7 @@ fn settings_chat_page<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Mes
 }
 
 fn settings_notifications_page<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message> {
-    column![
+    let body = column![
         toggle_row(
             "Unread counters",
             app.preferences.show_unread_count,
@@ -3175,16 +3176,15 @@ fn settings_notifications_page<'a>(app: &'a App, tokens: &ThemeTokens) -> Elemen
             Message::ToggleAutoDownloadMedia,
             tokens,
         ),
-        toggle_row(
-            "Tray notifications",
-            app.preferences.show_tray_icon,
-            Message::ToggleTrayIcon,
-            tokens,
-        ),
-    ]
-    .spacing(4)
-    .width(Fill)
-    .into()
+    ];
+    #[cfg(windows)]
+    let body = body.push(toggle_row(
+        "Tray notifications",
+        app.preferences.show_tray_icon,
+        Message::ToggleTrayIcon,
+        tokens,
+    ));
+    body.spacing(4).width(Fill).into()
 }
 
 fn settings_graphics<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a, Message> {
@@ -3267,7 +3267,7 @@ fn settings_advanced_page<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a,
     })
     .size(12)
     .color(tokens.muted);
-    column![
+    let body = column![
         section_label("Connection", tokens),
         nav_row(
             "settings_download__light",
@@ -3277,7 +3277,9 @@ fn settings_advanced_page<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a,
             Message::OpenSettingsPage(SettingsPage::Proxy),
             tokens,
         ),
-        section_label("System integration", tokens),
+    ];
+    #[cfg(windows)]
+    let body = body.push(section_label("System integration", tokens)).push(
         row![
             crate::controls::checkbox(
                 app.preferences.show_tray_icon,
@@ -3289,18 +3291,22 @@ fn settings_advanced_page<'a>(app: &'a App, tokens: &ThemeTokens) -> Element<'a,
         .spacing(12)
         .padding([6, 10])
         .align_y(iced::alignment::Vertical::Center),
-        section_label("Data and storage", tokens),
-        setting_button(storage_label, Message::CycleStorageLimit, tokens),
-        storage_size,
-        setting_button(
+    );
+    body.push(section_label("Data and storage", tokens))
+        .push(setting_button(
+            storage_label,
+            Message::CycleStorageLimit,
+            tokens,
+        ))
+        .push(storage_size)
+        .push(setting_button(
             "Clear cache",
             Message::Action(UserAction::ClearCache),
             tokens,
-        ),
-    ]
-    .spacing(4)
-    .width(Fill)
-    .into()
+        ))
+        .spacing(4)
+        .width(Fill)
+        .into()
 }
 
 /// Reset the folder form to a fresh create state.
@@ -5501,6 +5507,25 @@ mod tests {
         assert_eq!(app.state.draft, "other chat");
         let _ = update(&mut app, Message::Delta(Delta::Selected(Some(10))));
         assert_eq!(app.state.draft, "draft🙂");
+    }
+
+    #[test]
+    fn tray_toggle_is_available_only_with_platform_support() {
+        let mut app = App {
+            mode: Mode::Mock,
+            ..App::default()
+        };
+        let before = app.preferences.show_tray_icon;
+        let _ = update(&mut app, Message::ToggleTrayIcon);
+        assert_eq!(app.preferences.show_tray_icon != before, cfg!(windows));
+        assert_eq!(
+            app.state.settings.show_tray_icon,
+            app.preferences.show_tray_icon
+        );
+        assert!(app.tray.is_none());
+        let tokens = ThemeTokens::default();
+        let _ = settings_notifications_page(&app, &tokens);
+        let _ = settings_advanced_page(&app, &tokens);
     }
 
     #[test]

@@ -9,7 +9,7 @@ reactions, files) is the `tg-app` adapter's job, behind the `TgClient` seam.
 - `src/lib.rs`
 - `src/auth.rs` (authorization state mapping)
 - `src/session.rs` (sign-in driver over one client)
-- `build.rs` (runs `tdlib_rs::build::build`, which downloads `tdjson`)
+- `build.rs` (runs `tdlib_rs::build::build` and reports the verified Linux bundle directory to the root build script for the executable's RUNPATH)
 
 ## Where new code goes
 - Sign-in/transport requests only: `src/lib.rs`, `src/session.rs`; split into

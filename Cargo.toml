@@ -13,6 +13,10 @@ members = ["crates/layout-core", "crates/tg-core", "crates/tg-app", "crates/tg-u
 [dependencies]
 tg-ui = { path = "crates/tg-ui" }
 
+# Cargo exposes native library metadata only to direct dependants.
+[target.'cfg(target_os = "linux")'.dependencies]
+td-core = { path = "crates/td-core" }
+
 [dev-dependencies]
 layout-core = { path = "crates/layout-core" }
 tg-app = { path = "crates/tg-app" }

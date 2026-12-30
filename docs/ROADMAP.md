@@ -169,17 +169,12 @@ External tester report, 2026-12-28. Use a separate Linux track for platform and
 packaging work. Clipboard and folder fixes are in the
 [message and media fix plan](#message-and-media-fix-plan).
 
-1. **TDLib archive.** The local workaround added a SHA-256 entry for an
-   x86-64 Linux tdjson 1.8.61 zip, then replaced the digest. The submitted
-   download URL points to the GitHub homepage. Identify the actual release
-   asset and verify the archive and digest against a trusted source before
-   adding the Linux pin. Preserve the existing Windows pin and verification.
-2. **Direct launch.** The tester reported that `./target/debug/tg-rs --mock`
-   could not load `libtdjson.so.1.8.61`. Check the extracted files and symlinks,
-   SONAME, `NEEDED` and `RUNPATH` on the final executable, and transitive
-   dependencies. Compare `cargo run` with direct execution. Verify that the
-   documented Linux debug build launches from a clean shell without a manual
-   `LD_LIBRARY_PATH` or copying a library into a system directory.
+1. **TDLib archive.** See the [verified Linux archive and ELF requirements](TDLIB_RS_VENDOR.md#linux-x86-64-archive).
+   Check a clean download with the Linux build on Arch.
+2. **Direct launch.** Verify the [executable RUNPATH](decisions/DECISIONS.md#linux-debug-launch-2026-12-30)
+   on Arch with `cargo test --test linux_tdjson` and `readelf -d target/debug/tg-rs`.
+   Compare `cargo run -- --mock` with `env -u LD_LIBRARY_PATH ./target/debug/tg-rs --mock`.
+   No system-wide copy of TDLib is required by the build layout.
 3. **Preferences and renderer.** `--mock` currently skips preference writes.
    Use a temporary preferences directory for save and restart tests without a
    Telegram session. Verify the saved renderer and API separately from the
@@ -188,9 +183,8 @@ packaging work. Clipboard and folder fixes are in the
    approves moving them to `$XDG_CONFIG_HOME/tg-rs` (default `~/.config/tg-rs`),
    read existing preferences during migration, give an existing config file
    precedence, retain atomic writes and leave drafts, sessions and cache in place.
-4. **Platform controls and layout.** The tray option is visible while the
-   Linux tray stub installs no icon. Hide or disable the option until Linux
-   support exists and confirm the window remains accessible without a tray.
+4. **Platform controls and layout.** Verify the Windows tray switches are
+   absent from both Linux settings pages and the window stays accessible.
    Reproduce the reported click-induced jump on Hyprland and identify the
    affected control. For the picker, verify that opening, closing and changing
    tabs keep the trigger, composer and feed in place. Treat saved window

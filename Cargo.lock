@@ -5554,6 +5554,7 @@ name = "tg-rs"
 version = "0.1.0"
 dependencies = [
  "layout-core",
+ "td-core",
  "tg-app",
  "tg-ui",
 ]

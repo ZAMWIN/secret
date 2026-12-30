@@ -9,7 +9,7 @@
 | `crates/td-core` | TDLib transport only (ADR 0009): the `tdjson` client, update fan-out, sign-in driver, pinned-version gate, and `call` panic containment. No protocol mapping, no UI types. |
 | `crates/tg-app` | `UserAction`, `Delta`, `State`, `TgClient`, `MockTg`, single-writer `Worker`, persistence. |
 | `crates/tg-ui` | Iced shell: theme tokens (dark/day), controls, rail, sidebar, chat feed, composer, subscription bridge, tray. Tinted original icons load from `assets/icons-td/` (generated, see port plan in DESIGN.md). |
-| root `tg-rs` | Thin binary wrapper around `tg_ui::shell::run()`; Slint legacy removed at S12. |
+| root `tg-rs` | Thin binary wrapper around `tg_ui::shell::run()`. The root build script consumes `td-core` metadata for the [Linux executable RUNPATH](decisions/DECISIONS.md#linux-debug-launch-2026-12-30). |
 
 The vendored tdlib-rs is loaded via `[patch.crates-io]`; its current
 state (pin, version metadata, patches, regen pin) is single-sourced in
